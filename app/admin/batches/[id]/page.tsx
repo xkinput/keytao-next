@@ -283,6 +283,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
   const orderItemsToSync = useRef(new Map<number, number>())
   const [pendingDecisions, setPendingDecisions] = useState<Record<number, PendingDecision>>({})
   const [rejectionDrafts, setRejectionDrafts] = useState<Record<number, string>>({})
+  const [approvalSaved, setApprovalSaved] = useState<{ itemId: number } | null>(null)
   const [savingReviews, setSavingReviews] = useState(false)
   const [reviewSyncError, setReviewSyncError] = useState(false)
   const [unconfirmedReviews, setUnconfirmedReviews] = useState<{ batchId: string; itemIds: number[] } | null>(null)
@@ -470,6 +471,9 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
             for (const id of itemIds) delete next[id]
             return next
           })
+          if ('decision' in entry && !('bulk' in entry) && entry.decision === 'Approved') {
+            setApprovalSaved({ itemId: itemIds[0] })
+          }
           if ('reason' in entry && entry.reason !== undefined) setRejectionDrafts(current => {
             const next = { ...current }
             delete next[itemIds[0]]
@@ -597,6 +601,14 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
     next.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
   }
 
+  const onApprovalSaved = useEffectEvent((itemId: number) => {
+    if (selectedItemId === itemId && !activeReview && !bulkReviewTarget) jumpToReviewItem(1)
+  })
+
+  useEffect(() => {
+    if (approvalSaved) onApprovalSaved(approvalSaved.itemId)
+  }, [approvalSaved])
+
   const changeReviewTierFilter = (filter: ReviewTierFilter) => {
     if (tierFilter === filter) return
     setTierFilter(filter)
@@ -626,7 +638,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
       if (!row) return
       event.preventDefault()
       const decision = event.code === 'KeyA' ? 'Approved' : 'Rejected'
-      if (selectReviewDecision(selectedItemId, decision) && decision === 'Approved') jumpToReviewItem(1)
+      selectReviewDecision(selectedItemId, decision)
     }
   })
 
@@ -874,16 +886,20 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
     }
   }
   const activeItem = activeReview ? pullRequestById.get(activeReview.itemId) : undefined
+  const hasConflict = activeItem?.conflictInfo?.hasConflict || activeItem?.hasConflict
+  const conflictReason = activeItem?.conflictInfo?.impact || activeItem?.conflictReason
+  const defaultRejectionReason = hasConflict && typeof conflictReason === 'string' && conflictReason.trim() ? conflictReason : ''
   const reviewOutdated = !!activeReview && (
     activeReview.expectedContentVersion < (batch.reviewedFromContentVersion ?? batchData.contentVersion) ||
     activeReview.expectedContentVersion > batchData.contentVersion || !canReview || !!activeItem?.appliedAt
   )
-  const renderReviewActions = (item: PullRequest, stale: boolean) => {
+  const renderReviewActions = (item: PullRequest, stale: boolean, rejectWhileStale: boolean) => {
     if (item.appliedAt || !canAskMiao) return canReview ? <span className="block w-[8.5rem] max-sm:h-8 max-lg:pointer-coarse:h-11 max-lg:pointer-coarse:w-[11.5rem]" aria-hidden="true" /> : null
     const itemId = item.id
     const word = item.word ?? item.phrase?.word ?? '词条'
     const pendingDecision = pendingDecisions[itemId]
-    const busy = stale || finalizing || checkingTarget !== null || !!activeReview || !!pendingDecision || !!error || reviewSyncError
+    const busyWithoutStale = finalizing || checkingTarget !== null || !!activeReview || !!pendingDecision || !!error || reviewSyncError
+    const busy = stale || busyWithoutStale
     const selectedItem = selectedItemId === itemId && (tierFilter === 'all' || tierFilter === (item.aiReview?.tier ?? 'look'))
     const order = item.suggestedOrderApplicable ? item.aiReview?.suggestedOrder : undefined
     const savingOrder = pendingDecision === 'ApplyOrder'
@@ -893,6 +909,8 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
         {canReview && (['Approved', 'Rejected'] as const).map(decision => {
           const selected = item.status === decision
           const saving = pendingDecision === decision
+          const staleForDecision = stale && !(decision === 'Rejected' && rejectWhileStale)
+          const decisionBusy = staleForDecision || busyWithoutStale
           const label = decisionLabels[decision]
           const Icon = decision === 'Approved' ? Check : X
           return (
@@ -907,10 +925,10 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
               aria-label={`${label}词条「${word}」${saving ? '（正在保存）' : ''}`}
               aria-keyshortcuts={selectedItem ? `Alt+${decision === 'Approved' ? 'A' : 'R'}` : undefined}
               aria-pressed={selected}
-              aria-disabled={busy || selected || undefined}
-              title={stale ? '差异已过期' : label}
+              aria-disabled={decisionBusy || selected || undefined}
+              title={staleForDecision ? '差异已过期' : label}
               onPress={() => {
-                if (!busy && !selected) selectReviewDecision(itemId, decision)
+                if (!decisionBusy && !selected) selectReviewDecision(itemId, decision)
               }}
             >
               {saving
@@ -966,7 +984,9 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
     const item = latest ?? reviewSnapshot.get(itemId)?.item
     if (!item) return null
     const tier = item.aiReview?.tier ?? 'look'
-    const stale = outdated || !latest || isStaleItem(item)
+    const itemStale = !outdated && !!latest && isStaleItem(latest)
+    const stale = outdated || !latest || itemStale
+    const rejectWhileStale = itemStale && (latest.conflictInfo?.hasConflict || latest.hasConflict)
     const actionable = canReview && !item.appliedAt
     const selected = actionable && selectedItemId === itemId && (tierFilter === 'all' || tierFilter === tier)
     return (
@@ -980,7 +1000,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
         className={`rounded-md ${selected ? 'ring-2 ring-inset ring-primary' : ''}`}>
         <ItemReviewDetail item={item} reviewing={canReview} rejectedReason={rejectedReason}
           waitingOnDependencies={item.status === 'Approved' && !item.appliedAt && dependencyPendingIds.has(itemId)}
-          actions={renderReviewActions(item, stale)} />
+          actions={renderReviewActions(item, stale, rejectWhileStale)} />
       </div>
     )
   }
@@ -1199,7 +1219,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
             key={`${activeReview.batchId}:${activeReview.itemId}:${activeReview.decision}`}
             target={activeReview}
             word={activeItem.word ?? activeItem.phrase?.word ?? '词条'}
-            initialReason={rejectionDrafts[activeReview.itemId] ?? ''}
+            initialReason={rejectionDrafts[activeReview.itemId] ?? defaultRejectionReason}
             outdated={reviewOutdated}
             onSubmit={reason => handleItemReview(activeReview, reason)}
             onClose={() => setReviewTarget(null)}
