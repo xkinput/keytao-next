@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { getUserLevelAndBadges } from '@/lib/userBadges'
 import { compare } from 'bcrypt'
 import { signToken } from '@/lib/auth'
 import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
@@ -98,7 +99,8 @@ export async function POST(request: NextRequest) {
         name: user.name,
         nickname: user.nickname,
         email: user.email,
-        roles: user.roles
+        roles: user.roles,
+        ...(await getUserLevelAndBadges(user.id))
       },
       token
     })

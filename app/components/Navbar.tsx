@@ -23,6 +23,7 @@ import { useAPI } from '@/lib/hooks/useSWR'
 import { useClientReady } from '@/lib/hooks/useClientReady'
 import Logo from './Logo'
 import ThemeSwitch from './ThemeSwitch'
+import { UserBadges } from './UserBadges'
 
 function Navbar() {
   const router = useRouter()
@@ -53,6 +54,7 @@ function Navbar() {
 
   // Check authentication based on user and token directly from store
   const isAuthenticatedValue = isClientReady && !!user && !!token
+  const displayName = user?.nickname || user?.name
 
   // Only check admin status when authenticated and not yet checked
   const shouldCheckAdmin = isAuthenticatedValue && token && !adminChecked
@@ -458,9 +460,10 @@ function Navbar() {
                       variant="light"
                       size="sm"
                       onPress={() => router.push('/profile')}
-                      className="h-9 max-w-36 px-3"
+                      className="h-9 max-w-48 gap-2 px-3"
                     >
-                      <span className="truncate">{user?.nickname || user?.name}</span>
+                      <span className="truncate">{displayName}</span>
+                      <UserBadges />
                     </Button>
                   </div>
                   <div className="sm:hidden">
@@ -477,8 +480,9 @@ function Navbar() {
                         </Button>
                       </DropdownTrigger>
                       <DropdownMenu aria-label="User actions">
-                        <DropdownItem key="profile" onPress={() => router.push('/profile')}>
-                          {user?.nickname || user?.name}
+                        <DropdownItem key="profile" textValue={displayName} className="gap-2" onPress={() => router.push('/profile')}>
+                          {displayName}
+                          <UserBadges />
                         </DropdownItem>
                         <DropdownItem key="logout" onPress={handleLogout}>
                           退出登录

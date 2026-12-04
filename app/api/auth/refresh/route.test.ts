@@ -19,6 +19,9 @@ vi.mock('@/lib/sharedRateLimit', () => ({
   peekRateLimit: async () => ({ allowed: true, retryAfterMs: 0, count: 0 }),
   resetRateLimit: async () => undefined,
 }))
+vi.mock('@/lib/userBadges', () => ({
+  getUserLevelAndBadges: async () => ({ level: { value: 1, name: '新手', approvedCount: 0 }, badges: [] }),
+}))
 vi.mock('bcrypt', () => ({ compare: mocks.compare }))
 
 const testSecret = 'session-lifetime-test-secret'

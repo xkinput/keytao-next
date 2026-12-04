@@ -9,6 +9,7 @@ import { IconChartBarPopular, IconFileDescription, IconGitPullRequest, IconLock,
 import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/BatchStatusSummary'
 import { ADMIN_BATCH_STATUS } from '@/lib/constants/adminBatchStatus'
 import { PlatformBindingCard } from '@/app/components/PlatformBindingCard'
+import { UserBadges } from '@/app/components/UserBadges'
 
 interface BatchStatus {
   Draft?: number
@@ -211,6 +212,10 @@ export default function ProfilePage() {
       <div className="max-w-5xl mx-auto">
         <div className="mb-6">
           <h1 className="text-3xl font-bold">我的资料</h1>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <span className="min-w-0 break-words font-medium">{user.nickname || user.name}</span>
+            <UserBadges />
+          </div>
           <p className="text-default-500 mt-2">查看统计信息和管理账户设置</p>
         </div>
 

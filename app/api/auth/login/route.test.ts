@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   consumeRateLimit: vi.fn(),
   peekRateLimit: vi.fn(),
   resetRateLimit: vi.fn(),
+  getUserLevelAndBadges: vi.fn(),
 }))
 
 vi.mock('@/lib/prisma', () => ({ prisma: { user: { findFirst: mocks.findFirst } } }))
@@ -21,6 +22,7 @@ vi.mock('@/lib/sharedRateLimit', () => ({
   peekRateLimit: mocks.peekRateLimit,
   resetRateLimit: mocks.resetRateLimit,
 }))
+vi.mock('@/lib/userBadges', () => ({ getUserLevelAndBadges: mocks.getUserLevelAndBadges }))
 vi.mock('bcrypt', () => ({ compare: mocks.compare, compareSync: mocks.compareSync }))
 
 const account = {
@@ -50,6 +52,7 @@ beforeEach(() => {
   mocks.consumeRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
   mocks.peekRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 0 })
   mocks.resetRateLimit.mockResolvedValue(undefined)
+  mocks.getUserLevelAndBadges.mockResolvedValue({ level: { value: 1, name: '新手', approvedCount: 0 }, badges: [] })
 })
 
 describe('login', () => {
@@ -73,6 +76,7 @@ describe('login', () => {
     expect(mocks.signToken).not.toHaveBeenCalled()
     expect(mocks.consumeRateLimit.mock.calls).toEqual([[ipKey, ipLimit], [accountKey, accountLimit]])
     expect(mocks.resetRateLimit).not.toHaveBeenCalled()
+    expect(mocks.getUserLevelAndBadges).not.toHaveBeenCalled()
   })
 
   it('rejects a missing account even when the dummy comparison succeeds', async () => {
@@ -101,6 +105,9 @@ describe('login', () => {
     mocks.findFirst.mockResolvedValue(account)
     mocks.compare.mockResolvedValue(true)
     mocks.compareSync.mockReturnValue(true)
+    const level = { value: 3, name: '熟手', approvedCount: 42 }
+    const badges = [{ key: 'sponsor', name: '赞助者' }]
+    mocks.getUserLevelAndBadges.mockResolvedValue({ level, badges })
 
     const response = await login()
 
@@ -108,7 +115,11 @@ describe('login', () => {
     expect(mocks.findFirst).toHaveBeenCalledWith({
       where: { name: { in: [account.name] } }, include: { roles: true },
     })
-    expect(await response.json()).toMatchObject({ user: { id: 42 }, token: 'session-token' })
+    expect(mocks.getUserLevelAndBadges).toHaveBeenCalledExactlyOnceWith(account.id)
+    expect(await response.json()).toEqual({
+      user: { id: 42, name: account.name, nickname: account.nickname, email: null, roles: [], level, badges },
+      token: 'session-token',
+    })
     expect(mocks.consumeRateLimit).toHaveBeenCalledExactlyOnceWith(ipKey, ipLimit)
     expect(mocks.resetRateLimit).toHaveBeenCalledExactlyOnceWith(accountKey)
     expect(mocks.resetRateLimit).toHaveBeenCalledBefore(mocks.signToken)
@@ -180,6 +191,7 @@ describe('login', () => {
 
     expect((await login()).status).toBe(503)
     expect(mocks.signToken).not.toHaveBeenCalled()
+    expect(mocks.getUserLevelAndBadges).not.toHaveBeenCalled()
   })
 
   it('rejects a JSON body over 4 KiB before looking up a user', async () => {
