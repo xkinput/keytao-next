@@ -164,6 +164,7 @@ describe('GET /api/batches/[id]/preview', () => {
             authorized: true,
             user: {
                 id: 1, name: 'rea', roles: [], status: 'ENABLE', signUpType: 'USERNAME', tokenVersion: 0,
+                recordGithubContribution: true,
                 createAt: new Date(0), updateAt: new Date(0), nickname: null, phone: null,
                 password: null, email: null, qqId: null, telegramId: null,
             },

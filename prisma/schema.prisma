@@ -117,6 +117,7 @@ model User {
   status     UserStatus @default(ENABLE)
   tokenVersion Int      @default(0)
   signUpType SignUpType @default(USERNAME)
+  recordGithubContribution Boolean @default(true)
 
   // Platform bindings
   qqId       String? @unique
@@ -503,6 +504,8 @@ model ApiKey {
   encryptedKey Bytes?
   name         String
   enabled      Boolean   @default(true)
+  enabledAt    DateTime?
+  disabledReason String?
   createdAt    DateTime  @default(now())
   lastUsedAt   DateTime?
   requestCount Int       @default(0)
@@ -512,6 +515,15 @@ model ApiKey {
 
   @@index([userId])
   @@map("api_keys")
+}
+
+model RateLimitBucket {
+  key         String   @id
+  windowStart DateTime
+  count       Int      @default(0)
+
+  @@index([windowStart])
+  @@map("rate_limit_buckets")
 }
 
 /// Link key for platform binding
