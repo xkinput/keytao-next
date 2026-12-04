@@ -15,9 +15,9 @@ describe('Rime sync summary', () => {
     pullRequest(PhraseType.Single, PullRequestType.Delete),
   ]
   const batches = [
-    { creator: { name: 'Rea', nickname: null, email: 'rea@example.com' } },
-    { creator: { name: 'Rea', nickname: null, email: 'rea@example.com' } },
-    { creator: { name: 'Garth', nickname: 'GarthTB', email: 'garth@example.com' } },
+    { creator: { id: 1, name: 'Rea', nickname: null, email: 'rea@example.com', recordGithubContribution: true } },
+    { creator: { id: 1, name: 'Rea', nickname: null, email: 'rea@example.com', recordGithubContribution: true } },
+    { creator: { id: 2, name: 'Garth', nickname: 'GarthTB', email: 'garth@example.com', recordGithubContribution: true } },
   ]
 
   it('provides structured contributors and per-type counts', () => {
@@ -38,6 +38,29 @@ describe('Rime sync summary', () => {
     expect(summary).toContain('- 总计: **3** 条词条')
     expect(summary).toContain('- **词组**: 新增 2, 修改 1')
     expect(summary).toContain('- **单字**: 删除 1')
+  })
+
+  const privateCreator = {
+    id: 42,
+    name: 'Key Tao',
+    nickname: 'Contributor',
+    email: 'private@example.com',
+  }
+
+  it('uses a noreply trailer in the PR body for an opted-out contributor', () => {
+    const creator = { ...privateCreator, recordGithubContribution: false }
+    const summary = generateSyncSummary(pullRequests, [{ creator }])
+
+    expect(summary).toContain('Co-authored-by: Contributor <42+KeyTao@users.noreply.keytao.rea.ink>')
+    expect(summary).not.toContain(creator.email)
+  })
+
+  it('falls back to a noreply trailer when runtime data is missing the contribution setting', () => {
+    // @ts-expect-error Simulate runtime data that omits the required setting.
+    const summary = generateSyncSummary(pullRequests, [{ creator: privateCreator }])
+
+    expect(summary).toContain('Co-authored-by: Contributor <42+KeyTao@users.noreply.keytao.rea.ink>')
+    expect(summary).not.toContain(privateCreator.email)
   })
 
   it('renders concise release notes with entry counts, contributors, and PR link', () => {

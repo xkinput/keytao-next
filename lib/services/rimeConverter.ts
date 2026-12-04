@@ -5,6 +5,7 @@
 
 import { PhraseType, PullRequest, PullRequestType, Phrase } from '@prisma/client';
 import { format } from 'date-fns';
+import { coAuthorTrailers } from '@/lib/commitTrailer';
 import { validatePhraseInput } from '@/lib/validation/phraseInput';
 
 export interface RimeEntry {
@@ -42,6 +43,13 @@ export interface SyncSummaryData {
 
 type SyncSummaryBatch = {
   creator: { name: string | null; nickname: string | null; email: string | null };
+};
+
+type SyncSummaryTrailerBatch = {
+  creator: SyncSummaryBatch['creator'] & {
+    id: number;
+    recordGithubContribution: boolean;
+  };
 };
 
 /**
@@ -386,7 +394,7 @@ export function mergeRimeEntries(
  */
 export function generateSyncSummary(
   pullRequests: PullRequest[],
-  batches?: SyncSummaryBatch[]
+  batches?: SyncSummaryTrailerBatch[]
 ): string {
   const summaryData = generateSyncSummaryData(pullRequests, batches);
   const lines: string[] = [];
@@ -425,21 +433,12 @@ export function generateSyncSummary(
   lines.push('');
   lines.push('_此PR由KeyTao管理系统自动生成_');
 
-  if (batches && batches.length > 0) {
-    const coAuthors = new Map<string, string>();
-    for (const batch of batches) {
-      if (batch.creator.email) {
-        const name = batch.creator.nickname || batch.creator.name || 'Anonymous';
-        coAuthors.set(batch.creator.email, name);
-      }
-    }
-    if (coAuthors.size > 0) {
-      lines.push('');
-      for (const [email, name] of coAuthors.entries()) {
-        lines.push(`Co-authored-by: ${name} <${email}>`);
-      }
-    }
-  }
+  const trailers = coAuthorTrailers((batches ?? []).map(({ creator }) => ({
+    ...creator,
+    // Use an alias if runtime data is missing the contribution preference.
+    recordGithubContribution: creator.recordGithubContribution ?? false,
+  })));
+  if (trailers.length > 0) lines.push('', ...trailers);
 
   return lines.join('\n');
 }

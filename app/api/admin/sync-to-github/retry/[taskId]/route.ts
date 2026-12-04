@@ -43,6 +43,7 @@ export async function POST(
                 name: true,
                 nickname: true,
                 email: true,
+                recordGithubContribution: true,
               },
             },
             pullRequests: {

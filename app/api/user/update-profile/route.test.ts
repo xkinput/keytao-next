@@ -20,7 +20,7 @@ vi.mock('@/lib/sharedRateLimit', () => ({ consumeRateLimit: mocks.consumeRateLim
 
 const user = { id: 42, name: 'SampleUser', nickname: 'Sample user', email: null }
 
-function updateProfile(payload: Record<string, string>) {
+function updateProfile(payload: Record<string, unknown>) {
   return POST(new NextRequest('http://localhost/api/user/update-profile', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -78,4 +78,24 @@ it('trims a valid nickname and preserves the profile response shape', async () =
     where: { id: user.id },
     data: { nickname: user.nickname, email: null },
   }))
+})
+
+it.each([false, true])('persists the GitHub contribution setting %s without updating other fields', async (recordGithubContribution) => {
+  const updatedUser = { ...user, recordGithubContribution }
+  mocks.updateUser.mockResolvedValueOnce(updatedUser)
+
+  const response = await updateProfile({ recordGithubContribution })
+
+  expect(response.status).toBe(200)
+  expect(mocks.updateUser).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    where: { id: user.id },
+    data: { recordGithubContribution },
+    select: expect.objectContaining({ recordGithubContribution: true }),
+  }))
+  expect(await response.json()).toEqual({ message: '资料更新成功', user: updatedUser })
+})
+
+it.each(['false', 0, null])('rejects a non-boolean GitHub contribution setting %j', async (recordGithubContribution) => {
+  expect((await updateProfile({ recordGithubContribution })).status).toBe(400)
+  expect(mocks.updateUser).not.toHaveBeenCalled()
 })

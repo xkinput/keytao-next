@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
-import { Card, CardBody, CardHeader, Button, Input, Divider } from '@/lib/heroui-compat'
+import { Card, CardBody, CardHeader, Button, Input, Divider, Switch } from '@/lib/heroui-compat'
 import { useAPI, apiRequest } from '@/lib/hooks/useSWR'
 import { useAuthStore } from '@/lib/store/auth'
 import { IconChartBarPopular, IconFileDescription, IconGitPullRequest, IconLock, IconCalendar, IconClockHour4, IconCircleCheck } from '@tabler/icons-react'
@@ -385,6 +385,8 @@ export default function ProfilePage() {
           {/* Platform Binding Card */}
           <PlatformBindingCard />
 
+          <GithubContributionSettings key={user.id} />
+
           {/* Change Password Card */}
           <Card>
             <CardHeader>
@@ -460,5 +462,53 @@ export default function ProfilePage() {
         </div>
       </div>
     </div>
+  )
+}
+
+function GithubContributionSettings() {
+  const { data, error: loadError, isLoading, mutate } = useAPI<{ recordGithubContribution?: boolean }>('/api/auth/me', {
+    keepPreviousData: false,
+    revalidateOnFocus: false,
+    revalidateOnReconnect: false,
+  })
+  const [isSaving, setIsSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const error = saveError || (loadError && !data ? '读取 GitHub 贡献设置失败' : '')
+
+  const handleSave = async (recordGithubContribution: boolean) => {
+    setIsSaving(true)
+    setSaveError('')
+    try {
+      const { user } = await apiRequest<{ user: { id: number; recordGithubContribution: boolean } }>('/api/user/update-profile', {
+        method: 'POST',
+        body: { recordGithubContribution },
+      })
+      if (useAuthStore.getState().user?.id === user.id) {
+        await mutate(current => ({ ...current, recordGithubContribution: user.recordGithubContribution }), { revalidate: false })
+      }
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : '更新失败，请稍后重试')
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardBody className="gap-2">
+        <Switch
+          isSelected={data?.recordGithubContribution ?? true}
+          isDisabled={isLoading || isSaving}
+          onValueChange={handleSave}
+          aria-describedby="github-contribution-description"
+        >
+          记录我的 GitHub 贡献
+        </Switch>
+        <p id="github-contribution-description" className="text-sm text-default-600">
+          关闭后，提交署名不再使用你的邮箱
+        </p>
+        {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+      </CardBody>
+    </Card>
   )
 }

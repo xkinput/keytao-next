@@ -4,6 +4,7 @@
  */
 
 import { checkAdminPermission } from '@/lib/adminAuth';
+import { coAuthorTrailers } from '@/lib/commitTrailer';
 import { prisma } from '@/lib/prisma';
 import { createGithubSyncService } from '@/lib/services/githubSync';
 import { SyncTaskStatus } from '@prisma/client';
@@ -79,9 +80,11 @@ export async function POST(request: NextRequest) {
           select: {
             creator: {
               select: {
+                id: true,
                 name: true,
                 nickname: true,
                 email: true,
+                recordGithubContribution: true,
               },
             },
           },
@@ -139,16 +142,7 @@ export async function POST(request: NextRequest) {
     const changedFiles = await githubService.filterChangedFiles(branch, fileCommits);
 
     // Commit files
-    const coAuthors = new Map<string, string>();
-    for (const batch of task.batches) {
-      if (batch.creator.email) {
-        const name = batch.creator.nickname || batch.creator.name || 'Anonymous';
-        coAuthors.set(batch.creator.email, name);
-      }
-    }
-    const trailers = Array.from(coAuthors.entries())
-      .map(([email, name]) => `Co-authored-by: ${name} <${email}>`)
-      .join('\n');
+    const trailers = coAuthorTrailers(task.batches.map(({ creator }) => creator)).join('\n');
     const commitMessage = trailers
       ? `Update dictionaries - ${new Date().toISOString().split('T')[0]}\n\n${trailers}`
       : `Update dictionaries - ${new Date().toISOString().split('T')[0]}`;

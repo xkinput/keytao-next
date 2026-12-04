@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma'
+import { coAuthorTrailers } from '@/lib/commitTrailer'
 import {
   convertPhrasesToRimeDicts,
   generateReleaseNotes,
@@ -163,6 +164,7 @@ export async function runGithubAutoSync(options: GithubAutoSyncOptions = {}): Pr
           name: true,
           nickname: true,
           email: true,
+          recordGithubContribution: true,
         },
       },
       pullRequests: {
@@ -286,16 +288,7 @@ export async function runGithubAutoSync(options: GithubAutoSyncOptions = {}): Pr
       },
     })
 
-    const coAuthors = new Map<string, string>()
-    for (const batch of batches) {
-      if (batch.creator.email) {
-        const name = batch.creator.nickname || batch.creator.name || 'Anonymous'
-        coAuthors.set(batch.creator.email, name)
-      }
-    }
-    const trailers = Array.from(coAuthors.entries())
-      .map(([email, name]) => `Co-authored-by: ${name} <${email}>`)
-      .join('\n')
+    const trailers = coAuthorTrailers(batches.map(({ creator }) => creator)).join('\n')
     const commitDate = new Date().toISOString().split('T')[0]
     const commitMessage = trailers
       ? `Update dictionaries - ${commitDate}\n\n${trailers}`

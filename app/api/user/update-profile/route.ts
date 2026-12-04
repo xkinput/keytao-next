@@ -28,9 +28,10 @@ export async function POST(request: NextRequest) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new InvalidJsonBodyError('请求格式错误')
     }
-    const { nickname, email } = body as Record<string, unknown>
+    const { nickname, email, recordGithubContribution } = body as Record<string, unknown>
     const normalizedNickname = typeof nickname === 'string' ? nickname.trim() : ''
     const normalizedEmail = typeof email === 'string' ? email.trim() : ''
+    const updatesContribution = recordGithubContribution !== undefined
 
     if (nickname !== undefined && (typeof nickname !== 'string' || hasForbiddenNicknameCharacters(nickname))) {
       return NextResponse.json({ error: '昵称格式不正确' }, { status: 400 })
@@ -38,6 +39,10 @@ export async function POST(request: NextRequest) {
 
     if (email !== undefined && typeof email !== 'string') {
       return NextResponse.json({ error: '邮箱格式不正确' }, { status: 400 })
+    }
+
+    if (updatesContribution && typeof recordGithubContribution !== 'boolean') {
+      return NextResponse.json({ error: 'GitHub 贡献设置格式不正确' }, { status: 400 })
     }
 
     if (normalizedNickname.length > MAX_NICKNAME_LENGTH || normalizedEmail.length > MAX_EMAIL_LENGTH) {
@@ -68,14 +73,16 @@ export async function POST(request: NextRequest) {
     const updatedUser = await prisma.user.update({
       where: { id: session.id },
       data: {
-        nickname: normalizedNickname || null,
-        email: normalizedEmail || null
+        ...(!updatesContribution || nickname !== undefined ? { nickname: normalizedNickname || null } : {}),
+        ...(!updatesContribution || email !== undefined ? { email: normalizedEmail || null } : {}),
+        ...(updatesContribution && { recordGithubContribution })
       },
       select: {
         id: true,
         name: true,
         nickname: true,
-        email: true
+        email: true,
+        recordGithubContribution: true
       }
     })
 
