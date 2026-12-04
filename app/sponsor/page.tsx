@@ -2,9 +2,8 @@
 
 import Image from 'next/image'
 import { Button, Link, Chip, Spinner } from '@/lib/heroui-compat'
-import { Coffee, Heart, ExternalLink } from 'lucide-react'
+import { IconCoffee, IconHeart, IconExternalLink, IconBrandGithubFilled } from '@tabler/icons-react'
 import { useAPI } from '@/lib/hooks/useSWR'
-import { SiGithub as Github } from '@icons-pack/react-simple-icons'
 
 interface SponsorItem {
   id: number
@@ -49,7 +48,7 @@ export default function SponsorPage() {
         {/* Header */}
         <div className="flex flex-col items-center gap-4 text-center">
           <div className="w-16 h-16 rounded-full bg-pink-100 dark:bg-pink-900/30 flex items-center justify-center">
-            <Coffee className="w-8 h-8 text-pink-500" />
+            <IconCoffee aria-hidden="true" className="w-8 h-8 text-pink-500" />
           </div>
           <h1 className="text-3xl font-bold text-foreground">赞助键道项目开发</h1>
           <p className="text-default-500 text-base leading-relaxed max-w-md">
@@ -62,10 +61,10 @@ export default function SponsorPage() {
         <div className="w-full rounded-2xl border border-default-200 bg-content1 p-6 flex flex-col gap-4">
           <h2 className="text-sm font-semibold text-default-500 uppercase tracking-wide">赞助将用于</h2>
           <ul className="grid grid-cols-2 gap-2 text-sm text-default-700">
-            <li className="flex items-start gap-2"><Heart className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />喵喵 AI · QQ / TG 机器人运营</li>
-            <li className="flex items-start gap-2"><Heart className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />键道加词词库管理系统（本网站）</li>
-            <li className="flex items-start gap-2"><Heart className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />KeyTao键道App · 跨平台桌面客户端输入法/安装工具 更新维护</li>
-            <li className="flex items-start gap-2"><Heart className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />以及未来发布在 xkinput 组织下的所有项目</li>
+            <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />喵喵 AI · QQ / TG 机器人运营</li>
+            <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />键道加词词库管理系统（本网站）</li>
+            <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />KeyTao键道App · 跨平台桌面客户端输入法/安装工具 更新维护</li>
+            <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />以及未来发布在 xkinput 组织下的所有项目</li>
           </ul>
         </div>
 
@@ -111,7 +110,7 @@ export default function SponsorPage() {
         {/* Sponsors list */}
         <div className="w-full flex flex-col gap-3">
           <h2 className="text-sm font-semibold text-default-500 uppercase tracking-wide flex items-center gap-2">
-            <Heart className="w-4 h-4 text-pink-400" />
+            <IconHeart aria-hidden="true" className="w-4 h-4 text-pink-400" />
             赞助者名单
           </h2>
           <p className="text-xs text-default-400 flex items-center gap-1">
@@ -128,7 +127,7 @@ export default function SponsorPage() {
                 return (
                   <div key={s.id} className="flex items-start gap-3 px-4 py-3">
                     <div className="w-8 h-8 rounded-full bg-pink-100 dark:bg-pink-900/30 flex items-center justify-center shrink-0 mt-0.5">
-                      <Coffee className="w-4 h-4 text-pink-400" />
+                      <IconCoffee aria-hidden="true" className="w-4 h-4 text-pink-400" />
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -161,13 +160,13 @@ export default function SponsorPage() {
               className="flex items-center justify-between rounded-xl border border-default-200 bg-content1 px-4 py-3 hover:bg-default-100 transition-colors group"
             >
               <div className="flex items-center gap-3">
-                <Github className="w-4 h-4 text-default-500 shrink-0" />
+                <IconBrandGithubFilled title="GitHub" className="w-4 h-4 text-default-500 shrink-0" />
                 <div>
                   <p className="text-sm font-medium text-foreground">xkinput / {p.name}</p>
                   <p className="text-xs text-default-400">{p.desc}</p>
                 </div>
               </div>
-              <ExternalLink className="w-3.5 h-3.5 text-default-300 group-hover:text-default-500 transition-colors shrink-0" />
+              <IconExternalLink aria-hidden="true" className="w-3.5 h-3.5 text-default-300 group-hover:text-default-500 transition-colors shrink-0" />
             </Link>
           ))}
           <Button
@@ -176,7 +175,7 @@ export default function SponsorPage() {
             isExternal
             variant="bordered"
             size="sm"
-            startContent={<Github className="w-4 h-4" />}
+            startContent={<IconBrandGithubFilled title="GitHub" className="w-4 h-4" />}
             className="mt-1 self-start"
           >
             查看 xkinput 组织

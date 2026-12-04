@@ -25,7 +25,7 @@ import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/Ba
 import { getAdminBatchStatus } from '@/lib/batchPublished'
 import type { PhraseType } from '@/lib/constants/phraseTypes'
 import { formatBatchSubmitWarnings, type BatchSubmitWarning } from '@/lib/services/batchSubmitWarnings'
-import { Edit, AlertTriangle, Lightbulb } from 'lucide-react'
+import { IconPencil, IconAlertTriangle, IconBulb } from '@tabler/icons-react'
 import type { ChainReorderTarget } from '@/lib/services/suggestedOrderService'
 
 type PullRequest = ItemReviewDetailItem & { appliedAt?: string | null }
@@ -431,7 +431,7 @@ export default function BatchDetailPage({ params, searchParams }: {
                             isIconOnly
                             onPress={() => setEditingName(true)}
                           >
-                            <Edit className="w-4 h-4" />
+                            <IconPencil aria-hidden="true" className="w-4 h-4" />
                           </Button>
                         )}
                       </>
@@ -497,7 +497,7 @@ export default function BatchDetailPage({ params, searchParams }: {
             <Card className="mt-4 border-warning border-2 bg-warning-50/70 dark:bg-warning-100/5">
               <CardHeader className="pb-0">
                 <h3 className="text-large font-bold text-warning flex items-center gap-2">
-                  <AlertTriangle className="w-5 h-5" />
+                  <IconAlertTriangle aria-hidden="true" className="w-5 h-5" />
                   当前仍是草稿
                 </h3>
               </CardHeader>
@@ -511,7 +511,7 @@ export default function BatchDetailPage({ params, searchParams }: {
             <Card className="mt-4 border-danger border-2">
               <CardHeader className="pb-0">
                 <h3 className="text-large font-bold text-danger flex items-center gap-2">
-                  <AlertTriangle className="w-5 h-5" />
+                  <IconAlertTriangle aria-hidden="true" className="w-5 h-5" />
                   审核拒绝原因
                 </h3>
               </CardHeader>
@@ -525,7 +525,7 @@ export default function BatchDetailPage({ params, searchParams }: {
             <Card className="mt-4 border-warning border-2">
               <CardHeader className="pb-0">
                 <h3 className="text-large font-bold text-warning flex items-center gap-2">
-                  <Lightbulb className="w-5 h-5" />
+                  <IconBulb aria-hidden="true" className="w-5 h-5" />
                   提示
                 </h3>
               </CardHeader>

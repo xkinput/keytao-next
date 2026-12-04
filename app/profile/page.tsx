@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { Card, CardBody, CardHeader, Button, Input, Divider } from '@/lib/heroui-compat'
 import { useAPI, apiRequest } from '@/lib/hooks/useSWR'
 import { useAuthStore } from '@/lib/store/auth'
-import { BarChart3, FileText, GitPullRequest, Lock, Calendar, Clock, CheckCircle } from 'lucide-react'
+import { IconChartBarPopular, IconFileDescription, IconGitPullRequest, IconLock, IconCalendar, IconClockHour4, IconCircleCheck } from '@tabler/icons-react'
 import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/BatchStatusSummary'
 import { ADMIN_BATCH_STATUS } from '@/lib/constants/adminBatchStatus'
 import { PlatformBindingCard } from '@/app/components/PlatformBindingCard'
@@ -302,7 +302,7 @@ export default function ProfilePage() {
           <Card>
             <CardHeader>
               <div className="flex items-center gap-2">
-                <BarChart3 className="w-5 h-5" />
+                <IconChartBarPopular aria-hidden="true" className="w-5 h-5" />
                 <h2 className="text-xl font-semibold">数据统计</h2>
               </div>
             </CardHeader>
@@ -313,24 +313,24 @@ export default function ProfilePage() {
                 <div className="space-y-6">
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                     <div className="text-center p-4 bg-primary-50 rounded-lg">
-                      <FileText className="w-8 h-8 mx-auto mb-2 text-primary" />
+                      <IconFileDescription aria-hidden="true" className="w-8 h-8 mx-auto mb-2 text-primary" />
                       <p className="text-2xl font-bold text-primary">{stats.batchesCount}</p>
                       <p className="text-sm text-default-600">提交批次</p>
                     </div>
                     <div className="text-center p-4 bg-success-50 rounded-lg">
-                      <GitPullRequest className="w-8 h-8 mx-auto mb-2 text-success" />
+                      <IconGitPullRequest aria-hidden="true" className="w-8 h-8 mx-auto mb-2 text-success" />
                       <p className="text-2xl font-bold text-success">{stats.pullRequestsCount}</p>
                       <p className="text-sm text-default-600">修改提议</p>
                     </div>
                     <div className="text-center p-4 bg-warning-50 rounded-lg">
-                      <Clock className="w-8 h-8 mx-auto mb-2 text-warning" />
+                      <IconClockHour4 aria-hidden="true" className="w-8 h-8 mx-auto mb-2 text-warning" />
                       <p className="text-2xl font-bold text-warning">
                         {stats.batchesByStatus.Submitted || 0}
                       </p>
                       <p className="text-sm text-default-600">{ADMIN_BATCH_STATUS.Submitted.label}批次</p>
                     </div>
                     <div className="text-center p-4 bg-secondary-50 rounded-lg">
-                      <CheckCircle className="w-8 h-8 mx-auto mb-2 text-secondary" />
+                      <IconCircleCheck aria-hidden="true" className="w-8 h-8 mx-auto mb-2 text-secondary" />
                       <p className="text-2xl font-bold text-secondary">
                         {stats.batchesByStatus.Published || 0}
                       </p>
@@ -343,7 +343,7 @@ export default function ProfilePage() {
                   {/* Recent Batches */}
                   <div>
                     <h3 className="text-lg font-semibold mb-3 flex items-center gap-2">
-                      <Calendar className="w-5 h-5" />
+                      <IconCalendar aria-hidden="true" className="w-5 h-5" />
                       最近的批次
                     </h3>
                     {stats.recentBatches.length > 0 ? (
@@ -389,7 +389,7 @@ export default function ProfilePage() {
           <Card>
             <CardHeader>
               <div className="flex items-center gap-2">
-                <Lock className="w-5 h-5" />
+                <IconLock aria-hidden="true" className="w-5 h-5" />
                 <h2 className="text-xl font-semibold">修改密码</h2>
               </div>
             </CardHeader>

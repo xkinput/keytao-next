@@ -9,7 +9,7 @@ import {
   DropdownMenu,
   DropdownItem
 } from '@/lib/heroui-compat'
-import { MoreVertical, Trash2, Undo2 } from 'lucide-react'
+import { IconDots, IconTrash, IconArrowBackUp } from '@tabler/icons-react'
 import { useAuthStore } from '@/lib/store/auth'
 import { useUIStore } from '@/lib/store/ui'
 import { apiRequest } from '@/lib/hooks/useSWR'
@@ -133,7 +133,7 @@ export default function BatchActionsDropdown({
             e.stopPropagation()
           }}
         >
-          <MoreVertical size={iconSize} />
+          <IconDots aria-hidden="true" size={iconSize} />
         </Button>
       </DropdownTrigger>
       <DropdownMenu
@@ -156,7 +156,7 @@ export default function BatchActionsDropdown({
         {canWithdraw ? (
           <DropdownItem
             key="withdraw"
-            startContent={<Undo2 size={16} />}
+            startContent={<IconArrowBackUp aria-hidden="true" size={16} />}
             isDisabled={isWithdrawing}
           >
             撤销提交
@@ -167,7 +167,7 @@ export default function BatchActionsDropdown({
             key="delete"
             className="text-danger"
             color="danger"
-            startContent={<Trash2 size={16} />}
+            startContent={<IconTrash aria-hidden="true" size={16} />}
             isDisabled={isDeleting}
           >
             删除批次

@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { Button, Input, Select, SelectItem, Switch, Chip, Spinner } from '@/lib/heroui-compat'
-import { Plus, Trash2, Eye, EyeOff } from 'lucide-react'
+import { IconPlus, IconTrash, IconEye, IconEyeOff } from '@tabler/icons-react'
 import { useAPI } from '@/lib/hooks/useSWR'
 import { apiRequest } from '@/lib/hooks/useSWR'
 import { mutate as globalMutate } from 'swr'
@@ -258,7 +258,7 @@ export default function AdminSponsorsPage() {
         </div>
         <UserPicker value={user} onChange={setUser} disabled={submitting} />
         <Button
-          color="primary" size="sm" startContent={<Plus className="w-4 h-4" />}
+          color="primary" size="sm" startContent={<IconPlus aria-hidden="true" className="w-4 h-4" />}
           isLoading={submitting} onPress={handleAdd} className="self-start"
         >
           添加
@@ -305,13 +305,13 @@ export default function AdminSponsorsPage() {
                   size="sm" variant="light" isIconOnly className="w-7 h-7 min-w-0"
                   onPress={() => toggleVisible(s.id, !s.visible)}
                 >
-                  {s.visible ? <Eye className="w-3.5 h-3.5 text-default-400" /> : <EyeOff className="w-3.5 h-3.5 text-default-300" />}
+                  {s.visible ? <IconEye aria-hidden="true" className="w-3.5 h-3.5 text-default-400" /> : <IconEyeOff aria-hidden="true" className="w-3.5 h-3.5 text-default-300" />}
                 </Button>
                 <Button
                   size="sm" variant="light" color="danger" isIconOnly className="w-7 h-7 min-w-0"
                   onPress={() => handleDelete(s.id)}
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <IconTrash aria-hidden="true" className="w-3.5 h-3.5" />
                 </Button>
               </div>
             </div>

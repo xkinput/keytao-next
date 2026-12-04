@@ -4,7 +4,7 @@ import { useId, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Tooltip } from '@heroui/react'
 import { Chip, Popover, PopoverContent, PopoverTrigger } from '@/lib/heroui-compat'
-import { AlertTriangle, Bot, ChevronRight, History, MessageSquareText } from 'lucide-react'
+import { IconAlertTriangle, IconRobotFace, IconChevronRight, IconHistory, IconMessage } from '@tabler/icons-react'
 import { getPhraseTypeLabel, type PhraseType } from '@/lib/constants/phraseTypes'
 import type { BatchAiReviewItem } from '@/lib/types/batchAiReview'
 import type { BatchReviewTier } from '@/lib/services/batchAiReviewService'
@@ -107,7 +107,7 @@ export default function ItemReviewDetail({ item, reviewing = false, waitingOnDep
           <button type="button" aria-expanded={expanded} aria-controls={detailId} aria-label="词条详情"
             className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-md hover:bg-default-500/20 max-lg:pointer-coarse:size-11"
             onClick={() => setExpanded(value => !value)}>
-            <ChevronRight className={`size-4 ${expanded ? 'rotate-90' : ''}`} aria-hidden="true" />
+            <IconChevronRight className={`size-4 ${expanded ? 'rotate-90' : ''}`} aria-hidden="true" />
           </button>
           <span className="tabular-nums">#{item.id}</span>
           <Chip size="sm" variant="flat" color={action.color}>{action.label}</Chip>
@@ -128,7 +128,7 @@ export default function ItemReviewDetail({ item, reviewing = false, waitingOnDep
           )}
           <Link href={`/phrases/history?${new URLSearchParams({ word: item.oldWord || word, code })}`}
             aria-label="词条修改历史" title="词条修改历史" className="rounded-md p-1.5 hover:bg-default-500/20 max-lg:pointer-coarse:grid max-lg:pointer-coarse:size-11 max-lg:pointer-coarse:shrink-0 max-lg:pointer-coarse:place-items-center">
-            <History className="size-4" aria-hidden="true" />
+            <IconHistory className="size-4" aria-hidden="true" />
           </Link>
           {publicView ? (
             <span className="w-16 shrink-0">
@@ -154,24 +154,24 @@ export default function ItemReviewDetail({ item, reviewing = false, waitingOnDep
                     event.currentTarget.focus({ preventScroll: true })
                     setSummaryOpen(true)
                   }}>
-                  <Chip size="sm" variant="flat" color="primary" startContent={<Bot className="size-3" aria-hidden="true" />}>喵审</Chip>
+                  <Chip size="sm" variant="flat" color="primary" startContent={<IconRobotFace className="size-3" aria-hidden="true" />}>喵审</Chip>
                 </Tooltip.Trigger>
                 <Tooltip.Content className="max-w-xs whitespace-pre-wrap break-words">{reviewSummary}</Tooltip.Content>
               </Tooltip>
             )}
           </span>
           <Chip size="sm" variant="flat" color="warning" className={`max-sm:hidden ${hasConflict ? '' : 'invisible'}`}
-            startContent={<AlertTriangle className="size-3" aria-hidden="true" />}>冲突</Chip>
+            startContent={<IconAlertTriangle className="size-3" aria-hidden="true" />}>冲突</Chip>
           <button type="button" aria-expanded={expanded} aria-controls={detailId} aria-label="冲突详情"
             className={`grid h-7 w-14 shrink-0 place-items-center sm:hidden ${hasConflict && conflictReason ? 'cursor-pointer' : hasConflict ? '' : 'invisible'}`}
             disabled={!conflictReason} onClick={() => setExpanded(value => !value)}>
-            <Chip size="sm" variant="flat" color="warning" startContent={<AlertTriangle className="size-3" aria-hidden="true" />}>冲突</Chip>
+            <Chip size="sm" variant="flat" color="warning" startContent={<IconAlertTriangle className="size-3" aria-hidden="true" />}>冲突</Chip>
           </button>
           {reviewing && notes.length > 0 ? (
             <Popover placement="top">
               <PopoverTrigger className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-md hover:bg-default-500/20 max-lg:pointer-coarse:size-11"
                 aria-label="词条审核记录" title="词条审核记录">
-                <MessageSquareText className="size-4" aria-hidden="true" />
+                <IconMessage className="size-4" aria-hidden="true" />
               </PopoverTrigger>
               <PopoverContent aria-label="词条审核记录" className="max-h-72 max-w-xs overflow-auto p-3 text-small">
                 {noteList}

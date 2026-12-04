@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/BatchStatusSummary'
 import { Button, Chip, Input, Skeleton } from '@/lib/heroui-compat'
-import { History, Search } from 'lucide-react'
+import { IconHistory, IconSearch } from '@tabler/icons-react'
 import { useAPI } from '@/lib/hooks/useSWR'
 import { getPhraseTypeLabel, type PhraseType } from '@/lib/constants/phraseTypes'
 import { PR_STATUS_MAP, STATUS_COLOR_MAP } from '@/lib/constants/status'
@@ -106,7 +106,7 @@ function HistoryResults({ word, code }: { word: string; code: string }) {
       <form onSubmit={handleSearch} className="workbench-toolbar mb-6 flex flex-col gap-3 rounded-xl p-3 sm:flex-row sm:items-end">
         <Input label="词" value={wordInput} onValueChange={setWordInput} maxLength={50} className="w-full sm:max-w-xs" />
         <Input label="编码" value={codeInput} onValueChange={setCodeInput} maxLength={50} className="w-full sm:max-w-xs" />
-        <Button type="submit" color="primary" startContent={<Search className="h-4 w-4" />}>
+        <Button type="submit" color="primary" startContent={<IconSearch aria-hidden="true" className="h-4 w-4" />}>
           搜索
         </Button>
       </form>
@@ -175,7 +175,7 @@ function HistoryResults({ word, code }: { word: string; code: string }) {
             </ol>
           ) : (
             <div className="flex flex-col items-center gap-3 py-16 text-default-500">
-              <History className="h-8 w-8 text-default-400" />
+              <IconHistory aria-hidden="true" className="h-8 w-8 text-default-400" />
               <p>没有找到修改记录</p>
             </div>
           )}

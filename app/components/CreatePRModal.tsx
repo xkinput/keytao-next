@@ -28,7 +28,22 @@ import { CODE_PATTERN } from '@/lib/constants/codeValidation'
 import { useUIStore } from '@/lib/store/ui'
 import type { BatchPRItem } from '@/lib/services/batchConflictService'
 import { buildBatchSubmitWarnings, formatBatchSubmitWarnings, type BatchSubmitWarning } from '@/lib/services/batchSubmitWarnings'
-import { Trash2, FileText, CornerUpLeft, CornerDownLeft, ChevronUp, ChevronDown, Plus, Edit2, AlertTriangle, Eye, Check, Search, Sparkles, WandSparkles } from 'lucide-react'
+import {
+  IconTrash,
+  IconFileDescription,
+  IconRowInsertTop,
+  IconRowInsertBottom,
+  IconChevronUp,
+  IconChevronDown,
+  IconPlus,
+  IconPencil,
+  IconAlertTriangle,
+  IconEye,
+  IconCheck,
+  IconSearch,
+  IconSparkles,
+  IconWand,
+} from '@tabler/icons-react'
 import CodePhrasesPopover from './CodePhrasesPopover'
 import WordCodesPopover from './WordCodesPopover'
 import type { InferResponse } from '@/app/api/phrases/infer/route'
@@ -1454,13 +1469,13 @@ export default function CreatePRModal({
                                     }}
                                   >
                                     <Radio value="Create" color="success" classNames={{ base: "m-0 bg-content1 hover:bg-success-50 dark:hover:bg-success-50/10 cursor-pointer rounded-lg px-2.5 py-1 border-2 border-transparent data-[selected=true]:border-success data-[selected=true]:bg-success-50 dark:data-[selected=true]:bg-success-50/10" }}>
-                                      <span className="flex items-center gap-1 text-small font-semibold"><Plus className="w-3 h-3 text-success" />新增</span>
+                                      <span className="flex items-center gap-1 text-small font-semibold"><IconPlus aria-hidden="true" className="w-3 h-3 text-success" />新增</span>
                                     </Radio>
                                     <Radio value="Change" color="warning" classNames={{ base: "m-0 bg-content1 hover:bg-warning-50 dark:hover:bg-warning-50/10 cursor-pointer rounded-lg px-2.5 py-1 border-2 border-transparent data-[selected=true]:border-warning data-[selected=true]:bg-warning-50 dark:data-[selected=true]:bg-warning-50/10" }}>
-                                      <span className="flex items-center gap-1 text-small font-semibold"><Edit2 className="w-3 h-3 text-warning" />修改</span>
+                                      <span className="flex items-center gap-1 text-small font-semibold"><IconPencil aria-hidden="true" className="w-3 h-3 text-warning" />修改</span>
                                     </Radio>
                                     <Radio value="Delete" color="danger" classNames={{ base: "m-0 bg-content1 hover:bg-danger-50 dark:hover:bg-danger-50/10 cursor-pointer rounded-lg px-2.5 py-1 border-2 border-transparent data-[selected=true]:border-danger data-[selected=true]:bg-danger-50 dark:data-[selected=true]:bg-danger-50/10" }}>
-                                      <span className="flex items-center gap-1 text-small font-semibold"><Trash2 className="w-3 h-3 text-danger" />删除</span>
+                                      <span className="flex items-center gap-1 text-small font-semibold"><IconTrash aria-hidden="true" className="w-3 h-3 text-danger" />删除</span>
                                     </Radio>
                                   </RadioGroup>
                                 )}
@@ -1468,11 +1483,11 @@ export default function CreatePRModal({
                               <div className="ml-auto flex items-center gap-1">
                                 {!isEditMode && (
                                   <>
-                                    <Tooltip content="上方插入"><Button size="sm" variant="light" isIconOnly className="w-7 h-7 min-w-0" onPress={() => handleAddItemAbove(index)}><CornerUpLeft className="w-3" /></Button></Tooltip>
-                                    <Tooltip content="下方插入"><Button size="sm" variant="light" isIconOnly className="w-7 h-7 min-w-0" onPress={() => handleAddItemBelow(index)}><CornerDownLeft className="w-3" /></Button></Tooltip>
+                                    <Tooltip content="上方插入"><Button size="sm" variant="light" isIconOnly className="w-7 h-7 min-w-0" onPress={() => handleAddItemAbove(index)}><IconRowInsertTop aria-hidden="true" className="w-3" /></Button></Tooltip>
+                                    <Tooltip content="下方插入"><Button size="sm" variant="light" isIconOnly className="w-7 h-7 min-w-0" onPress={() => handleAddItemBelow(index)}><IconRowInsertBottom aria-hidden="true" className="w-3" /></Button></Tooltip>
                                     {fields.length > 1 && (
                                       <Button size="sm" color="danger" variant="light" isIconOnly className="w-7 h-7 min-w-0" onPress={() => handleRemoveItem(index)}>
-                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <IconTrash aria-hidden="true" className="w-3.5 h-3.5" />
                                       </Button>
                                     )}
                                     <Button size="sm" color="primary" variant="flat" className="h-7 px-3 text-xs" onPress={() => setExpandedIndex(null)}>
@@ -1515,7 +1530,7 @@ export default function CreatePRModal({
                                                   size="sm" className="w-full min-w-0"
                                                   onValueChange={(v: string) => { f.onChange(v); updateMeta(field.id, { hasChecked: false, conflict: null }) }}
                                                   onBlur={() => autoCheckConflictForItem(index, field.id)}
-                                                  endContent={f.value && <WordCodesPopover word={f.value}><Button size="sm" variant="light" isIconOnly className="min-w-unit-6 w-6 h-6"><Eye className="w-4 h-4" /></Button></WordCodesPopover>}
+                                                  endContent={f.value && <WordCodesPopover word={f.value}><Button size="sm" variant="light" isIconOnly className="min-w-unit-6 w-6 h-6"><IconEye aria-hidden="true" className="w-4 h-4" /></Button></WordCodesPopover>}
                                                 />
                                               )}
                                             />
@@ -1536,7 +1551,7 @@ export default function CreatePRModal({
                                                         {inf && inf.wordExists.length > 0 && <InferenceHint content={`词条已存在，编码：${inf.wordExists.map(e => e.code).join('、')}`} color="warning">已存在</InferenceHint>}
                                                         {inf?.suggestionStatus === 'pronunciation-unresolved' && <InferenceHint content="没有整词权威读音，语义读音尚未确认" color="warning">读音待审</InferenceHint>}
                                                         {inf?.suggestionStatus === 'pronunciation-unavailable' && <InferenceHint content="权威读音服务暂不可用，请稍后重试" color="danger">读音源异常</InferenceHint>}
-                                                        {f.value && <WordCodesPopover word={f.value}><Button size="sm" variant="light" isIconOnly className="min-w-unit-6 w-6 h-6"><Eye className="w-4 h-4" /></Button></WordCodesPopover>}
+                                                        {f.value && <WordCodesPopover word={f.value}><Button size="sm" variant="light" isIconOnly className="min-w-unit-6 w-6 h-6"><IconEye aria-hidden="true" className="w-4 h-4" /></Button></WordCodesPopover>}
                                                       </div>
                                                     }
                                                   />
@@ -1557,7 +1572,7 @@ export default function CreatePRModal({
                                                   classNames={codeMarked ? { inputWrapper: 'ring-1 ring-primary' } : undefined}
                                                   onValueChange={(v: string) => { f.onChange(v); updateMeta(field.id, { hasChecked: false, conflict: null }); autoFilledRef.current.delete(field.id) }}
                                                   onBlur={() => autoCheckConflictForItem(index, field.id)}
-                                                  endContent={f.value && <CodePhrasesPopover code={f.value}><Button size="sm" variant="light" isIconOnly className="min-w-unit-6 w-6 h-6"><Eye className="w-4 h-4" /></Button></CodePhrasesPopover>}
+                                                  endContent={f.value && <CodePhrasesPopover code={f.value}><Button size="sm" variant="light" isIconOnly className="min-w-unit-6 w-6 h-6"><IconEye aria-hidden="true" className="w-4 h-4" /></Button></CodePhrasesPopover>}
                                                 />
                                               )}
                                             />
@@ -1642,7 +1657,7 @@ export default function CreatePRModal({
                                                       {inf && inf.wordExists.length > 0 && <InferenceHint content={`词条已存在，编码：${inf.wordExists.map(e => e.code).join('、')}`} color="warning">已存在</InferenceHint>}
                                                       {inf?.suggestionStatus === 'pronunciation-unresolved' && <InferenceHint content="没有整词权威读音，语义读音尚未确认" color="warning">读音待审</InferenceHint>}
                                                       {inf?.suggestionStatus === 'pronunciation-unavailable' && <InferenceHint content="权威读音服务暂不可用，请稍后重试" color="danger">读音源异常</InferenceHint>}
-                                                      {f.value && <WordCodesPopover word={f.value}><Button size="sm" variant="light" isIconOnly className="min-w-unit-6 w-6 h-6"><Eye className="w-4 h-4" /></Button></WordCodesPopover>}
+                                                      {f.value && <WordCodesPopover word={f.value}><Button size="sm" variant="light" isIconOnly className="min-w-unit-6 w-6 h-6"><IconEye aria-hidden="true" className="w-4 h-4" /></Button></WordCodesPopover>}
                                                     </div>
                                                   }
                                                 />
@@ -1665,7 +1680,7 @@ export default function CreatePRModal({
                                                 onValueChange={(v: string) => { f.onChange(v); updateMeta(field.id, { hasChecked: false, conflict: null }); autoFilledRef.current.delete(field.id) }}
                                                 endContent={
                                                   encodingFields.has(field.id) ? (
-                                                    <WandSparkles className="w-4 h-4 animate-pulse" />
+                                                    <IconWand aria-hidden="true" className="w-4 h-4 animate-pulse" />
                                                   ) : f.value ? (
                                                     <div className="flex items-center gap-1">
                                                       {autoFilledRef.current.has(field.id) && (() => {
@@ -1677,7 +1692,7 @@ export default function CreatePRModal({
                                                           <InferenceHint content="自动识别编码" color="primary">自动</InferenceHint>
                                                         )
                                                       })()}
-                                                      <CodePhrasesPopover code={f.value}><Button size="sm" variant="light" isIconOnly className="min-w-unit-6 w-6 h-6"><Eye className="w-4 h-4" /></Button></CodePhrasesPopover>
+                                                      <CodePhrasesPopover code={f.value}><Button size="sm" variant="light" isIconOnly className="min-w-unit-6 w-6 h-6"><IconEye aria-hidden="true" className="w-4 h-4" /></Button></CodePhrasesPopover>
                                                     </div>
                                                   ) : null
                                                 }
@@ -1749,7 +1764,7 @@ export default function CreatePRModal({
                                       if (!tm.hasTypeMismatch) return null
                                       return (
                                         <div className="flex items-center gap-2 px-2 py-1 bg-warning-50/60 dark:bg-warning-100/5 rounded-lg border border-warning-200/60">
-                                          <AlertTriangle className="w-3.5 h-3.5 text-warning shrink-0" />
+                                          <IconAlertTriangle aria-hidden="true" className="w-3.5 h-3.5 text-warning shrink-0" />
                                           <span className="text-xs text-warning-700 dark:text-warning-400 flex-1">类型应为 {tm.suggestedTypeLabel}</span>
                                           <Button size="sm" color="warning" variant="flat" className="h-6 px-2 text-xs shrink-0" onPress={() => { if (tm.suggestedType) { setValue(`items.${index}.type`, tm.suggestedType); toast.success(`已修改为${tm.suggestedTypeLabel}`) } }}>修改</Button>
                                         </div>
@@ -1764,7 +1779,7 @@ export default function CreatePRModal({
                                       const tone = analysis.matchType === 'sameSeries' ? 'warning' : 'danger'
                                       return (
                                         <div className={`flex items-center gap-2 px-2 py-1 rounded-lg border ${tone === 'warning' ? 'bg-warning-50/60 dark:bg-warning-100/5 border-warning-200/60' : 'bg-danger-50/60 dark:bg-danger-100/5 border-danger-200/60'}`}>
-                                          <AlertTriangle className={`w-3.5 h-3.5 shrink-0 ${tone === 'warning' ? 'text-warning' : 'text-danger'}`} />
+                                          <IconAlertTriangle aria-hidden="true" className={`w-3.5 h-3.5 shrink-0 ${tone === 'warning' ? 'text-warning' : 'text-danger'}`} />
                                           <span className={`text-xs flex-1 ${tone === 'warning' ? 'text-warning-700 dark:text-warning-400' : 'text-danger-700 dark:text-danger-400'}`}>
                                             {analysis.message}{supported ? `；支持：${supported}` : ''}
                                           </span>
@@ -1792,7 +1807,7 @@ export default function CreatePRModal({
                                         {meta.conflict.hasConflict ? (
                                           <>
                                             <div className="flex items-center gap-1.5 font-medium text-danger-700 dark:text-danger-400">
-                                              <AlertTriangle className="w-3 h-3 shrink-0" /> 冲突：{meta.conflict.impact}
+                                              <IconAlertTriangle aria-hidden="true" className="w-3 h-3 shrink-0" /> 冲突：{meta.conflict.impact}
                                             </div>
                                             {meta.conflict.suggestions.filter(s => s.action !== 'Resolved').map((sug, i) => (
                                               <div key={i} className="flex justify-between items-center">
@@ -1802,11 +1817,11 @@ export default function CreatePRModal({
                                             ))}
                                           </>
                                         ) : isResolved ? (
-                                          <div className="flex items-center gap-1.5 text-success-700 dark:text-success-400"><Check className="w-3 h-3" /> 已解决</div>
+                                          <div className="flex items-center gap-1.5 text-success-700 dark:text-success-400"><IconCheck aria-hidden="true" className="w-3 h-3" /> 已解决</div>
                                         ) : hasWarning && meta.conflict.currentPhrase ? (
                                           <>
                                             <div className="flex items-center gap-1.5 font-medium text-warning-700 dark:text-warning-400">
-                                              <AlertTriangle className="w-3 h-3 shrink-0" /> {meta.conflict.impact || '重码警告'}
+                                              <IconAlertTriangle aria-hidden="true" className="w-3 h-3 shrink-0" /> {meta.conflict.impact || '重码警告'}
                                             </div>
                                             <div className="text-default-600">现有：{meta.conflict.currentPhrase.word} @ {meta.conflict.currentPhrase.code}</div>
                                             {meta.conflict.suggestions.filter(s => s.action === 'Adjust').map((sug, i) => (
@@ -1818,7 +1833,7 @@ export default function CreatePRModal({
                                           </>
                                         ) : (
                                           <div className="flex items-center gap-1.5 text-success-700 dark:text-success-400">
-                                            <Check className="w-3 h-3" /> 无冲突{meta.conflict.impact ? `：${meta.conflict.impact}` : ''}
+                                            <IconCheck aria-hidden="true" className="w-3 h-3" /> 无冲突{meta.conflict.impact ? `：${meta.conflict.impact}` : ''}
                                           </div>
                                         )}
                                       </div>
@@ -1914,7 +1929,7 @@ export default function CreatePRModal({
                             {/* Hover actions */}
                             {!isEditMode && fields.length > 1 && (
                               <div className="flex gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity max-sm:opacity-100 max-lg:pointer-coarse:opacity-100" onClick={e => e.stopPropagation()}>
-                                <Button size="sm" color="danger" variant="light" isIconOnly aria-label="删除词条" className="w-6 h-6 min-w-0" onPress={() => handleRemoveItem(index)}><Trash2 className="w-3" /></Button>
+                                <Button size="sm" color="danger" variant="light" isIconOnly aria-label="删除词条" className="w-6 h-6 min-w-0" onPress={() => handleRemoveItem(index)}><IconTrash aria-hidden="true" className="w-3" /></Button>
                               </div>
                             )}
                           </div>
@@ -1935,7 +1950,7 @@ export default function CreatePRModal({
                 {/* Add button — full-width below accordion */}
                 {!isEditMode && (
                   <div className="flex gap-2 pt-1.5 pb-1">
-                    <Button size="sm" color="primary" variant="bordered" className="flex-1" onPress={handleAddItem} startContent={<Plus size={13} />}>添加</Button>
+                    <Button size="sm" color="primary" variant="bordered" className="flex-1" onPress={handleAddItem} startContent={<IconPlus aria-hidden="true" size={13} />}>添加</Button>
                   </div>
                 )}
               </ModalBody>
@@ -1949,7 +1964,7 @@ export default function CreatePRModal({
                     onPress={handleDraftCommonnessOrder}
                     isLoading={orderingDraft}
                     isDisabled={orderingDraft || formState.isSubmitting || submitting}
-                    startContent={<Sparkles aria-hidden="true" className="w-3.5 h-3.5" />}
+                    startContent={<IconSparkles aria-hidden="true" className="w-3.5 h-3.5" />}
                   >
                     AI 重排并生成编码
                   </Button>
@@ -1959,7 +1974,7 @@ export default function CreatePRModal({
                     size="sm"
                     onPress={handleCheckAllConflicts}
                     isLoading={checkingAll}
-                    startContent={!checkingAll && <Search className="w-3.5 h-3.5" />}
+                    startContent={!checkingAll && <IconSearch aria-hidden="true" className="w-3.5 h-3.5" />}
                   >
                     检查冲突
                   </Button>
@@ -1971,7 +1986,7 @@ export default function CreatePRModal({
                         </Chip>
                       )}
                       {conflictStats.conflictCount === 0 ? (
-                        <Chip color="success" variant="flat" size="sm" startContent={<Check className="w-3 h-3" />}>
+                        <Chip color="success" variant="flat" size="sm" startContent={<IconCheck aria-hidden="true" className="w-3 h-3" />}>
                           无冲突
                         </Chip>
                       ) : (
@@ -1988,7 +2003,7 @@ export default function CreatePRModal({
                             onPress={() => navigateToIssue('prev')}
                             title="上一个问题"
                           >
-                            <ChevronUp size={16} />
+                            <IconChevronUp aria-hidden="true" size={16} />
                           </Button>
                           {currentIssuePosition && (
                             <span className="text-xs text-default-500 px-1 min-w-10 text-center">
@@ -2002,7 +2017,7 @@ export default function CreatePRModal({
                             onPress={() => navigateToIssue('next')}
                             title="下一个问题"
                           >
-                            <ChevronDown size={16} />
+                            <IconChevronDown aria-hidden="true" size={16} />
                           </Button>
                         </div>
                       )}
@@ -2017,7 +2032,7 @@ export default function CreatePRModal({
                         variant="bordered"
                         size="sm"
                         onPress={() => setShowDictParser(true)}
-                        startContent={<FileText size={14} />}
+                        startContent={<IconFileDescription aria-hidden="true" size={14} />}
                       >
                         词典解析
                       </Button>

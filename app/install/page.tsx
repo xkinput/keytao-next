@@ -2,7 +2,20 @@
 
 import { useState, useEffect } from 'react'
 import { Button, Card, CardBody, Code, Listbox, ListboxItem, Progress, Alert, Link } from '@/lib/heroui-compat'
-import { Folder, File, Apple, Monitor, Check, Download, RefreshCw, Smartphone, TabletSmartphone, Lightbulb, Package, ClipboardList } from 'lucide-react'
+import {
+  IconFolderOpen,
+  IconFile,
+  IconBrandApple,
+  IconDeviceDesktop,
+  IconCheck,
+  IconDownload,
+  IconRefresh,
+  IconDeviceMobile,
+  IconDevices,
+  IconBulb,
+  IconPackage,
+  IconClipboardList,
+} from '@tabler/icons-react'
 import { unzip } from 'fflate'
 import LinuxGuide from './LinuxGuide'
 
@@ -130,15 +143,15 @@ export default function InstallPage() {
   const getOSIcon = () => {
     switch (osType) {
       case 'macos':
-        return <Apple className="w-8 h-8" />
+        return <IconBrandApple aria-hidden="true" className="w-8 h-8" />
       case 'windows':
-        return <Monitor className="w-8 h-8" />
+        return <IconDeviceDesktop aria-hidden="true" className="w-8 h-8" />
       case 'linux':
-        return <Monitor className="w-8 h-8" />
+        return <IconDeviceDesktop aria-hidden="true" className="w-8 h-8" />
       case 'android':
-        return <Smartphone className="w-8 h-8" />
+        return <IconDeviceMobile aria-hidden="true" className="w-8 h-8" />
       case 'ios':
-        return <TabletSmartphone className="w-8 h-8" />
+        return <IconDevices aria-hidden="true" className="w-8 h-8" />
       default:
         return null
     }
@@ -294,9 +307,9 @@ export default function InstallPage() {
 
   const getFileIcon = (item: FileItem) => {
     return item.kind === 'directory' ? (
-      <Folder className="w-4 h-4 text-warning" />
+      <IconFolderOpen aria-hidden="true" className="w-4 h-4 text-warning" />
     ) : (
-      <File className="w-4 h-4 text-default-400" />
+      <IconFile aria-hidden="true" className="w-4 h-4 text-default-400" />
     )
   }
 
@@ -472,7 +485,7 @@ export default function InstallPage() {
 
         {/* Top-level installer banner */}
         <div className="bg-primary-50 border border-primary-200 rounded-xl p-5 mb-6 flex flex-col sm:flex-row items-start sm:items-center gap-4">
-          <Package className="w-10 h-10 text-primary flex-shrink-0" />
+          <IconPackage aria-hidden="true" className="w-10 h-10 text-primary flex-shrink-0" />
           <div className="flex-1">
             <p className="font-semibold text-lg text-primary-700">推荐使用键道安装更新程序</p>
             <p className="text-sm text-default-600 mt-0.5">
@@ -485,7 +498,7 @@ export default function InstallPage() {
             isExternal
             color="primary"
             size="md"
-            startContent={<Download className="w-4 h-4" />}
+            startContent={<IconDownload aria-hidden="true" className="w-4 h-4" />}
             className="flex-shrink-0"
           >
             下载安装程序
@@ -652,7 +665,7 @@ export default function InstallPage() {
                       color="success"
                       title={`最新 KeyTao 版本: ${releaseInfo.github?.version ?? releaseInfo.version}${releaseInfo.gitee ? ` · Gitee: ${releaseInfo.gitee.version}` : ''}`}
                       description={`发布时间: ${new Date(releaseInfo.publishedAt).toLocaleString('zh-CN')}`}
-                      icon={<Download className="w-5 h-5" />}
+                      icon={<IconDownload aria-hidden="true" className="w-5 h-5" />}
                     />
                   )}
                   <div className="bg-default-50 rounded-lg p-5 border border-default-200">
@@ -694,12 +707,12 @@ export default function InstallPage() {
                       color="success"
                       title={`最新 KeyTao 版本: ${releaseInfo.github?.version ?? releaseInfo.version}${releaseInfo.gitee ? ` · Gitee: ${releaseInfo.gitee.version}` : ''}`}
                       description={`发布时间: ${new Date(releaseInfo.publishedAt).toLocaleString('zh-CN')}`}
-                      icon={<Download className="w-5 h-5" />}
+                      icon={<IconDownload aria-hidden="true" className="w-5 h-5" />}
                     />
                   )}
                   <div className="bg-default-50 rounded-lg p-5 border border-default-200">
                     <div className="flex items-start gap-4 mb-4">
-                      <Package className="w-10 h-10 text-primary flex-shrink-0 mt-1" />
+                      <IconPackage aria-hidden="true" className="w-10 h-10 text-primary flex-shrink-0 mt-1" />
                       <div>
                         <p className="font-semibold text-lg">键道安装更新程序</p>
                         <p className="text-sm text-default-500 mt-1">
@@ -713,7 +726,7 @@ export default function InstallPage() {
                       isExternal
                       color="primary"
                       size="lg"
-                      startContent={<Download className="w-5 h-5" />}
+                      startContent={<IconDownload aria-hidden="true" className="w-5 h-5" />}
                     >
                       前往下载安装程序
                     </Button>
@@ -739,7 +752,7 @@ export default function InstallPage() {
                       color="success"
                       title={`最新版本: ${releaseInfo.github?.version ?? releaseInfo.version}${releaseInfo.gitee ? ` · Gitee: ${releaseInfo.gitee.version}` : ''}`}
                       description={`发布时间: ${new Date(releaseInfo.publishedAt).toLocaleString('zh-CN')}`}
-                      icon={<Download className="w-5 h-5" />}
+                      icon={<IconDownload aria-hidden="true" className="w-5 h-5" />}
                       className="mb-3"
                     />
                   )}
@@ -780,7 +793,7 @@ export default function InstallPage() {
                         className="mb-3"
                       />
                       <Alert
-                        title={<span className="flex items-center gap-2"><Package className="w-4 h-4" /> 手动安装方式</span>}
+                        title={<span className="flex items-center gap-2"><IconPackage aria-hidden="true" className="w-4 h-4" /> 手动安装方式</span>}
                         description={
                           <div className="text-xs space-y-1">
                             <p>1. 前往 <Link href="https://github.com/xkinput/KeyTao/releases" isExternal showAnchorIcon className="text-xs">GitHub Releases</Link> 下载通用方案包 <Code size="sm">keytao-v*.zip</Code></p>
@@ -817,7 +830,7 @@ export default function InstallPage() {
                         onPress={downloadAndInstall}
                         isLoading={isInstalling}
                         isDisabled={isLoading || isInstalling}
-                        startContent={!isInstalling && <Download className="w-5 h-5" />}
+                        startContent={!isInstalling && <IconDownload aria-hidden="true" className="w-5 h-5" />}
                         className="flex-1 sm:flex-none"
                       >
                         {isInstalling ? '安装中...' : '立即安装'}
@@ -846,7 +859,7 @@ export default function InstallPage() {
                       <CardBody>
                         <div className="flex items-center justify-between mb-2">
                           <div className="flex items-center gap-2">
-                            <Check className="w-5 h-5 text-success" />
+                            <IconCheck aria-hidden="true" className="w-5 h-5 text-success" />
                             <p className="text-sm font-semibold">
                               已选择同步目录: {selectedDirectory.name}
                             </p>
@@ -860,7 +873,7 @@ export default function InstallPage() {
                             isDisabled={isLoading || isInstalling}
                             title="刷新目录内容"
                           >
-                            <RefreshCw className="w-4 h-4" />
+                            <IconRefresh aria-hidden="true" className="w-4 h-4" />
                           </Button>
                         </div>
                         <div>
@@ -926,7 +939,7 @@ export default function InstallPage() {
           {/* Instructions Card */}
           <Card className="bg-primary-50 border-primary-200">
             <CardBody className="py-3">
-              <h2 className="text-lg font-semibold mb-3 flex items-center gap-2"><ClipboardList className="w-5 h-5" /> 使用说明</h2>
+              <h2 className="text-lg font-semibold mb-3 flex items-center gap-2"><IconClipboardList aria-hidden="true" className="w-5 h-5" /> 使用说明</h2>
               <div className="space-y-3 text-xs">
                 <div>
                   <p className="font-semibold mb-1.5">安装步骤：</p>
@@ -972,7 +985,7 @@ export default function InstallPage() {
                       <>
                         <li><Code size="sm">/sdcard/rime/</Code> - 同文输入法标准目录</li>
                         <li><Code size="sm">内部存储/rime/</Code> - 备用目录</li>
-                        <li className="text-xs text-default-500 mt-1 flex items-center gap-1"><Lightbulb className="w-3 h-3" /> 在同文输入法设置中可以查看具体路径</li>
+                        <li className="text-xs text-default-500 mt-1 flex items-center gap-1"><IconBulb aria-hidden="true" className="w-3 h-3" /> 在同文输入法设置中可以查看具体路径</li>
                       </>
                     )}
                     {osType === 'ios' && (

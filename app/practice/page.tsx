@@ -19,22 +19,22 @@ import {
   Tooltip,
 } from '@/lib/heroui-compat'
 import {
-  AlertTriangle,
-  Coffee,
-  Download,
-  Eye,
-  EyeOff,
-  FileText,
-  Info,
-  Keyboard,
-  Layers,
-  RotateCcw,
-  Shuffle,
-  SkipForward,
-  Sparkles,
-  Trash2,
-  Upload,
-} from 'lucide-react'
+  IconAlertTriangle,
+  IconCoffee,
+  IconDownload,
+  IconEye,
+  IconEyeOff,
+  IconFileDescription,
+  IconInfoCircle,
+  IconKeyboard,
+  IconStack2,
+  IconRotate,
+  IconArrowsShuffle,
+  IconPlayerSkipForward,
+  IconSparkles,
+  IconTrash,
+  IconUpload,
+} from '@tabler/icons-react'
 import {
   createLibrimeWasmEngine,
   getRimeKeyFromKeyboardEvent,
@@ -2349,7 +2349,7 @@ export default function KeyTaoPracticePage() {
             <div className="flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center lg:gap-4">
               <div className="flex min-w-0 items-center gap-3">
                 <div className="hidden rounded-xl border border-primary-200 bg-primary-50 p-2.5 text-primary shadow-[inset_0_1px_0_color-mix(in_oklab,white_35%,transparent)] sm:block dark:bg-primary-50/10">
-                  <Keyboard className="h-5 w-5" />
+                  <IconKeyboard aria-hidden="true" className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
                   <div className="flex min-w-0 flex-wrap items-end gap-x-3 gap-y-1">
@@ -2359,7 +2359,7 @@ export default function KeyTaoPracticePage() {
                     <Button
                       size="sm"
                       variant="flat"
-                      startContent={<Coffee className="h-4 w-4" />}
+                      startContent={<IconCoffee aria-hidden="true" className="h-4 w-4" />}
                       aria-label="赞助键道开发"
                       as={Link}
                       href="/sponsor"
@@ -2453,18 +2453,18 @@ export default function KeyTaoPracticePage() {
                       size="sm"
                       color="primary"
                       variant="flat"
-                      startContent={<Download className="h-4 w-4" />}
+                      startContent={<IconDownload aria-hidden="true" className="h-4 w-4" />}
                       isLoading={schemeStatus === 'loading'}
                       onPress={() => loadPracticeScheme(selectedSchemeKey)}
                     >
                       下载方案
                     </Button>
                   </Tooltip>
-                  <Button size="sm" variant="flat" startContent={<Upload className="h-4 w-4" />} onPress={() => schemeUploadRef.current?.click()}>
+                  <Button size="sm" variant="flat" startContent={<IconUpload aria-hidden="true" className="h-4 w-4" />} onPress={() => schemeUploadRef.current?.click()}>
                     上传方案
                   </Button>
                   <Button size="sm" variant="flat" isIconOnly aria-label="重置练习" onPress={resetSession}>
-                    <RotateCcw className="h-4 w-4" />
+                    <IconRotate aria-hidden="true" className="h-4 w-4" />
                   </Button>
                 </div>
                 {schemeStatus === 'loading' && (
@@ -2488,7 +2488,7 @@ export default function KeyTaoPracticePage() {
                       <div className="flex flex-wrap justify-end gap-2">
                         <Button
                           variant="flat"
-                          startContent={<FileText className="h-4 w-4" />}
+                          startContent={<IconFileDescription aria-hidden="true" className="h-4 w-4" />}
                           onPress={() => textUploadRef.current?.click()}
                         >
                           上传文本
@@ -2561,7 +2561,7 @@ export default function KeyTaoPracticePage() {
                             className="h-5 min-h-5 min-w-5"
                             onPress={() => void deleteCachedPracticeScheme(version)}
                           >
-                            <Trash2 className="h-3 w-3" />
+                            <IconTrash aria-hidden="true" className="h-3 w-3" />
                           </Button>
                         </div>
                       ))}
@@ -2664,7 +2664,7 @@ export default function KeyTaoPracticePage() {
                 />
                 <div className="shrink-0 flex flex-col gap-3 border-b border-divider px-5 py-4 md:flex-row md:items-center md:justify-between">
                   <div className="flex items-center gap-2 text-small text-default-500">
-                    <Sparkles className="h-4 w-4 text-primary" />
+                    <IconSparkles aria-hidden="true" className="h-4 w-4 text-primary" />
                     <span>{PRACTICE_SOURCE_OPTIONS.find((item) => item.key === practiceSource)?.label}</span>
                     {practiceSource === 'article' && selectedArticle ? <span className="truncate text-default-400">· {selectedArticle.title}</span> : null}
                     <span>·</span>
@@ -2714,17 +2714,17 @@ export default function KeyTaoPracticePage() {
                       size="sm"
                       variant={practiceShuffleSeed > 0 ? 'flat' : 'light'}
                       color={practiceShuffleSeed > 0 ? 'primary' : 'default'}
-                      startContent={<Shuffle className="h-4 w-4" />}
+                      startContent={<IconArrowsShuffle aria-hidden="true" className="h-4 w-4" />}
                       onPress={() => setPracticeShuffleSeed((value) => (value > 0 ? 0 : 1))}
                       isDisabled={practiceItems.length < 2 || isFinished}
                     >
                       {practiceShuffleSeed > 0 ? '已乱序' : '乱序'}
                     </Button>
-                    <Button size="sm" variant="light" startContent={<SkipForward className="h-4 w-4" />} onPress={skipCurrentItem} isDisabled={!currentItem || isFinished}>
+                    <Button size="sm" variant="light" startContent={<IconPlayerSkipForward aria-hidden="true" className="h-4 w-4" />} onPress={skipCurrentItem} isDisabled={!currentItem || isFinished}>
                       跳过
                     </Button>
                     <Button size="sm" variant="light" isIconOnly aria-label="重置练习" onPress={resetSession}>
-                      <RotateCcw className="h-4 w-4" />
+                      <IconRotate aria-hidden="true" className="h-4 w-4" />
                     </Button>
                   </div>
                 </div>
@@ -2735,7 +2735,7 @@ export default function KeyTaoPracticePage() {
                     <Button
                       size="sm"
                       variant="light"
-                      startContent={<RotateCcw className="h-3.5 w-3.5" />}
+                      startContent={<IconRotate aria-hidden="true" className="h-3.5 w-3.5" />}
                       isLoading={isRefreshingArticles}
                       onPress={() => {
                         void loadPracticeArticles(true)
@@ -2857,7 +2857,7 @@ export default function KeyTaoPracticePage() {
                       </span>
                       {hasInputError && (
                         <span className="inline-flex items-center gap-1 text-small text-danger">
-                          <AlertTriangle className="h-4 w-4 shrink-0" />
+                          <IconAlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0" />
                           {feedback}
                         </span>
                       )}
@@ -2899,13 +2899,13 @@ export default function KeyTaoPracticePage() {
               <CardBody className="gap-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
-                    <Layers className="h-4 w-4 text-primary" />
+                    <IconStack2 aria-hidden="true" className="h-4 w-4 text-primary" />
                     <h2 className="text-lg font-semibold">键道图谱</h2>
                   </div>
                   <Button
                     size="sm"
                     variant="flat"
-                    startContent={isKeyMapVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    startContent={isKeyMapVisible ? <IconEyeOff aria-hidden="true" className="h-4 w-4" /> : <IconEye aria-hidden="true" className="h-4 w-4" />}
                     onPress={() => setIsKeyMapVisible((value) => !value)}
                   >
                     {isKeyMapVisible ? '隐藏' : '查看'}
@@ -2921,13 +2921,13 @@ export default function KeyTaoPracticePage() {
               <CardBody className="gap-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
-                    <Info className="h-4 w-4 text-primary" />
+                    <IconInfoCircle aria-hidden="true" className="h-4 w-4 text-primary" />
                     <h2 className="text-lg font-semibold">提示</h2>
                   </div>
                   <Button
                     size="sm"
                     variant="flat"
-                    startContent={isInsightPanelVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    startContent={isInsightPanelVisible ? <IconEyeOff aria-hidden="true" className="h-4 w-4" /> : <IconEye aria-hidden="true" className="h-4 w-4" />}
                     onPress={() => setIsInsightPanelVisible((value) => !value)}
                   >
                     {isInsightPanelVisible ? '隐藏' : '查看'}
@@ -2985,7 +2985,7 @@ export default function KeyTaoPracticePage() {
                   <Button
                     size="sm"
                     variant="flat"
-                    startContent={isFlyRulePanelVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    startContent={isFlyRulePanelVisible ? <IconEyeOff aria-hidden="true" className="h-4 w-4" /> : <IconEye aria-hidden="true" className="h-4 w-4" />}
                     onPress={() => setIsFlyRulePanelVisible((value) => !value)}
                   >
                     {isFlyRulePanelVisible ? '隐藏' : '查看'}

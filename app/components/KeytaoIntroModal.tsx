@@ -5,13 +5,13 @@ import Image from 'next/image'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { Button, Modal, ModalBody, ModalContent, ModalFooter } from '@/lib/heroui-compat'
-import { Download, Edit3, ExternalLink, Keyboard, Sparkles, X } from 'lucide-react'
+import { IconDownload, IconPencil, IconExternalLink, IconKeyboard, IconSparkles, IconX } from '@tabler/icons-react'
 import { useKeytaoIntroStore } from '@/lib/store/keytaoIntro'
 import { KEYTAO_QQ_GROUP_URL } from '@/lib/constants/community'
 
 const introCards = [
   {
-    icon: Sparkles,
+    icon: IconSparkles,
     title: '键道是什么',
     description: '把形码、音码和顶功输入揉成一套更顺手的中文输入方案，目标不是背更多，而是更快进入流畅状态。',
     accent: 'from-sky-500/20 via-cyan-400/10 to-transparent',
@@ -19,7 +19,7 @@ const introCards = [
     useDocsUrl: true,
   },
   {
-    icon: Download,
+    icon: IconDownload,
     title: '安装从哪里开始',
     description: '先看安装页挑平台，再跟着文档部署 Rime 方案；装好之后马上能进练习页、词库页和加词流程。',
     accent: 'from-emerald-500/20 via-teal-400/10 to-transparent',
@@ -27,7 +27,7 @@ const introCards = [
     hrefLabel: '查看安装引导',
   },
   {
-    icon: Edit3,
+    icon: IconPencil,
     title: '加词怎么工作',
     description: '你提交词条后，系统会生成批次与提议，社区讨论、维护者审核，再同步回官方词库仓库。',
     accent: 'from-fuchsia-500/20 via-pink-400/10 to-transparent',
@@ -94,7 +94,7 @@ export default function KeytaoIntroModal() {
             aria-label="关闭键道介绍弹窗"
             onPress={acknowledgeIntroModal}
           >
-            <X className="h-4 w-4" />
+            <IconX aria-hidden="true" className="h-4 w-4" />
           </Button>
         </div>
 
@@ -102,7 +102,7 @@ export default function KeytaoIntroModal() {
           <div className="grid gap-6 md:grid-cols-[1.12fr_0.88fr] md:items-center">
             <div className="min-w-0">
               <div className="mb-4 inline-flex items-center gap-2 rounded-md border border-default-200 bg-content2 px-2.5 py-1 text-xs font-medium text-default-600">
-                <Sparkles className="h-3.5 w-3.5" />
+                <IconSparkles aria-hidden="true" className="h-3.5 w-3.5" />
                 初次见面
               </div>
               <h2 className="max-w-[14em] text-[clamp(1.85rem,3.2vw,3.1rem)] font-semibold leading-[1.04] tracking-normal text-foreground">
@@ -138,7 +138,7 @@ export default function KeytaoIntroModal() {
                 >
                   <div className="relative space-y-3">
                     <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-default-200 bg-content1 text-default-700">
-                      <Icon className="h-5 w-5" />
+                      <Icon aria-hidden="true" className="h-5 w-5" />
                     </div>
                     <div>
                       <h3 className="text-[15px] font-semibold text-foreground sm:text-base">{item.title}</h3>
@@ -156,7 +156,7 @@ export default function KeytaoIntroModal() {
                         onPress={closeIntroModal}
                       >
                         {item.hrefLabel}
-                        {item.useDocsUrl ? <ExternalLink className="h-3.5 w-3.5" /> : null}
+                        {item.useDocsUrl ? <IconExternalLink aria-hidden="true" className="h-3.5 w-3.5" /> : null}
                       </Button>
                     )}
                   </div>
@@ -177,7 +177,7 @@ export default function KeytaoIntroModal() {
               rel="noopener noreferrer"
               variant="bordered"
               className="w-full border-default-200 bg-content1 text-foreground sm:w-auto"
-              endContent={<ExternalLink className="h-3.5 w-3.5" />}
+              endContent={<IconExternalLink aria-hidden="true" className="h-3.5 w-3.5" />}
             >
               加入 QQ 群
             </Button>
@@ -187,7 +187,7 @@ export default function KeytaoIntroModal() {
               color="secondary"
               variant="flat"
               className="w-full bg-content1 text-foreground sm:w-auto"
-              startContent={<Keyboard className="h-4 w-4" />}
+              startContent={<IconKeyboard aria-hidden="true" className="h-4 w-4" />}
               onPress={acknowledgeIntroModal}
             >
               在线练习

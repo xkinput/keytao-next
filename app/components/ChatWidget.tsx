@@ -4,7 +4,7 @@ import React, { useRef, useEffect, useCallback, useState } from 'react'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { Button, Textarea, ScrollShadow } from '@/lib/heroui-compat'
-import { Trash2, X, Send, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, MessageCircle } from 'lucide-react'
+import { IconTrash, IconX, IconSend, IconChevronLeft, IconChevronRight, IconChevronUp, IconChevronDown, IconMessageCircle } from '@tabler/icons-react'
 import { apiRequest } from '@/lib/hooks/useSWR'
 import { useChatStore } from '@/lib/store/chat'
 import { useAuthStore } from '@/lib/store/auth'
@@ -54,9 +54,9 @@ function SnapRestoreButton({ snap, pos, canvasW, canvasH, onRestore }: {
   const midY = pos.y + canvasH / 2 - 20
   const midX = pos.x + canvasW / 2 - 20
   const Icon =
-    snap === 'right' ? ChevronLeft :
-      snap === 'left' ? ChevronRight :
-        snap === 'bottom' ? ChevronUp : ChevronDown
+    snap === 'right' ? IconChevronLeft :
+      snap === 'left' ? IconChevronRight :
+        snap === 'bottom' ? IconChevronUp : IconChevronDown
   const isHorizontal = snap === 'left' || snap === 'right'
   const posStyle =
     snap === 'right' ? { right: 0, top: midY } :
@@ -88,7 +88,7 @@ function SnapRestoreButton({ snap, pos, canvasW, canvasH, onRestore }: {
           boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
         }}
       >
-        <Icon size={12} />
+        <Icon aria-hidden="true" size={12} />
       </button>
     </div>
   )
@@ -234,11 +234,11 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
         <div className="flex items-center gap-0.5">
           {!needsLogin && (
             <Button isIconOnly variant="light" size="sm" onPress={handleClear} aria-label="清空">
-              <Trash2 size={12} />
+              <IconTrash aria-hidden="true" size={12} />
             </Button>
           )}
           <Button isIconOnly variant="light" size="sm" onPress={onClose} aria-label="关闭">
-            <X size={14} />
+            <IconX aria-hidden="true" size={14} />
           </Button>
         </div>
       </div>
@@ -319,7 +319,7 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
             isDisabled={loading || !input.trim()}
             className="mb-0.5 flex-shrink-0"
           >
-            <Send size={14} />
+            <IconSend aria-hidden="true" size={14} />
           </Button>
         </div>
       )}
@@ -515,7 +515,7 @@ export default function ChatWidget() {
           className="absolute bottom-4 right-4 h-12 w-12 rounded-lg shadow-[0_14px_34px_hsl(var(--shadow-color)/0.22)]"
           style={{ pointerEvents: 'auto' }}
         >
-          <MessageCircle size={20} />
+          <IconMessageCircle aria-hidden="true" size={20} />
         </Button>
         <style>{`
           @keyframes live2d-bounce {

@@ -1,7 +1,7 @@
 'use client'
 
 import { useId, useMemo, useState } from 'react'
-import { ThumbsDown, ThumbsUp } from 'lucide-react'
+import { IconThumbDown, IconThumbUp } from '@tabler/icons-react'
 import toast from 'react-hot-toast'
 import { Button } from '@/lib/heroui-compat'
 import { apiRequest, useAPI } from '@/lib/hooks/useSWR'
@@ -14,11 +14,11 @@ export function BatchItemVoteCounts({ likes, dislikes }: Pick<BatchItemVoteSumma
   return (
     <span className="relative inline-flex items-center gap-2 whitespace-nowrap text-xs tabular-nums">
       <span className="inline-flex items-center gap-1" title="赞同">
-        <ThumbsUp aria-hidden="true" className="size-3.5" />
+        <IconThumbUp aria-hidden="true" className="size-3.5" />
         <span className="sr-only">赞同 </span>{likes}
       </span>
       <span className="inline-flex items-center gap-1" title="反对">
-        <ThumbsDown aria-hidden="true" className="size-3.5" />
+        <IconThumbDown aria-hidden="true" className="size-3.5" />
         <span className="sr-only">反对 </span>{dislikes}
       </span>
     </span>
@@ -86,8 +86,8 @@ export default function BatchItemVote({
   return (
     <span role="group" aria-label="词条投票" aria-busy={saving} className="inline-flex items-center gap-1">
       {([
-        ['like', '赞同', ThumbsUp, vote.likes],
-        ['dislike', '反对', ThumbsDown, vote.dislikes],
+        ['like', '赞同', IconThumbUp, vote.likes],
+        ['dislike', '反对', IconThumbDown, vote.dislikes],
       ] as const).map(([choice, action, Icon, count]) => {
         const selected = vote.vote === choice
         return (

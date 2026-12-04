@@ -13,7 +13,7 @@ import {
   CardBody,
   Link,
 } from '@/lib/heroui-compat'
-import { CheckCircle2, AlertCircle } from 'lucide-react'
+import { IconCircleCheck, IconAlertCircle } from '@tabler/icons-react'
 
 interface SyncFile {
   name: string
@@ -309,7 +309,7 @@ export function SyncProgressModal({
 
           {status === 'completed' && (
             <div className="text-center py-8 space-y-4">
-              <CheckCircle2 className="w-16 h-16 text-success mx-auto" />
+              <IconCircleCheck aria-hidden="true" className="w-16 h-16 text-success mx-auto" />
               <div>
                 <h3 className="text-lg font-semibold">同步完成！</h3>
                 <p className="text-sm text-default-600 mt-2">
@@ -350,7 +350,7 @@ export function SyncProgressModal({
 
           {status === 'error' && (
             <div className="text-center py-8 space-y-4">
-              <AlertCircle className="w-16 h-16 text-danger mx-auto" />
+              <IconAlertCircle aria-hidden="true" className="w-16 h-16 text-danger mx-auto" />
               <div>
                 <h3 className="text-lg font-semibold text-danger">同步失败</h3>
                 <p className="text-sm text-default-600 mt-2">{error}</p>

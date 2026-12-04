@@ -11,7 +11,7 @@ import {
   Input,
   Pagination
 } from '@/lib/heroui-compat'
-import { FilePlus2, RefreshCw, Search, Trash2 } from 'lucide-react'
+import { IconFilePlus, IconRefresh, IconSearch, IconTrash } from '@tabler/icons-react'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '@/lib/store/auth'
 import { useUIStore } from '@/lib/store/ui'
@@ -244,13 +244,13 @@ export default function BatchesPage() {
               aria-label="刷新批次"
               className="h-10 w-10"
             >
-              <RefreshCw className="w-4 h-4" />
+              <IconRefresh aria-hidden="true" className="w-4 h-4" />
             </Button>
             <Button
               color="primary"
               onPress={handleCreateBatch}
               isLoading={isCreating}
-              startContent={<FilePlus2 className="h-4 w-4" />}
+              startContent={<IconFilePlus aria-hidden="true" className="h-4 w-4" />}
               className="h-10 px-4"
             >
               新建批次
@@ -289,7 +289,7 @@ export default function BatchesPage() {
                 onKeyDown={handleSearchKeyPress}
                 size="sm"
                 className="w-full sm:w-80"
-                startContent={<Search className="h-4 w-4 text-default-400" />}
+                startContent={<IconSearch aria-hidden="true" className="h-4 w-4 text-default-400" />}
                 isClearable
                 onClear={handleClearSearch}
               />
@@ -322,7 +322,7 @@ export default function BatchesPage() {
               size="sm"
               variant="light"
               isDisabled={!draftTodos?.emptyDrafts}
-              startContent={<Trash2 aria-hidden="true" className="size-4" />}
+              startContent={<IconTrash aria-hidden="true" className="size-4" />}
               onPress={handleCleanEmptyDrafts}
             >
               一键清理空草稿
@@ -346,7 +346,7 @@ export default function BatchesPage() {
                 <Card className="empty-state">
                   <CardBody className="flex flex-col items-center justify-center gap-3 py-14 text-center">
                     <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-primary-50 text-primary">
-                      <FilePlus2 className="h-5 w-5" />
+                      <IconFilePlus aria-hidden="true" className="h-5 w-5" />
                     </div>
                     <div>
                       <p className="font-medium text-foreground">
@@ -357,7 +357,7 @@ export default function BatchesPage() {
                       </p>
                     </div>
                     {!search && (
-                      <Button color="primary" size="sm" onPress={handleCreateBatch} startContent={<FilePlus2 className="h-4 w-4" />}>
+                      <Button color="primary" size="sm" onPress={handleCreateBatch} startContent={<IconFilePlus aria-hidden="true" className="h-4 w-4" />}>
                         新建批次
                       </Button>
                     )}

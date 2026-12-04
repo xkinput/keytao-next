@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { Card, CardBody, CardHeader, Button, Input, Divider, Chip } from '@/lib/heroui-compat'
-import { MessageCircle, Key, Unlink } from 'lucide-react'
+import { IconMessageCircle, IconKey, IconUnlink } from '@tabler/icons-react'
 import { useAuthStore } from '@/lib/store/auth'
 
 interface PlatformBindings {
@@ -176,7 +176,7 @@ export function PlatformBindingCard() {
     <Card>
       <CardHeader>
         <div className="flex items-center gap-2">
-          <MessageCircle className="w-5 h-5" />
+          <IconMessageCircle aria-hidden="true" className="w-5 h-5" />
           <h2 className="text-xl font-semibold">机器人账号绑定</h2>
         </div>
       </CardHeader>
@@ -215,7 +215,7 @@ export function PlatformBindingCard() {
                       size="sm"
                       color="danger"
                       variant="flat"
-                      startContent={<Unlink className="w-3 h-3" />}
+                      startContent={<IconUnlink aria-hidden="true" className="w-3 h-3" />}
                       isLoading={isUnbinding === 'qq'}
                       isDisabled={isUnbinding !== null}
                       onClick={() => handleUnbind('qq')}
@@ -247,7 +247,7 @@ export function PlatformBindingCard() {
                       size="sm"
                       color="danger"
                       variant="flat"
-                      startContent={<Unlink className="w-3 h-3" />}
+                      startContent={<IconUnlink aria-hidden="true" className="w-3 h-3" />}
                       isLoading={isUnbinding === 'telegram'}
                       isDisabled={isUnbinding !== null}
                       onClick={() => handleUnbind('telegram')}
@@ -285,7 +285,7 @@ export function PlatformBindingCard() {
                 onClick={generateLinkKey}
                 isLoading={isGenerating}
                 isDisabled={isGenerating}
-                startContent={!isGenerating && <Key className="w-4 h-4" />}
+                startContent={!isGenerating && <IconKey aria-hidden="true" className="w-4 h-4" />}
               >
                 {isGenerating ? '生成中...' : '生成绑定码'}
               </Button>

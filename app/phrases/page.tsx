@@ -16,7 +16,7 @@ import {
   SelectItem,
   Button
 } from '@/lib/heroui-compat'
-import { Download, RefreshCw, Search } from 'lucide-react'
+import { IconDownload, IconRefresh, IconSearch } from '@tabler/icons-react'
 import { useAPI, apiDownload } from '@/lib/hooks/useSWR'
 import { useIsAdmin } from '@/lib/hooks/useAuth'
 import { getPhraseTypeLabel, getPhraseTypeOptions, type PhraseType } from '@/lib/constants/phraseTypes'
@@ -138,7 +138,7 @@ export default function PhrasesPage() {
                 title="导出为Rime词典（仅管理员）"
                 className="h-10 w-10"
               >
-                <Download className="w-4 h-4" />
+                <IconDownload aria-hidden="true" className="w-4 h-4" />
               </Button>
             )}
             <Button
@@ -151,7 +151,7 @@ export default function PhrasesPage() {
               aria-label="刷新词库"
               className="h-10 w-10"
             >
-              <RefreshCw className="w-4 h-4" />
+              <IconRefresh aria-hidden="true" className="w-4 h-4" />
             </Button>
           </div>
         </div>
@@ -164,7 +164,7 @@ export default function PhrasesPage() {
             onClear={() => setSearch('')}
             isClearable
             className="w-full md:max-w-md"
-            startContent={<Search className="h-4 w-4 text-default-400" />}
+            startContent={<IconSearch aria-hidden="true" className="h-4 w-4 text-default-400" />}
             description={isSearching ? "正在输入..." : debouncedSearch ? `搜索: ${debouncedSearch}` : undefined}
           />
           <div className="flex flex-col gap-1">

@@ -10,7 +10,7 @@ import {
   Tabs,
   Tab
 } from '@/lib/heroui-compat'
-import { RefreshCw } from 'lucide-react'
+import { IconRefresh } from '@tabler/icons-react'
 import { useAPI } from '@/lib/hooks/useSWR'
 import { usePageFilterStore } from '@/lib/store/pageFilter'
 import BatchStatusSummary from '@/app/components/BatchStatusSummary'
@@ -93,7 +93,7 @@ export default function AdminBatchesPage() {
               size="sm"
               onPress={() => mutate()}
             >
-              <RefreshCw className="w-4 h-4" />
+              <IconRefresh aria-hidden="true" className="w-4 h-4" />
             </Button>
           </div>
 

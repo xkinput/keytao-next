@@ -6,7 +6,7 @@ import {
   Card, CardBody, CardHeader, Button, Input, Chip, Divider,
   Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, useDisclosure,
 } from '@/lib/heroui-compat'
-import { Code, Plus, Trash2, Eye, EyeOff, Key } from 'lucide-react'
+import { IconCode, IconPlus, IconTrash, IconEye, IconEyeOff, IconKey } from '@tabler/icons-react'
 import { useAPI, apiRequest } from '@/lib/hooks/useSWR'
 import { useAuthStore } from '@/lib/store/auth'
 import toast from 'react-hot-toast'
@@ -93,14 +93,14 @@ export default function DeveloperPage() {
             <CardHeader>
               <div className="flex items-center justify-between w-full">
                 <div className="flex items-center gap-2">
-                  <Key className="w-5 h-5" />
+                  <IconKey aria-hidden="true" className="w-5 h-5" />
                   <h2 className="text-xl font-semibold">API Keys</h2>
                   <Chip size="sm" variant="flat">{keys.length} / 5</Chip>
                 </div>
                 <Button
                   size="sm"
                   color="primary"
-                  startContent={<Plus className="w-4 h-4" />}
+                  startContent={<IconPlus aria-hidden="true" className="w-4 h-4" />}
                   onPress={onOpen}
                   isDisabled={keys.length >= 5}
                 >
@@ -139,7 +139,7 @@ export default function DeveloperPage() {
                           isLoading={deletingId === k.id}
                           onPress={() => handleDelete(k.id)}
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <IconTrash aria-hidden="true" className="w-4 h-4" />
                         </Button>
                       </div>
                     </div>
@@ -153,7 +153,7 @@ export default function DeveloperPage() {
           <Card>
             <CardHeader>
               <div className="flex items-center gap-2">
-                <Code className="w-5 h-5" />
+                <IconCode aria-hidden="true" className="w-5 h-5" />
                 <h2 className="text-xl font-semibold">接口文档</h2>
               </div>
             </CardHeader>
@@ -424,7 +424,7 @@ function ApiKeyValue({ apiKey }: { apiKey: ApiKey }) {
         aria-label={`${plaintext ? '隐藏' : '显示'} ${apiKey.name} 的 API Key`}
         onPress={toggleVisibility}
       >
-        {plaintext ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
+        {plaintext ? <IconEyeOff className="size-4" aria-hidden="true" /> : <IconEye className="size-4" aria-hidden="true" />}
       </Button>
     </div>
   )

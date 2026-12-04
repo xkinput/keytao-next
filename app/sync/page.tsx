@@ -24,7 +24,7 @@ import {
   Skeleton,
   Input,
 } from '@/lib/heroui-compat'
-import { RefreshCw, Tag } from 'lucide-react'
+import { IconRefresh, IconTag } from '@tabler/icons-react'
 import { useAPI } from '@/lib/hooks/useSWR'
 import { useAuthStore } from '@/lib/store/auth'
 import { format } from 'date-fns'
@@ -284,7 +284,7 @@ export default function SyncPage() {
                 aria-label="刷新同步任务"
                 className="h-10 w-10"
               >
-                <RefreshCw className="w-4 h-4" />
+                <IconRefresh aria-hidden="true" className="w-4 h-4" />
               </Button>
               {isAdmin && (
                 <Button
@@ -305,7 +305,7 @@ export default function SyncPage() {
           {isAdmin && (
             <Card className="mb-6">
               <CardHeader className="flex items-center gap-2">
-                <Tag className="w-5 h-5" />
+                <IconTag aria-hidden="true" className="w-5 h-5" />
                 <h2 className="text-xl font-semibold">发布 GitHub Tag</h2>
               </CardHeader>
               <CardBody className="space-y-4">

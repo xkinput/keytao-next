@@ -8,7 +8,7 @@ import {
   CardHeader,
   Divider
 } from '@/lib/heroui-compat'
-import { AlertTriangle, ArrowRight, CalendarClock, CirclePlus, FileEdit, PencilLine, Trash2, User } from 'lucide-react'
+import { IconAlertTriangle, IconArrowRight, IconCalendarClock, IconCirclePlus, IconFilePencil, IconPencil, IconTrash, IconUser } from '@tabler/icons-react'
 import BatchActionsDropdown from './BatchActionsDropdown'
 import BatchStatusSummary, { type BatchSummaryFields } from './BatchStatusSummary'
 
@@ -60,10 +60,10 @@ function BatchCard({ batch, href, refresh }: BatchCardProps) {
 
   const getActionIcon = (action: string) => {
     switch (action) {
-      case 'Create': return <CirclePlus className="h-3.5 w-3.5" />
-      case 'Change': return <PencilLine className="h-3.5 w-3.5" />
-      case 'Delete': return <Trash2 className="h-3.5 w-3.5" />
-      default: return <FileEdit className="h-3.5 w-3.5" />
+      case 'Create': return <IconCirclePlus aria-hidden="true" className="h-3.5 w-3.5" />
+      case 'Change': return <IconPencil aria-hidden="true" className="h-3.5 w-3.5" />
+      case 'Delete': return <IconTrash aria-hidden="true" className="h-3.5 w-3.5" />
+      default: return <IconFilePencil aria-hidden="true" className="h-3.5 w-3.5" />
     }
   }
 
@@ -92,7 +92,7 @@ function BatchCard({ batch, href, refresh }: BatchCardProps) {
             </h3>
             {hasConflicts && (
               <span title="存在冲突" role="img" aria-label="存在冲突" className="shrink-0 rounded-md bg-warning-50 p-1 text-warning">
-                <AlertTriangle size={14} />
+                <IconAlertTriangle aria-hidden="true" size={14} />
               </span>
             )}
           </div>
@@ -107,15 +107,15 @@ function BatchCard({ batch, href, refresh }: BatchCardProps) {
           <div className="flex flex-wrap items-center gap-2 text-xs text-default-500">
             <BatchStatusSummary batch={batch} />
             <div className="flex items-center gap-1 rounded-md bg-content2/75 px-2 py-1" title="修改数量">
-              <FileEdit size={14} />
+              <IconFilePencil aria-hidden="true" size={14} />
               <span>{batch._count.pullRequests}</span>
             </div>
             <div className="flex items-center gap-1 rounded-md bg-content2/75 px-2 py-1" title="创建者">
-              <User size={14} />
+              <IconUser aria-hidden="true" size={14} />
               <span className="max-w-20 truncate">{batch.creator.nickname || batch.creator.name}</span>
             </div>
             <div className="flex items-center gap-1 rounded-md bg-content2/75 px-2 py-1" title="创建时间">
-              <CalendarClock size={14} />
+              <IconCalendarClock aria-hidden="true" size={14} />
               <span>{new Date(batch.createAt).toLocaleDateString()}</span>
             </div>
           </div>
@@ -151,7 +151,7 @@ function BatchCard({ batch, href, refresh }: BatchCardProps) {
                     ) : pr.action === 'Change' ? (
                       <span className="flex items-center gap-1">
                         <span className="opacity-60">{pr.oldWord}</span>
-                        <ArrowRight className="h-3 w-3 text-default-400" />
+                        <IconArrowRight aria-hidden="true" className="h-3 w-3 text-default-400" />
                         <span className="text-warning-600 dark:text-warning">{pr.word}</span>
                       </span>
                     ) : (
@@ -160,7 +160,7 @@ function BatchCard({ batch, href, refresh }: BatchCardProps) {
                   </div>
                   {pr.hasConflict && (
                     <span title="存在冲突" role="img" aria-label="存在冲突">
-                      <AlertTriangle className="w-3 h-3 text-warning" />
+                      <IconAlertTriangle aria-hidden="true" className="w-3 h-3 text-warning" />
                     </span>
                   )}
                 </div>

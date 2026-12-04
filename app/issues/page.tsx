@@ -10,7 +10,7 @@ import {
   Avatar,
   Pagination,
 } from '@/lib/heroui-compat'
-import { RefreshCw } from 'lucide-react'
+import { IconRefresh } from '@tabler/icons-react'
 import { useIsAuthenticated } from '@/lib/hooks/useAuth'
 import { useAPI } from '@/lib/hooks/useSWR'
 import { usePageFilterStore } from '@/lib/store/pageFilter'
@@ -112,7 +112,7 @@ export default function HomePage() {
               size="sm"
               onPress={() => mutate()}
             >
-              <RefreshCw className="w-4 h-4" />
+              <IconRefresh aria-hidden="true" className="w-4 h-4" />
             </Button>
             {isAuthenticated() && (
               <Button color="primary" onPress={onOpen}>

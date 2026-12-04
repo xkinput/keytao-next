@@ -2,7 +2,7 @@
 
 import { useTheme } from 'next-themes'
 import { Button } from '@/lib/heroui-compat'
-import { Sun, Moon, Monitor } from 'lucide-react'
+import { IconSun, IconMoon, IconDeviceDesktop } from '@tabler/icons-react'
 
 export default function ThemeSwitch() {
   const { theme, setTheme } = useTheme()
@@ -20,11 +20,11 @@ export default function ThemeSwitch() {
   const getIcon = () => {
     switch (theme) {
       case 'light':
-        return <Sun size={18} />
+        return <IconSun aria-hidden="true" size={18} />
       case 'dark':
-        return <Moon size={18} />
+        return <IconMoon aria-hidden="true" size={18} />
       default:
-        return <Monitor size={18} />
+        return <IconDeviceDesktop aria-hidden="true" size={18} />
     }
   }
 

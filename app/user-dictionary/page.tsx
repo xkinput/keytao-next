@@ -20,7 +20,7 @@ import {
   TableRow,
   Textarea,
 } from '@/lib/heroui-compat'
-import { Download, FileDown, Pencil, Plus, RefreshCw, Save, Trash2, X } from 'lucide-react'
+import { IconDownload, IconFileDownload, IconPencil, IconPlus, IconRefresh, IconDeviceFloppy, IconTrash, IconX } from '@tabler/icons-react'
 import { apiDownload, apiRequest, useAPI } from '@/lib/hooks/useSWR'
 import { useAuthStore } from '@/lib/store/auth'
 import { detectPhraseType, getDefaultWeight, getPhraseTypeLabel, getPhraseTypeOptions, type PhraseType } from '@/lib/constants/phraseTypes'
@@ -257,12 +257,12 @@ export default function UserDictionaryPage() {
           <div className="flex items-center gap-2">
             <Chip variant="flat">共 {data?.total ?? 0} 条</Chip>
             <Button isIconOnly variant="flat" size="sm" onPress={() => mutate()} isLoading={isValidating} title="刷新">
-              <RefreshCw className="w-4 h-4" />
+              <IconRefresh aria-hidden="true" className="w-4 h-4" />
             </Button>
-            <Button variant="flat" size="sm" startContent={<FileDown className="w-4 h-4" />} onPress={handleImportDraft} isLoading={isImportingDraft}>
+            <Button variant="flat" size="sm" startContent={<IconFileDownload aria-hidden="true" className="w-4 h-4" />} onPress={handleImportDraft} isLoading={isImportingDraft}>
               从草稿导入
             </Button>
-            <Button color="primary" variant="flat" size="sm" startContent={<Download className="w-4 h-4" />} onPress={handleExport} isLoading={isExporting}>
+            <Button color="primary" variant="flat" size="sm" startContent={<IconDownload aria-hidden="true" className="w-4 h-4" />} onPress={handleExport} isLoading={isExporting}>
               导出
             </Button>
           </div>
@@ -274,7 +274,7 @@ export default function UserDictionaryPage() {
               <h2 className="text-lg font-semibold">{editingId ? '编辑词条' : '新增词条'}</h2>
               {editingId && (
                 <Button isIconOnly size="sm" variant="light" onPress={resetForm} aria-label="取消编辑">
-                  <X className="w-4 h-4" />
+                  <IconX aria-hidden="true" className="w-4 h-4" />
                 </Button>
               )}
             </CardHeader>
@@ -298,7 +298,7 @@ export default function UserDictionaryPage() {
               {error && <p className="text-sm text-danger">{error}</p>}
               {message && <p className="text-sm text-success">{message}</p>}
 
-              <Button color="primary" onPress={handleSave} isLoading={isSaving} startContent={editingId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}>
+              <Button color="primary" onPress={handleSave} isLoading={isSaving} startContent={editingId ? <IconDeviceFloppy aria-hidden="true" className="w-4 h-4" /> : <IconPlus aria-hidden="true" className="w-4 h-4" />}>
                 {editingId ? '保存修改' : '加入我的词库'}
               </Button>
             </CardBody>
@@ -332,10 +332,10 @@ export default function UserDictionaryPage() {
                       <TableCell>
                         <div className="flex gap-1">
                           <Button isIconOnly size="sm" variant="light" onPress={() => handleEdit(entry)} aria-label="编辑">
-                            <Pencil className="w-4 h-4" />
+                            <IconPencil aria-hidden="true" className="w-4 h-4" />
                           </Button>
                           <Button isIconOnly size="sm" variant="light" color="danger" onPress={() => handleDelete(entry)} aria-label="删除">
-                            <Trash2 className="w-4 h-4" />
+                            <IconTrash aria-hidden="true" className="w-4 h-4" />
                           </Button>
                         </div>
                       </TableCell>

@@ -1,16 +1,26 @@
 'use client'
 
 import { Button } from '@/lib/heroui-compat'
-import { ExternalLink, BookOpen, Bot, Users, Database, Edit3, GitPullRequest, MessageSquare, Sparkles } from 'lucide-react'
+import {
+  IconExternalLink,
+  IconBook,
+  IconRobotFace,
+  IconUsers,
+  IconDatabase,
+  IconPencil,
+  IconGitPullRequest,
+  IconMessage2,
+  IconSparkles,
+  IconBrandGithubFilled,
+} from '@tabler/icons-react'
 import Image from 'next/image'
 import Link from 'next/link'
 import { useKeytaoIntroStore } from '@/lib/store/keytaoIntro'
 import { KEYTAO_QQ_GROUP_URL } from '@/lib/constants/community'
-import { SiGithub as Github } from '@icons-pack/react-simple-icons'
 
 const links = [
   {
-    icon: Github,
+    icon: IconBrandGithubFilled,
     label: 'KeyTao 键道词库',
     sub: 'xkinput / KeyTao',
     href: 'https://github.com/xkinput/KeyTao',
@@ -18,7 +28,7 @@ const links = [
     bg: 'bg-default-100',
   },
   {
-    icon: Github,
+    icon: IconBrandGithubFilled,
     label: '本站源码',
     sub: 'xkinput / keytao-next',
     href: 'https://github.com/xkinput/keytao-next',
@@ -26,7 +36,7 @@ const links = [
     bg: 'bg-default-100',
   },
   {
-    icon: Bot,
+    icon: IconRobotFace,
     label: '键道 QQ/TG 机器人',
     sub: 'xkinput / keytao-bot',
     href: 'https://github.com/xkinput/keytao-bot',
@@ -34,7 +44,7 @@ const links = [
     bg: 'bg-blue-50 dark:bg-blue-900/20',
   },
   {
-    icon: Users,
+    icon: IconUsers,
     label: 'xkinput 开源组织',
     sub: 'github.com/xkinput',
     href: 'https://github.com/xkinput',
@@ -42,7 +52,7 @@ const links = [
     bg: 'bg-purple-50 dark:bg-purple-900/20',
   },
   {
-    icon: BookOpen,
+    icon: IconBook,
     label: '键道使用文档',
     sub: 'keytao-docs.vercel.app',
     href: 'https://keytao-docs.vercel.app/',
@@ -50,7 +60,7 @@ const links = [
     bg: 'bg-green-50 dark:bg-green-900/20',
   },
   {
-    icon: MessageSquare,
+    icon: IconMessage2,
     label: '加入键道 QQ 群',
     sub: 'qm.qq.com/q/uNFITZVL4A',
     href: KEYTAO_QQ_GROUP_URL,
@@ -61,22 +71,22 @@ const links = [
 
 const features = [
   {
-    icon: Edit3,
+    icon: IconPencil,
     title: '提交新词',
     desc: '任何用户均可在线提交想加入词库的词条，审核通过后同步至官方词库。',
   },
   {
-    icon: MessageSquare,
+    icon: IconMessage2,
     title: '词条讨论',
     desc: '通过 Issues 对已有词条发起讨论，报告错误编码或提出改进意见。',
   },
   {
-    icon: GitPullRequest,
+    icon: IconGitPullRequest,
     title: '修改提议',
     desc: '通过 Pull Requests 对词条内容提出修改，由维护者审核合并。',
   },
   {
-    icon: Database,
+    icon: IconDatabase,
     title: '词库管理',
     desc: '浏览完整词库、搜索词条、查看编码，支持管理员批量审核与 GitHub 同步。',
   },
@@ -112,7 +122,7 @@ export default function AboutPage() {
             <Button
               variant="flat"
               color="secondary"
-              startContent={<Sparkles className="w-4 h-4" />}
+              startContent={<IconSparkles aria-hidden="true" className="w-4 h-4" />}
               onPress={openIntroModal}
             >
               查看键道介绍弹窗
@@ -123,7 +133,7 @@ export default function AboutPage() {
               target="_blank"
               rel="noopener noreferrer"
               variant="light"
-              startContent={<BookOpen className="w-4 h-4" />}
+              startContent={<IconBook aria-hidden="true" className="w-4 h-4" />}
             >
               直接打开文档
             </Button>
@@ -154,7 +164,7 @@ export default function AboutPage() {
               return (
                 <div key={f.title} className="rounded-xl border border-default-200 bg-content1 p-4 flex gap-3">
                   <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center shrink-0 mt-0.5">
-                    <Icon className="w-4 h-4 text-primary" />
+                    <Icon aria-hidden="true" className="w-4 h-4 text-primary" />
                   </div>
                   <div>
                     <p className="text-sm font-medium text-foreground">{f.title}</p>
@@ -182,14 +192,18 @@ export default function AboutPage() {
                 >
                   <div className="flex items-center gap-3">
                     <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${l.bg}`}>
-                      <Icon className={`w-4 h-4 ${l.color}`} />
+                      <Icon
+                        className={`w-4 h-4 ${l.color}`}
+                        title={Icon === IconBrandGithubFilled ? 'GitHub' : undefined}
+                        aria-hidden={Icon === IconBrandGithubFilled ? undefined : true}
+                      />
                     </div>
                     <div>
                       <p className="text-sm font-medium text-foreground">{l.label}</p>
                       <p className="text-xs text-default-400">{l.sub}</p>
                     </div>
                   </div>
-                  <ExternalLink className="w-3.5 h-3.5 text-default-300 group-hover:text-default-500 transition-colors shrink-0" />
+                  <IconExternalLink aria-hidden="true" className="w-3.5 h-3.5 text-default-300 group-hover:text-default-500 transition-colors shrink-0" />
                 </Link>
               )
             })}
@@ -212,7 +226,7 @@ export default function AboutPage() {
             target="_blank"
             rel="noopener noreferrer"
             variant="bordered"
-            startContent={<Github className="w-4 h-4" />}
+            startContent={<IconBrandGithubFilled title="GitHub" className="w-4 h-4" />}
           >
             查看词库仓库
           </Button>

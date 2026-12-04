@@ -1,7 +1,7 @@
 'use client'
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefObject } from 'react'
 import { Button, Chip, Spinner } from '@/lib/heroui-compat'
-import { AlertTriangle, ArrowDown, ArrowUp, Bot, CheckCircle2, GripVertical, RefreshCw, X } from 'lucide-react'
+import { IconAlertTriangle, IconArrowDown, IconArrowUp, IconRobotFace, IconCircleCheck, IconGripVertical, IconRefresh, IconX } from '@tabler/icons-react'
 import { useAPI } from '@/lib/hooks/useSWR'
 import { getMiaomiaoCardEvidence, MIAOMIAO_PRIORITY_LABELS, parseMiaomiaoReviewRemark, stripLegacyBotReviewText,
     type MiaomiaoReviewRemarkBlock } from '@/lib/services/miaomiaoReviewRemark'
@@ -330,12 +330,12 @@ export function MiaomiaoDiffReview({ review }: { review: MiaomiaoReviewRemarkBlo
     return (
         <section aria-label="本喵复审" className="mt-1 max-w-5xl rounded bg-[#16192a] px-2 py-1 font-sans text-xs text-[#a9b1d6]">
             <div className="flex min-h-5 flex-wrap items-center gap-x-2 gap-y-0.5">
-                <Bot className="size-3.5 text-[#7dcfff]" aria-hidden="true" />
+                <IconRobotFace className="size-3.5 text-[#7dcfff]" aria-hidden="true" />
                 <span className="font-medium text-[#c0caf5]">本喵复审</span>
                 {review.status && (
                     <span className={`inline-flex items-center gap-1 ${passed ? 'text-[#9ece6a]' :
                         review.status === '需人工确认' ? 'text-[#f7768e]' : 'text-[#e0af68]'}`}>
-                        {passed ? <CheckCircle2 className="size-3" aria-hidden="true" /> : <AlertTriangle className="size-3" aria-hidden="true" />}
+                        {passed ? <IconCircleCheck className="size-3" aria-hidden="true" /> : <IconAlertTriangle className="size-3" aria-hidden="true" />}
                         {review.status}
                     </span>
                 )}
@@ -478,16 +478,16 @@ function DiffView({ layout, renderLineActions, renderReviewItem, getReviewWeight
                         event.dataTransfer.setData('text/plain', String(itemId))
                         event.dataTransfer.effectAllowed = 'move'
                     }} onDragEnd={() => { reorder.drag.current = null }}>
-                    {busy ? <RefreshCw className="size-4 motion-safe:animate-spin" aria-hidden="true" /> :
-                        <GripVertical className="size-4" aria-hidden="true" />}
+                    {busy ? <IconRefresh className="size-4 motion-safe:animate-spin" aria-hidden="true" /> :
+                        <IconGripVertical className="size-4" aria-hidden="true" />}
                 </span>
                 <Button isIconOnly type="button" size="sm" variant="light" className="max-lg:pointer-coarse:min-h-11 max-lg:pointer-coarse:min-w-11" aria-label="上移" aria-disabled={disabled || !up}
                     onPress={() => { if (!disabled && up) reorder.move(source, up) }}>
-                    <ArrowUp className="size-4" aria-hidden="true" />
+                    <IconArrowUp className="size-4" aria-hidden="true" />
                 </Button>
                 <Button isIconOnly type="button" size="sm" variant="light" className="max-lg:pointer-coarse:min-h-11 max-lg:pointer-coarse:min-w-11" aria-label="下移" aria-disabled={disabled || !down}
                     onPress={() => { if (!disabled && down) reorder.move(source, down) }}>
-                    <ArrowDown className="size-4" aria-hidden="true" />
+                    <IconArrowDown className="size-4" aria-hidden="true" />
                 </Button>
                 {actions}
             </div>
@@ -876,7 +876,7 @@ function BatchPreviewContent({
             {rejected.length > 0 && (
                 <div className="rounded-lg border border-default-200 overflow-hidden">
                     <div className="bg-default-100 px-4 py-3 border-b border-default-200 flex items-center gap-2">
-                        <AlertTriangle className="w-4 h-4 text-warning" />
+                        <IconAlertTriangle aria-hidden="true" className="w-4 h-4 text-warning" />
                         <span className="text-medium font-semibold text-default-700">被拒绝的操作</span>
                         <Chip size="sm" variant="flat">{rejected.length}</Chip>
                         {!adminReview && <span className="text-tiny text-default-500 ml-2">以下操作因冲突将被跳过</span>}
@@ -889,7 +889,7 @@ function BatchPreviewContent({
                         ) : (
                             <div key={op.prId} className="p-3 flex items-start gap-3">
                                 <div className="w-6 h-6 flex items-center justify-center rounded bg-default-200 text-default-600 shrink-0 mt-0.5">
-                                    <X className="w-4 h-4" />
+                                    <IconX aria-hidden="true" className="w-4 h-4" />
                                 </div>
                                 <div className="flex-1 space-y-1.5 max-sm:min-w-0 max-sm:wrap-anywhere">
                                     <div className="flex flex-wrap items-center gap-2">

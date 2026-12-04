@@ -3,13 +3,26 @@
 import { useEffect, useMemo, useCallback, memo, useState, useRef } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { Button, Dropdown, DropdownTrigger, DropdownMenu, DropdownItem, Link, Drawer, DrawerContent, DrawerHeader, DrawerBody, Divider } from '@/lib/heroui-compat'
-import { Menu, User, Database, Shield, ChevronDown, Edit, Download, BookOpen, Code, Coffee, Info, Keyboard } from 'lucide-react'
+import {
+  IconMenu2,
+  IconUser,
+  IconDatabase,
+  IconShield,
+  IconChevronDown,
+  IconPencil,
+  IconDownload,
+  IconBook,
+  IconCode,
+  IconCoffee,
+  IconInfoCircle,
+  IconKeyboard,
+  IconBrandGithubFilled,
+} from '@tabler/icons-react'
 import { useAuthStore } from '@/lib/store/auth'
 import { useAPI } from '@/lib/hooks/useSWR'
 import { useClientReady } from '@/lib/hooks/useClientReady'
 import Logo from './Logo'
 import ThemeSwitch from './ThemeSwitch'
-import { SiGithub } from '@icons-pack/react-simple-icons'
 
 function Navbar() {
   const router = useRouter()
@@ -95,7 +108,7 @@ function Navbar() {
     {
       key: 'batches',
       label: '改词',
-      icon: Edit,
+      icon: IconPencil,
       items: [
         { label: '改词', href: '/' },
         { label: '讨论', href: '/issues' },
@@ -105,7 +118,7 @@ function Navbar() {
     {
       key: 'phrases',
       label: '词库',
-      icon: Database,
+      icon: IconDatabase,
       items: [
         { label: '词库管理', href: '/phrases' },
         { label: '词条历史', href: '/phrases/history' },
@@ -116,7 +129,7 @@ function Navbar() {
     {
       key: 'install',
       label: '安装',
-      icon: Download,
+      icon: IconDownload,
       items: [
         { label: '安装', href: '/install' },
       ]
@@ -124,7 +137,7 @@ function Navbar() {
     {
       key: 'practice',
       label: '练习',
-      icon: Keyboard,
+      icon: IconKeyboard,
       items: [
         { label: '键道练习', href: '/practice' },
       ]
@@ -132,7 +145,7 @@ function Navbar() {
     {
       key: 'docs',
       label: '文档',
-      icon: BookOpen,
+      icon: IconBook,
       items: [
         { label: '文档', href: docsUrl, isExternal: true },
       ]
@@ -140,7 +153,7 @@ function Navbar() {
     {
       key: 'developer',
       label: '开发者',
-      icon: Code,
+      icon: IconCode,
       items: [
         { label: 'API 文档', href: '/developer' },
       ]
@@ -148,7 +161,7 @@ function Navbar() {
     {
       key: 'about',
       label: '关于',
-      icon: Info,
+      icon: IconInfoCircle,
       items: [
         { label: '关于本站', href: '/about' },
       ]
@@ -156,7 +169,7 @@ function Navbar() {
     {
       key: 'admin',
       label: '管理',
-      icon: Shield,
+      icon: IconShield,
       requireAdmin: true,
       items: [
         { label: '数据概览', href: '/admin/dashboard' },
@@ -244,7 +257,7 @@ function Navbar() {
                     <div key={category.key}>
                       {index > 0 && <Divider className="my-3" />}
                       <div className="flex items-center gap-2 px-2 py-1.5 text-xs font-semibold text-default-400 uppercase tracking-wider">
-                        <IconComponent className="w-3.5 h-3.5" />
+                        <IconComponent aria-hidden="true" className="w-3.5 h-3.5" />
                         {category.label}
                       </div>
                       <div className="mt-1 flex flex-col gap-0.5">
@@ -307,7 +320,7 @@ function Navbar() {
                           }
                         }}
                       >
-                        <IconComponent className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                        <IconComponent aria-hidden="true" className="h-3.5 w-3.5 shrink-0 opacity-75" />
                         {category.label}
                       </button>
                     )
@@ -343,10 +356,10 @@ function Navbar() {
                             type="button"
                             className={navItemClass(categoryActive)}
                           >
-                            <IconComponent className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                            <IconComponent aria-hidden="true" className="h-3.5 w-3.5 shrink-0 opacity-75" />
                             {category.label}
                             <span className="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-content2 text-default-500 ring-1 ring-default-200 transition-[background-color,color,transform] duration-300 group-hover:bg-primary-50 group-hover:text-primary group-hover:translate-y-0.5">
-                              <ChevronDown className="h-3 w-3" />
+                              <IconChevronDown aria-hidden="true" className="h-3 w-3" />
                             </span>
                           </button>
                         </DropdownTrigger>
@@ -392,7 +405,7 @@ function Navbar() {
                   onPress={() => setIsMobileMenuOpen(true)}
                   className="h-9 w-9"
                 >
-                  <Menu className="h-5 w-5" />
+                  <IconMenu2 aria-hidden="true" className="h-5 w-5" />
                 </Button>
               </div>
             </div>
@@ -402,7 +415,7 @@ function Navbar() {
                 <Button
                   variant="flat"
                   size="sm"
-                  startContent={<Coffee className="w-4 h-4" />}
+                  startContent={<IconCoffee aria-hidden="true" className="w-4 h-4" />}
                   aria-label="赞助键道开发"
                   as={Link}
                   href="/sponsor"
@@ -421,7 +434,7 @@ function Navbar() {
                   href="/sponsor"
                   className="h-9 w-9 border border-default-200 bg-content1 text-default-700"
                 >
-                  <Coffee className="w-5 h-5" />
+                  <IconCoffee aria-hidden="true" className="w-5 h-5" />
                 </Button>
               </div>
               <Button
@@ -435,7 +448,7 @@ function Navbar() {
                 rel="noopener noreferrer"
                 className="h-9 w-9 text-default-700 hover:bg-content2"
               >
-                <SiGithub className="w-5 h-5" />
+                <IconBrandGithubFilled title="GitHub" className="w-5 h-5" />
               </Button>
               <ThemeSwitch />
               {isAuthenticatedValue ? (
@@ -460,7 +473,7 @@ function Navbar() {
                           aria-label="User menu"
                           className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                         >
-                          <User className="w-5 h-5" />
+                          <IconUser aria-hidden="true" className="w-5 h-5" />
                         </Button>
                       </DropdownTrigger>
                       <DropdownMenu aria-label="User actions">

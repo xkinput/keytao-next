@@ -17,7 +17,7 @@ import {
   ModalFooter,
   Tooltip,
 } from '@/lib/heroui-compat'
-import { AlertTriangle, ArrowDown, Check, ListOrdered, RefreshCw, X } from 'lucide-react'
+import { IconAlertTriangle, IconArrowDown, IconCheck, IconListNumbers, IconRefresh, IconX } from '@tabler/icons-react'
 import toast from 'react-hot-toast'
 import { mutate as globalMutate } from 'swr'
 import BatchPreview from '@/app/components/BatchPreview'
@@ -898,7 +898,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
           const staleForDecision = stale && !(decision === 'Rejected' && rejectWhileStale)
           const decisionBusy = staleForDecision || busyWithoutStale
           const label = decisionLabels[decision]
-          const Icon = decision === 'Approved' ? Check : X
+          const Icon = decision === 'Approved' ? IconCheck : IconX
           return (
             <Button
               key={decision}
@@ -918,7 +918,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
               }}
             >
               {saving
-                ? <RefreshCw className="size-4 motion-safe:animate-spin" aria-hidden="true" />
+                ? <IconRefresh className="size-4 motion-safe:animate-spin" aria-hidden="true" />
                 : <Icon className="size-4" aria-hidden="true" />}
             </Button>
           )
@@ -941,8 +941,8 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
               }}
             >
               {savingOrder
-                ? <RefreshCw className="size-4 motion-safe:animate-spin" aria-hidden="true" />
-                : <ListOrdered className="size-4" aria-hidden="true" />}
+                ? <IconRefresh className="size-4 motion-safe:animate-spin" aria-hidden="true" />
+                : <IconListNumbers className="size-4" aria-hidden="true" />}
             </Button>
           </Tooltip>
         ) : <span className="size-8 shrink-0 max-lg:pointer-coarse:size-11" aria-hidden="true" />)}
@@ -959,7 +959,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
             if (!stale && !reviewBusy && !activeReview) void handleAskMiaoAgain(itemId)
           }}
         >
-          <RefreshCw className={`size-4 ${checkingTarget === itemId ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
+          <IconRefresh className={`size-4 ${checkingTarget === itemId ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
         </Button>
       </div>
     )
@@ -1036,7 +1036,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
                     </h2>
                     <BatchStatusSummary batch={{ status: batchData.status, reviewStatus, ...batchCounts }} />
                     {hasConflicts && (
-                      <Chip color="warning" variant="flat" startContent={<AlertTriangle className="w-3 h-3" />}>
+                      <Chip color="warning" variant="flat" startContent={<IconAlertTriangle aria-hidden="true" className="w-3 h-3" />}>
                         包含冲突
                       </Chip>
                     )}
@@ -1063,7 +1063,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
                     <Button
                       size="sm"
                       variant="flat"
-                      startContent={<RefreshCw className="size-4" aria-hidden="true" />}
+                      startContent={<IconRefresh className="size-4" aria-hidden="true" />}
                       isLoading={!!miaoProgress}
                       isDisabled={reviewBusy || !!activeReview || !!error || reviewSyncError}
                       onPress={() => void handleAskMiaoAgain()}
@@ -1103,7 +1103,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
         {canReview && (
           <div className="sticky top-16 z-20 mb-4 rounded-lg border border-default-200 bg-background px-3 py-2 max-sm:flex max-sm:px-1.5 max-sm:py-0">
             <Button size="sm" variant="flat" color="primary" className="max-sm:h-[22px] max-sm:min-h-0 max-sm:px-2 max-sm:text-xs" aria-keyshortcuts="Alt+J"
-              title="Alt+J / Alt+K" startContent={<ArrowDown className="size-4" aria-hidden="true" />}
+              title="Alt+J / Alt+K" startContent={<IconArrowDown className="size-4" aria-hidden="true" />}
               onPress={() => jumpToReviewItem(1)}
               isDisabled={!hasVisibleReviewItem}>
               下一个待审词条
