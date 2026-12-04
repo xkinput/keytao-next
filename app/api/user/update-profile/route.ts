@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getSession } from '@/lib/auth'
+import { getSession, hasForbiddenNicknameCharacters, MAX_EMAIL_LENGTH, MAX_NICKNAME_LENGTH } from '@/lib/auth'
+import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { prisma } from '@/lib/prisma'
-
-const MAX_NICKNAME_LENGTH = 50
-const MAX_EMAIL_LENGTH = 254
+import { checkRateLimit } from '@/lib/rateLimit'
 
 export async function POST(request: NextRequest) {
   try {
@@ -12,11 +11,23 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: '未登录' }, { status: 401 })
     }
 
-    const { nickname, email } = await request.json()
+    const { allowed, retryAfterMs } = checkRateLimit(`profile:${session.id}`)
+    if (!allowed) {
+      return NextResponse.json({ error: '请求过于频繁', retryAfterMs }, {
+        status: 429,
+        headers: { 'Retry-After': String(Math.ceil(retryAfterMs / 1000)) },
+      })
+    }
+
+    const body = await readLimitedJson(request, 4 * 1024)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new InvalidJsonBodyError('请求格式错误')
+    }
+    const { nickname, email } = body as Record<string, unknown>
     const normalizedNickname = typeof nickname === 'string' ? nickname.trim() : ''
     const normalizedEmail = typeof email === 'string' ? email.trim() : ''
 
-    if (nickname !== undefined && typeof nickname !== 'string') {
+    if (nickname !== undefined && (typeof nickname !== 'string' || hasForbiddenNicknameCharacters(nickname))) {
       return NextResponse.json({ error: '昵称格式不正确' }, { status: 400 })
     }
 
@@ -68,6 +79,9 @@ export async function POST(request: NextRequest) {
       user: updatedUser
     })
   } catch (error) {
+    if (error instanceof InvalidJsonBodyError || error instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
     console.error('Update profile error:', error)
     return NextResponse.json({ error: '服务器内部错误' }, { status: 500 })
   }

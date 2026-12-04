@@ -141,8 +141,8 @@ export default function ProfilePage() {
       return
     }
 
-    if (newPassword.length < 6) {
-      setPasswordError('新密码长度至少为6个字符')
+    if (newPassword.length < 8) {
+      setPasswordError('新密码长度至少为8个字符')
       return
     }
 
@@ -406,7 +406,7 @@ export default function ProfilePage() {
                 <Input
                   type="password"
                   label="新密码"
-                  placeholder="请输入新密码（至少6个字符）"
+                  placeholder="请输入新密码（至少8个字符）"
                   value={newPassword}
                   onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNewPassword(e.target.value)}
                   isDisabled={isChangingPassword || isLoggingOut}

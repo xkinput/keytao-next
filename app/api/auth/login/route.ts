@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { compareSync } from 'bcrypt'
+import { compare } from 'bcrypt'
 import { signToken } from '@/lib/auth'
+import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { checkRateLimit } from '@/lib/rateLimit'
+
+const DUMMY_PASSWORD_HASH = '$2b$12$f02VQIoPxHAgzF07dhHXHedAQeNXwWhxHDgp7jCeMU5HCwwu9Ah7S'
 
 function clientKey(request: NextRequest) {
   const forwardedFor = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
@@ -22,42 +25,37 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const body = await request.json()
-    const { name, password } = body
+    const body = await readLimitedJson(request, 4 * 1024)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new InvalidJsonBodyError('请求格式错误')
+    }
+    const { name, password } = body as Record<string, unknown>
 
-    if (!name || !password) {
+    if (typeof name !== 'string' || !name || typeof password !== 'string' || !password) {
       return NextResponse.json(
         { error: '用户名和密码不能为空' },
         { status: 400 }
       )
     }
 
-    const user = await prisma.user.findUnique({
-      where: { name },
+    // Register stores trimmed NFKC names; older accounts keep their exact spelling.
+    const user = await prisma.user.findFirst({
+      where: { name: { in: [...new Set([name, name.trim().normalize('NFKC')])] } },
       include: { roles: true }
     })
 
-    if (!user || !user.password) {
+    const valid = await compare(password, user?.password || DUMMY_PASSWORD_HASH)
+    if (!user?.password || !valid) {
       return NextResponse.json(
         { error: '用户名或密码错误' },
         { status: 401 }
       )
     }
 
-    // Check status
     if (user.status !== 'ENABLE') {
       return NextResponse.json(
         { error: '账号已被禁用' },
         { status: 403 }
-      )
-    }
-
-    // Verify password
-    const valid = compareSync(password, user.password)
-    if (!valid) {
-      return NextResponse.json(
-        { error: '用户名或密码错误' },
-        { status: 401 }
       )
     }
 
@@ -78,6 +76,9 @@ export async function POST(request: NextRequest) {
       token
     })
   } catch (error) {
+    if (error instanceof InvalidJsonBodyError || error instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
     console.error('Login error:', error)
     return NextResponse.json(
       { error: '登录失败' },

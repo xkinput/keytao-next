@@ -1,15 +1,32 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession, signToken, validatePassword } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { checkRateLimit } from '@/lib/rateLimit'
 import bcrypt from 'bcrypt'
 
 const MAX_PASSWORD_LENGTH = 128
+
+function clientKey(request: NextRequest) {
+  const forwardedFor = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
+  return forwardedFor || request.headers.get('x-real-ip')?.trim() || 'unknown'
+}
 
 export async function POST(request: NextRequest) {
   try {
     const session = await getSession()
     if (!session) {
       return NextResponse.json({ error: '未登录' }, { status: 401 })
+    }
+
+    // ponytail: In-memory limits apply per instance until the shared limiter lands.
+    const userLimit = checkRateLimit(`change-password:user:${session.id}`)
+    const ipLimit = checkRateLimit(`change-password:ip:${clientKey(request)}`)
+    if (!userLimit.allowed || !ipLimit.allowed) {
+      const retryAfterMs = Math.max(userLimit.retryAfterMs, ipLimit.retryAfterMs)
+      return NextResponse.json({ error: '请求过于频繁', retryAfterMs }, {
+        status: 429,
+        headers: { 'Retry-After': String(Math.ceil(retryAfterMs / 1000)) },
+      })
     }
 
     const { currentPassword, newPassword } = await request.json()
@@ -22,19 +39,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: '密码格式不正确' }, { status: 400 })
     }
 
-    const passwordValidation = validatePassword(newPassword)
-    if (!passwordValidation.valid) {
-      return NextResponse.json({ error: passwordValidation.error }, { status: 400 })
-    }
-
     // Get user with password
     const user = await prisma.user.findUnique({
       where: { id: session.id },
-      select: { id: true, password: true }
+      select: { name: true, password: true }
     })
 
     if (!user || !user.password) {
       return NextResponse.json({ error: '用户不存在' }, { status: 404 })
+    }
+
+    const passwordValidation = validatePassword(newPassword, user.name ?? session.name)
+    if (!passwordValidation.valid) {
+      return NextResponse.json({ error: passwordValidation.error }, { status: 400 })
     }
 
     // Verify current password
@@ -44,7 +61,8 @@ export async function POST(request: NextRequest) {
     }
 
     // Hash new password
-    const hashedPassword = await bcrypt.hash(newPassword, 10)
+    // Same cost as register and the login dummy hash, so login timing does not reveal accounts.
+    const hashedPassword = await bcrypt.hash(newPassword, 12)
 
     // Update password
     const [updatedUser] = await prisma.user.updateManyAndReturn({

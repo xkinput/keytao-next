@@ -1,6 +1,7 @@
 import { SignJWT, jwtVerify, errors } from 'jose'
 import { headers } from 'next/headers'
 import { prisma } from '@/lib/prisma'
+import { containsControlCharacters } from '@/lib/validation/phraseInput'
 
 const jwtSecret = process.env.JWT_SECRET
 
@@ -102,14 +103,42 @@ export async function getSession(): Promise<JWTPayload | null> {
   return await verifyToken(token)
 }
 
-export function validatePassword(password: string): { valid: boolean; error?: string } {
+export const MAX_NICKNAME_LENGTH = 50
+export const MAX_EMAIL_LENGTH = 254
+
+export function hasForbiddenNicknameCharacters(nickname: string): boolean {
+  return containsControlCharacters(nickname) || /[<>]/.test(nickname)
+}
+
+const COMMON_PASSWORDS = [
+  '123456', '12345678', '123456789', '1234567890', '1234567',
+  '12345', '123123123', '123123', '0123456789', '987654321',
+  '11111111', '88888888', '00000000', '11223344', '1111111111',
+  'password', 'password1', 'password123', 'passw0rd', 'password12',
+  'admin', 'admin123', 'admin1234', 'administrator', 'letmein',
+  'qwerty', 'qwerty123', 'qwertyuiop', 'qwerty12345', 'qwerty12',
+  'iloveyou', 'woaini1314', 'woaini520', '5201314520', 'woaini123',
+  'abc123', 'abc12345', 'abc123456', 'abcd1234', 'abcd12345',
+  'welcome', 'welcome1', 'changeme', 'monkey', 'dragon',
+  'sunshine', 'football', 'baseball', '1q2w3e4r', 'zaq12wsx',
+]
+
+export function validatePassword(password: string, username: string): { valid: boolean; error?: string } {
   if (!password) {
     return { valid: false, error: '密码不能为空' }
   }
-  
-  if (password.length < 6) {
-    return { valid: false, error: '密码长度至少为6个字符' }
+
+  if ([...password].length < 8) {
+    return { valid: false, error: '密码长度至少为8个字符' }
   }
-  
+
+  const lowerPassword = password.toLowerCase()
+  if (COMMON_PASSWORDS.includes(lowerPassword)) {
+    return { valid: false, error: '密码过于常见' }
+  }
+  if (lowerPassword === username.toLowerCase()) {
+    return { valid: false, error: '密码不能与用户名相同' }
+  }
+
   return { valid: true }
 }

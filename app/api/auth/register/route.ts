@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { hashSync, genSaltSync } from 'bcrypt'
-import { signToken, validatePassword } from '@/lib/auth'
+import { hasForbiddenNicknameCharacters, MAX_EMAIL_LENGTH, MAX_NICKNAME_LENGTH, signToken, validatePassword } from '@/lib/auth'
+import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { checkRateLimit } from '@/lib/rateLimit'
+import { containsControlCharacters } from '@/lib/validation/phraseInput'
+
+const USERNAME_PATTERN = /^[A-Za-z0-9_\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}-]{2,32}$/u
 
 function clientKey(request: NextRequest) {
   const forwardedFor = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
@@ -22,16 +26,33 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const body = await request.json()
-    const normalizedName = typeof body.name === 'string' ? body.name.trim() : ''
-    const normalizedNickname = typeof body.nickname === 'string' ? body.nickname.trim() : ''
-    const normalizedEmail = typeof body.email === 'string' ? body.email.trim() : ''
+    const body = await readLimitedJson(request, 4 * 1024)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new InvalidJsonBodyError('请求格式错误')
+    }
+    const { name, nickname, email, password } = body as Record<string, unknown>
+    const normalizedName = typeof name === 'string' ? name.trim().normalize('NFKC') : ''
+    const normalizedNickname = typeof nickname === 'string' ? nickname.trim() : ''
+    const normalizedEmail = typeof email === 'string' ? email.trim() : ''
 
     if (!normalizedName) {
       return NextResponse.json(
         { error: '用户名不能为空' },
         { status: 400 }
       )
+    }
+
+    if (
+      typeof name !== 'string' ||
+      containsControlCharacters(name) ||
+      /\p{Default_Ignorable_Code_Point}/u.test(normalizedName) ||
+      !USERNAME_PATTERN.test(normalizedName)
+    ) {
+      return NextResponse.json({ error: '用户名须为 2–32 个字母、数字、下划线、连字符或中日韩文字' }, { status: 400 })
+    }
+
+    if (typeof nickname === 'string' && (hasForbiddenNicknameCharacters(nickname) || normalizedNickname.length > MAX_NICKNAME_LENGTH)) {
+      return NextResponse.json({ error: '昵称格式不正确或过长' }, { status: 400 })
     }
 
     if (!normalizedEmail) {
@@ -41,14 +62,17 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    if (normalizedEmail.length > MAX_EMAIL_LENGTH || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       return NextResponse.json(
         { error: '邮箱格式不正确' },
         { status: 400 }
       )
     }
 
-    const passwordValidation = validatePassword(body.password)
+    if (typeof password !== 'string') {
+      return NextResponse.json({ error: '密码格式不正确' }, { status: 400 })
+    }
+    const passwordValidation = validatePassword(password, normalizedName)
     if (!passwordValidation.valid) {
       return NextResponse.json(
         { error: passwordValidation.error },
@@ -83,7 +107,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const hashedPassword = hashSync(body.password, genSaltSync(12))
+    const hashedPassword = hashSync(password, genSaltSync(12))
 
     const user = await prisma.user.create({
       data: {
@@ -117,6 +141,9 @@ export async function POST(request: NextRequest) {
       token
     })
   } catch (error) {
+    if (error instanceof InvalidJsonBodyError || error instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
     console.error('Register error:', error)
     return NextResponse.json(
       { error: '注册失败' },

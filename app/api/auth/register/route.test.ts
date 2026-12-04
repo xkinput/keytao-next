@@ -1,0 +1,84 @@
+import { NextRequest } from 'next/server'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { POST } from './route'
+
+const mocks = vi.hoisted(() => ({
+  findUser: vi.fn(),
+  findRole: vi.fn(),
+  createUser: vi.fn(),
+  checkRateLimit: vi.fn(),
+}))
+
+vi.mock('@/lib/prisma', () => ({
+  prisma: {
+    user: { findFirst: mocks.findUser, create: mocks.createUser },
+    role: { findUnique: mocks.findRole },
+  },
+}))
+vi.mock('@/lib/auth', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/auth')>(),
+  signToken: vi.fn().mockResolvedValue('test-token'),
+}))
+vi.mock('@/lib/rateLimit', () => ({ checkRateLimit: mocks.checkRateLimit }))
+vi.mock('bcrypt', () => ({ genSaltSync: vi.fn(() => 'test-salt'), hashSync: vi.fn(() => 'test-hash') }))
+
+const registration = {
+  name: 'SampleUser',
+  nickname: 'Sample user',
+  email: 'sample@example.test',
+  password: 'Sample-Pass-42',
+}
+
+function register(fields: Record<string, unknown> = {}) {
+  return POST(new NextRequest('http://localhost/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...registration, ...fields }),
+  }))
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.checkRateLimit.mockReturnValue({ allowed: true, retryAfterMs: 0 })
+  mocks.findUser.mockResolvedValue(null)
+  mocks.findRole.mockResolvedValue({ id: 1 })
+  mocks.createUser.mockResolvedValue({ id: 42, ...registration, tokenVersion: 0, roles: [] })
+})
+
+it('rejects registration bodies above 4 KiB before the user lookup', async () => {
+  expect((await register({ extra: 'x'.repeat(4 * 1024) })).status).toBe(413)
+  expect(mocks.findUser).not.toHaveBeenCalled()
+})
+
+it('uses the trimmed NFKC username for both lookup and creation', async () => {
+  const name = 'Alice_用户-2'
+  expect((await register({ name: ' Ａｌｉｃｅ＿用户－２ ', nickname: ' Sample user ' })).status).toBe(200)
+  expect(mocks.findUser).toHaveBeenCalledWith({
+    where: { OR: [{ name }, { email: registration.email }] },
+  })
+  expect(mocks.createUser).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ name, nickname: registration.nickname }),
+  }))
+})
+
+it.each([
+  { label: 'a one-character username', fields: { name: 'a' } },
+  { label: 'a 33-character username', fields: { name: 'a'.repeat(33) } },
+  { label: 'a username with whitespace', fields: { name: 'Sample User' } },
+  { label: 'a username with punctuation', fields: { name: 'Sample.User' } },
+  { label: 'a username with a control character', fields: { name: 'Sample\u0000User' } },
+  { label: 'a username with Hangul filler U+115F', fields: { name: 'Sample\u115F' } },
+  { label: 'a username with Hangul filler U+1160', fields: { name: 'Sample\u1160' } },
+  { label: 'a username with Hangul filler U+3164', fields: { name: 'Sample\u3164' } },
+  { label: 'a username with Hangul filler U+FFA0', fields: { name: 'Sample\uFFA0' } },
+  { label: 'a 51-character nickname', fields: { nickname: 'n'.repeat(51) } },
+  { label: 'a nickname with a line separator', fields: { nickname: 'Sample\u2028user' } },
+  { label: 'a nickname with an angle bracket', fields: { nickname: 'Sample <user' } },
+  { label: 'a 255-character email', fields: { email: `${'a'.repeat(242)}@example.test` } },
+  { label: 'a seven-character password', fields: { password: 'Longer7' } },
+  { label: 'a case-insensitive common password', fields: { password: 'AdMiN123' } },
+  { label: 'a password equal to the normalized username', fields: { name: ' ＳampleUser ', password: 'SampleUser' } },
+])('rejects $label before the user lookup', async ({ fields }) => {
+  expect((await register(fields)).status).toBe(400)
+  expect(mocks.findUser).not.toHaveBeenCalled()
+})
