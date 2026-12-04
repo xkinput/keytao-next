@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { getSession } from '@/lib/auth'
 import { apiKeyPrefix, generateApiKey, hashApiKey } from '@/lib/apiKeyAuth'
 import { encryptApiKey } from '@/lib/apiKeySecrets'
+import { verifyStepUpToken } from '@/lib/stepUp'
 
 const MAX_KEYS_PER_USER = 5
 const MAX_KEY_NAME_LENGTH = 60
@@ -18,6 +19,7 @@ export async function GET() {
       name: true,
       keyPrefix: true,
       enabled: true,
+      disabledReason: true,
       createdAt: true,
       lastUsedAt: true,
       requestCount: true,
@@ -31,6 +33,9 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   const session = await getSession()
   if (!session) return NextResponse.json({ error: '未登录' }, { status: 401 })
+  if (!await verifyStepUpToken(request.headers.get('x-step-up-token'), {
+    id: session.id, tokenVersion: session.tv ?? 0,
+  })) return NextResponse.json({ error: 'step_up_required' }, { status: 403 })
 
   const body = await request.json()
   const name = typeof body?.name === 'string' ? body.name.trim() : ''

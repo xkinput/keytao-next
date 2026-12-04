@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   Card, CardBody, CardHeader, Button, Input, Chip, Divider,
@@ -15,19 +15,47 @@ interface ApiKey {
   id: number
   name: string
   enabled: boolean
+  disabledReason: string | null
   createdAt: string
   lastUsedAt: string | null
   requestCount: number
 }
 
+type KeyAction = (token?: string) => Promise<void>
+
+const disabledLabels = new Map([
+  ['inactive', '90 天未使用已停用'],
+  ['password_changed', '改密码后已停用'],
+])
+
+async function requestKeyAction<T>(
+  url: string,
+  options: { method: 'POST' | 'PATCH'; body?: { name: string } | { enabled: boolean } },
+  stepUpToken?: string,
+): Promise<T> {
+  if (!stepUpToken) return apiRequest<T>(url, options)
+
+  const sessionToken = useAuthStore.getState().token
+  const response = await fetch(url, {
+    method: options.method,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Step-Up-Token': stepUpToken,
+      ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+    },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+    cache: 'no-store',
+  })
+  if (!response.ok) {
+    const data: { error?: string } | null = await response.json().catch(() => null)
+    throw new Error(data?.error ?? '请求失败')
+  }
+  return response.json()
+}
+
 export default function DeveloperPage() {
   const router = useRouter()
   const user = useAuthStore(state => state.user)
-  const { data, mutate } = useAPI<{ keys: ApiKey[] }>(user ? '/api/developer/keys' : null, { keepPreviousData: false })
-  const { isOpen, onOpen, onClose } = useDisclosure()
-  const [newKeyName, setNewKeyName] = useState('')
-  const [isCreating, setIsCreating] = useState(false)
-  const [deletingId, setDeletingId] = useState<number | null>(null)
 
   if (!user) {
     return (
@@ -44,23 +72,113 @@ export default function DeveloperPage() {
     )
   }
 
+  return <DeveloperContent key={user.id} userId={user.id} />
+}
+
+function DeveloperContent({ userId }: { userId: number }) {
+  const { data, mutate } = useAPI<{ keys: ApiKey[] }>('/api/developer/keys', { keepPreviousData: false })
+  const { isOpen, onOpen, onClose } = useDisclosure()
+  const [newKeyName, setNewKeyName] = useState('')
+  const [createdPlaintext, setCreatedPlaintext] = useState<string | null>(null)
+  const [isCreating, setIsCreating] = useState(false)
+  const [enablingId, setEnablingId] = useState<number | null>(null)
+  const [deletingId, setDeletingId] = useState<number | null>(null)
+  const [stepUp, setStepUp] = useState<{ token: string; expiresAt: number } | null>(null)
+  const [pendingAction, setPendingAction] = useState<KeyAction | null>(null)
+  const [password, setPassword] = useState('')
+  const [passwordError, setPasswordError] = useState('')
+  const [isVerifying, setIsVerifying] = useState(false)
+
+  useEffect(() => {
+    if (!stepUp) return
+    const timeout = window.setTimeout(() => {
+      setStepUp(current => current === stepUp ? null : current)
+    }, Math.max(0, stepUp.expiresAt - Date.now()))
+    return () => window.clearTimeout(timeout)
+  }, [stepUp])
+
+  const runKeyAction = async (
+    action: KeyAction,
+    token = stepUp && stepUp.expiresAt > Date.now() ? stepUp.token : undefined,
+  ) => {
+    if (useAuthStore.getState().user?.id !== userId) return true
+    try {
+      await action(token)
+    } catch (error) {
+      if (error instanceof Error && error.message === 'step_up_required') {
+        setStepUp(current => current?.token === token ? null : current)
+        setPendingAction((current: KeyAction | null) => current ?? action)
+        return false
+      }
+      toast.error(error instanceof Error ? error.message : '请求失败')
+    }
+    return true
+  }
+
+  const closeStepUp = () => {
+    setPendingAction(null)
+    setPassword('')
+    setPasswordError('')
+  }
+
+  const verifyPassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!pendingAction || !password || isVerifying || useAuthStore.getState().user?.id !== userId) return
+
+    setIsVerifying(true)
+    setPassword('')
+    setPasswordError('')
+    try {
+      const { stepUpToken, expiresIn } = await apiRequest<{ stepUpToken: string; expiresIn: number }>('/api/auth/step-up', {
+        method: 'POST',
+        body: { password },
+      })
+      if (useAuthStore.getState().user?.id !== userId) return
+      setStepUp({ token: stepUpToken, expiresAt: Date.now() + expiresIn * 1000 })
+      if (await runKeyAction(pendingAction, stepUpToken)) closeStepUp()
+    } catch (error) {
+      setPasswordError(error instanceof Error ? error.message : '请求失败')
+    } finally {
+      setIsVerifying(false)
+    }
+  }
+
+  const closeCreate = () => {
+    if (isCreating && !createdPlaintext) return
+    setCreatedPlaintext(null)
+    onClose()
+  }
+
   const handleCreate = async () => {
-    if (!newKeyName.trim()) return
+    const name = newKeyName.trim()
+    if (!name || isCreating) return
     setIsCreating(true)
     try {
-      await apiRequest('/api/developer/keys', {
-        method: 'POST',
-        withAuth: true,
-        body: { name: newKeyName.trim() },
+      await runKeyAction(async token => {
+        const { key } = await requestKeyAction<{ key: { plaintextKey: string } }>('/api/developer/keys', {
+          method: 'POST',
+          body: { name },
+        }, token)
+        setCreatedPlaintext(key.plaintextKey)
+        setNewKeyName('')
+        await mutate()
+        toast.success('API Key 创建成功')
       })
-      setNewKeyName('')
-      onClose()
-      await mutate()
-      toast.success('API Key 创建成功')
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : '创建失败')
     } finally {
       setIsCreating(false)
+    }
+  }
+
+  const handleEnable = async (id: number) => {
+    if (enablingId !== null) return
+    setEnablingId(id)
+    try {
+      await runKeyAction(async token => {
+        await requestKeyAction(`/api/developer/keys/${id}`, { method: 'PATCH', body: { enabled: true } }, token)
+        await mutate()
+      })
+    } finally {
+      setEnablingId(null)
     }
   }
 
@@ -114,33 +232,40 @@ export default function DeveloperPage() {
               ) : (
                 <div className="space-y-3">
                   {keys.map((k) => (
-                    <div key={`${user.id}:${k.id}:${k.enabled}`} className="border border-divider rounded-lg p-4">
+                    <div key={`${k.id}:${k.enabled}`} className="border border-divider rounded-lg p-4">
                       <div className="flex items-start justify-between gap-4">
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2 mb-2">
+                          <div className="flex flex-wrap items-center gap-2 mb-2">
                             <span className="font-medium">{k.name}</span>
                             <Chip size="sm" color={k.enabled ? 'success' : 'default'} variant="flat">
-                              {k.enabled ? '启用' : '禁用'}
+                              {k.enabled ? '启用' : disabledLabels.get(k.disabledReason ?? '') ?? '已停用'}
                             </Chip>
                           </div>
-                          <ApiKeyValue apiKey={k} />
+                          <ApiKeyValue apiKey={k} runKeyAction={runKeyAction} />
                           <p className="text-xs text-default-400 mt-2">
                             创建于 {new Date(k.createdAt).toLocaleString('zh-CN')}
                             {k.lastUsedAt && ` · 最近使用 ${new Date(k.lastUsedAt).toLocaleString('zh-CN')}`}
                             {` · 调用 ${k.requestCount} 次`}
                           </p>
                         </div>
-                        <Button
-                          isIconOnly
-                          size="sm"
-                          color="danger"
-                          variant="light"
-                          aria-label={`删除 ${k.name}`}
-                          isLoading={deletingId === k.id}
-                          onPress={() => handleDelete(k.id)}
-                        >
-                          <IconTrash aria-hidden="true" className="w-4 h-4" />
-                        </Button>
+                        <div className="flex items-center gap-2">
+                          {!k.enabled && (
+                            <Button size="sm" variant="flat" isLoading={enablingId === k.id} onPress={() => handleEnable(k.id)}>
+                              启用
+                            </Button>
+                          )}
+                          <Button
+                            isIconOnly
+                            size="sm"
+                            color="danger"
+                            variant="light"
+                            aria-label={`删除 ${k.name}`}
+                            isLoading={deletingId === k.id}
+                            onPress={() => handleDelete(k.id)}
+                          >
+                            <IconTrash aria-hidden="true" className="w-4 h-4" />
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -329,37 +454,81 @@ curl -X POST -H "Content-Type: application/json" -H "X-API-Key: kt_xxx" \\
       </div>
 
       {/* Create Modal */}
-      <Modal isOpen={isOpen} onClose={onClose}>
+      <Modal isOpen={isOpen && !pendingAction} onClose={closeCreate}>
         <ModalContent>
-          <ModalHeader>新建 API Key</ModalHeader>
-          <ModalBody>
-            <Input
-              label="名称"
-              placeholder="例如：我的脚本"
-              value={newKeyName}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNewKeyName(e.target.value)}
-              onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => e.key === 'Enter' && handleCreate()}
-              autoFocus
-            />
-          </ModalBody>
-          <ModalFooter>
-            <Button variant="flat" onPress={onClose}>取消</Button>
-            <Button
-              color="primary"
-              onPress={handleCreate}
-              isLoading={isCreating}
-              isDisabled={!newKeyName.trim()}
-            >
-              创建
-            </Button>
-          </ModalFooter>
+          {createdPlaintext ? (
+            <>
+              <ModalHeader>API Key 创建成功</ModalHeader>
+              <ModalBody>
+                <code className="select-all break-all rounded bg-default-100 px-2 py-1 text-sm" translate="no">
+                  {createdPlaintext}
+                </code>
+              </ModalBody>
+              <ModalFooter>
+                <Button variant="flat" onPress={closeCreate}>关闭</Button>
+              </ModalFooter>
+            </>
+          ) : (
+            <>
+              <ModalHeader>新建 API Key</ModalHeader>
+              <ModalBody>
+                <Input
+                  label="名称"
+                  placeholder="例如：我的脚本"
+                  value={newKeyName}
+                  onValueChange={setNewKeyName}
+                  onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => event.key === 'Enter' && handleCreate()}
+                  isDisabled={isCreating}
+                  autoFocus
+                />
+              </ModalBody>
+              <ModalFooter>
+                <Button variant="flat" onPress={closeCreate} isDisabled={isCreating}>取消</Button>
+                <Button
+                  color="primary"
+                  onPress={handleCreate}
+                  isLoading={isCreating}
+                  isDisabled={isCreating || !newKeyName.trim()}
+                >
+                  创建
+                </Button>
+              </ModalFooter>
+            </>
+          )}
+        </ModalContent>
+      </Modal>
+
+      <Modal isOpen={pendingAction !== null} onClose={() => { if (!isVerifying) closeStepUp() }}>
+        <ModalContent>
+          <ModalHeader>验证密码</ModalHeader>
+          <form onSubmit={verifyPassword}>
+            <ModalBody>
+              <Input
+                label="密码"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onValueChange={setPassword}
+                isDisabled={isVerifying}
+                isInvalid={Boolean(passwordError)}
+                errorMessage={passwordError ? <span role="alert">{passwordError}</span> : undefined}
+                autoFocus
+              />
+            </ModalBody>
+            <ModalFooter>
+              <Button type="button" variant="flat" onPress={closeStepUp} isDisabled={isVerifying}>取消</Button>
+              <Button type="submit" color="primary" isLoading={isVerifying} isDisabled={isVerifying || !password}>
+                确认
+              </Button>
+            </ModalFooter>
+          </form>
         </ModalContent>
       </Modal>
     </div>
   )
 }
 
-function ApiKeyValue({ apiKey }: { apiKey: ApiKey }) {
+function ApiKeyValue({ apiKey, runKeyAction }: { apiKey: ApiKey; runKeyAction: (action: KeyAction) => Promise<boolean> }) {
   const [plaintext, setPlaintext] = useState<string | null>(null)
   const [isRevealing, setIsRevealing] = useState(false)
   const valueId = `api-key-value-${apiKey.id}`
@@ -372,10 +541,10 @@ function ApiKeyValue({ apiKey }: { apiKey: ApiKey }) {
     if (!apiKey.enabled || isRevealing) return
     setIsRevealing(true)
     try {
-      const { plaintextKey } = await apiRequest<{ plaintextKey: string }>(`/api/developer/keys/${apiKey.id}`, { method: 'POST' })
-      setPlaintext(plaintextKey)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : '无法读取 API Key')
+      await runKeyAction(async token => {
+        const { plaintextKey } = await requestKeyAction<{ plaintextKey: string }>(`/api/developer/keys/${apiKey.id}`, { method: 'POST' }, token)
+        setPlaintext(plaintextKey)
+      })
     } finally {
       setIsRevealing(false)
     }

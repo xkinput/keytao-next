@@ -84,11 +84,20 @@ export async function POST(request: NextRequest) {
     // Same cost as register and the login dummy hash, so login timing does not reveal accounts.
     const hashedPassword = await bcrypt.hash(newPassword, 12)
 
-    // Update password
-    const [updatedUser] = await prisma.user.updateManyAndReturn({
-      where: { id: session.id, tokenVersion: session.tv ?? 0, status: 'ENABLE' },
-      data: { password: hashedPassword, tokenVersion: { increment: 1 } },
-      select: { id: true, name: true, tokenVersion: true },
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      const [user] = await tx.user.updateManyAndReturn({
+        where: { id: session.id, tokenVersion: session.tv ?? 0, status: 'ENABLE' },
+        data: { password: hashedPassword, tokenVersion: { increment: 1 } },
+        select: { id: true, name: true, tokenVersion: true },
+      })
+
+      if (user) {
+        await tx.apiKey.updateMany({
+          where: { userId: session.id, enabled: true },
+          data: { enabled: false, disabledReason: 'password_changed' },
+        })
+      }
+      return user
     })
 
     if (!updatedUser) {

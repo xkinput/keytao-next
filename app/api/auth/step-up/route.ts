@@ -1,0 +1,50 @@
+import bcrypt from 'bcrypt'
+import { NextRequest, NextResponse } from 'next/server'
+import { getSession } from '@/lib/auth'
+import { InvalidJsonBodyError, RequestBodyTooLargeError, readLimitedJson } from '@/lib/limitedJsonBody'
+import { prisma } from '@/lib/prisma'
+import { checkRateLimit } from '@/lib/rateLimit'
+import { signStepUpToken, STEP_UP_TTL_SECONDS } from '@/lib/stepUp'
+
+export async function POST(request: NextRequest) {
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: '未登录' }, { status: 401 })
+
+  // ponytail: Switch to consumeRateLimit from lib/sharedRateLimit.ts once it lands.
+  const { allowed, retryAfterMs } = checkRateLimit(`stepup:${session.id}`)
+  if (!allowed) {
+    return NextResponse.json({ error: '请求过于频繁', retryAfterMs }, {
+      status: 429,
+      headers: { 'Retry-After': String(Math.ceil(retryAfterMs / 1000)) },
+    })
+  }
+
+  try {
+    const body = await readLimitedJson(request, 2 * 1024)
+    const password = body && typeof body === 'object' && 'password' in body ? body.password : null
+    if (typeof password !== 'string' || !password) {
+      return NextResponse.json({ error: '密码不正确' }, { status: 400 })
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: session.id },
+      select: { password: true, status: true, tokenVersion: true },
+    })
+    if (!user || user.status !== 'ENABLE' || user.tokenVersion !== (session.tv ?? 0)) {
+      return NextResponse.json({ error: '未登录' }, { status: 401 })
+    }
+    if (!user.password || !(await bcrypt.compare(password, user.password))) {
+      return NextResponse.json({ error: '密码不正确' }, { status: 400 })
+    }
+
+    const stepUpToken = await signStepUpToken({ id: session.id, tokenVersion: user.tokenVersion })
+    return NextResponse.json({ stepUpToken, expiresIn: STEP_UP_TTL_SECONDS }, {
+      headers: { 'Cache-Control': 'private, no-store' },
+    })
+  } catch (error) {
+    if (error instanceof InvalidJsonBodyError || error instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
+    throw error
+  }
+}

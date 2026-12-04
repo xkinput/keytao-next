@@ -2,13 +2,17 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getSession } from '@/lib/auth'
 import { decryptApiKey } from '@/lib/apiKeySecrets'
+import { verifyStepUpToken } from '@/lib/stepUp'
 
 export async function POST(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getSession()
   if (!session) return NextResponse.json({ error: '未登录' }, { status: 401 })
+  if (!await verifyStepUpToken(request.headers.get('x-step-up-token'), {
+    id: session.id, tokenVersion: session.tv ?? 0,
+  })) return NextResponse.json({ error: 'step_up_required' }, { status: 403 })
 
   const { id } = await params
   const keyId = Number(id)
@@ -29,6 +33,39 @@ export async function POST(
   if (!plaintextKey) return NextResponse.json({ error: '暂时无法读取 API Key' }, { status: 503 })
 
   return NextResponse.json({ plaintextKey }, { headers: { 'Cache-Control': 'private, no-store' } })
+}
+
+export async function PATCH(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const session = await getSession()
+  if (!session) return NextResponse.json({ error: '未登录' }, { status: 401 })
+
+  const { id } = await params
+  const keyId = Number(id)
+  if (!/^[1-9]\d*$/.test(id) || keyId > 2_147_483_647) {
+    return NextResponse.json({ error: '无效 ID' }, { status: 400 })
+  }
+
+  const body = await request.json().catch(() => null)
+  const enabled = body?.enabled
+  if (typeof enabled !== 'boolean') {
+    return NextResponse.json({ error: '请求格式错误' }, { status: 400 })
+  }
+  if (enabled && !await verifyStepUpToken(request.headers.get('x-step-up-token'), {
+    id: session.id, tokenVersion: session.tv ?? 0,
+  })) return NextResponse.json({ error: 'step_up_required' }, { status: 403 })
+
+  const { count } = await prisma.apiKey.updateMany({
+    where: { id: keyId, userId: session.id },
+    data: enabled
+      ? { enabled: true, enabledAt: new Date(), disabledReason: null }
+      : { enabled: false, disabledReason: null },
+  })
+  if (!count) return NextResponse.json({ error: '不存在或无权操作' }, { status: 404 })
+
+  return NextResponse.json({ enabled })
 }
 
 export async function DELETE(

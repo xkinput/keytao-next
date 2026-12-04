@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   findProfile: vi.fn(),
   update: vi.fn(),
   updateManyAndReturn: vi.fn(),
+  updateApiKeys: vi.fn(),
   compare: vi.fn(),
   hash: vi.fn(),
 }))
@@ -17,13 +18,19 @@ const mocks = vi.hoisted(() => ({
 vi.mock('next/headers', () => ({
   headers: async () => new Headers({ authorization: mocks.authorization }),
 }))
-vi.mock('@/lib/prisma', () => ({
-  prisma: { schemeProfile: { findUnique: mocks.findProfile }, user: {
-    findUnique: mocks.findUnique,
-    update: mocks.update,
-    updateManyAndReturn: mocks.updateManyAndReturn,
-  } },
-}))
+vi.mock('@/lib/prisma', () => {
+  const transaction = {
+    user: { updateManyAndReturn: mocks.updateManyAndReturn },
+    apiKey: { updateMany: mocks.updateApiKeys },
+  }
+  return {
+    prisma: {
+      schemeProfile: { findUnique: mocks.findProfile },
+      user: { findUnique: mocks.findUnique, update: mocks.update },
+      $transaction: vi.fn((execute: (tx: typeof transaction) => Promise<unknown>) => execute(transaction)),
+    },
+  }
+})
 vi.mock('@/lib/rateLimit', () => ({
   checkRateLimit: () => ({ allowed: true, retryAfterMs: 0 }),
 }))
@@ -88,6 +95,7 @@ beforeEach(() => {
     mocks.user.password = data.password
     return [{ ...mocks.user }]
   })
+  mocks.updateApiKeys.mockResolvedValue({ count: 0 })
   mocks.compare.mockResolvedValue(true)
   mocks.hash.mockResolvedValue('new-hash')
 })
@@ -269,6 +277,7 @@ describe('JWT session revocation', () => {
 
     expect(response.status).toBe(401)
     expect(await response.json()).not.toHaveProperty('token')
+    expect(mocks.updateApiKeys).not.toHaveBeenCalled()
     expect(mocks.user.password).toBe('old-hash')
     expect(mocks.user.tokenVersion).toBe(action === 'revocation' ? 1 : 0)
   })

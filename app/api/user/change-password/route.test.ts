@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   resetRateLimit: vi.fn(),
   findUnique: vi.fn(),
   updateManyAndReturn: vi.fn(),
+  updateApiKeys: vi.fn(),
   compare: vi.fn(),
   hash: vi.fn(),
 }))
@@ -24,11 +25,18 @@ vi.mock('@/lib/sharedRateLimit', () => ({
   peekRateLimit: mocks.peekRateLimit,
   resetRateLimit: mocks.resetRateLimit,
 }))
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    user: { findUnique: mocks.findUnique, updateManyAndReturn: mocks.updateManyAndReturn },
-  },
-}))
+vi.mock('@/lib/prisma', () => {
+  const transaction = {
+    user: { updateManyAndReturn: mocks.updateManyAndReturn },
+    apiKey: { updateMany: mocks.updateApiKeys },
+  }
+  return {
+    prisma: {
+      user: { findUnique: mocks.findUnique },
+      $transaction: vi.fn((execute: (tx: typeof transaction) => Promise<unknown>) => execute(transaction)),
+    },
+  }
+})
 vi.mock('bcrypt', () => ({ default: { compare: mocks.compare, hash: mocks.hash } }))
 
 const session = { id: 42, name: 'RiverTrail', tv: 3, jti: 'keytao-app-webview:fixture' }
@@ -49,6 +57,7 @@ beforeEach(() => {
   mocks.resetRateLimit.mockResolvedValue(undefined)
   mocks.findUnique.mockResolvedValue({ id: session.id, name: session.name, password: 'old-hash' })
   mocks.updateManyAndReturn.mockResolvedValue([{ id: session.id, name: session.name, tokenVersion: 4 }])
+  mocks.updateApiKeys.mockResolvedValue({ count: 0 })
   mocks.compare.mockResolvedValue(true)
   mocks.hash.mockResolvedValue('new-hash')
   mocks.signToken.mockResolvedValue('new-token')
@@ -156,6 +165,10 @@ describe('change-password', () => {
     expect(mocks.consumeRateLimit).toHaveBeenCalledExactlyOnceWith('pwd:ip:192.0.2.1', { limit: 20, windowMs: 900_000 })
     expect(mocks.resetRateLimit).toHaveBeenCalledExactlyOnceWith('pwd:fail:42')
     expect(mocks.compare).toHaveBeenCalledWith('L3gacy', 'old-hash')
+    expect(mocks.updateApiKeys).toHaveBeenCalledExactlyOnceWith({
+      where: { userId: session.id, enabled: true },
+      data: { enabled: false, disabledReason: 'password_changed' },
+    })
     expect(mocks.signToken).toHaveBeenCalledWith({ id: 42, name: session.name, tv: 4 }, session.jti)
   })
 })

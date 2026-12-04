@@ -12,6 +12,7 @@ export interface ApiKeyContext {
 
 /** Number of leading characters kept in plaintext purely for display. */
 export const API_KEY_PREFIX_LENGTH = 8
+export const API_KEY_INACTIVITY_MS = 90 * 24 * 60 * 60 * 1000
 
 export function generateApiKey(): string {
   return 'kt_' + randomBytes(24).toString('base64url')
@@ -64,6 +65,9 @@ export async function verifyApiKey(request?: Request): Promise<
       userId: true,
       enabled: true,
       encryptedKey: true,
+      createdAt: true,
+      enabledAt: true,
+      lastUsedAt: true,
       user: { select: { status: true } },
     },
   })
@@ -88,6 +92,25 @@ export async function verifyApiKey(request?: Request): Promise<
     return {
       success: false,
       response: NextResponse.json({ error: '账号已被禁用' }, { status: 403 }),
+    }
+  }
+
+  const lastActive = Math.max(
+    Number(record.createdAt),
+    record.enabledAt?.getTime() ?? -Infinity,
+    record.lastUsedAt?.getTime() ?? -Infinity,
+  )
+  if (Date.now() - lastActive > API_KEY_INACTIVITY_MS) {
+    await prisma.apiKey.updateMany({
+      where: { id: record.id, enabled: true },
+      data: { enabled: false, disabledReason: 'inactive' },
+    })
+    return {
+      success: false,
+      response: NextResponse.json(
+        { error: 'API Key 因 90 天未使用已停用，请在开发者页面重新启用' },
+        { status: 401 },
+      ),
     }
   }
 
