@@ -3,15 +3,20 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
 import { InvalidJsonBodyError, RequestBodyTooLargeError, readLimitedJson } from '@/lib/limitedJsonBody'
 import { prisma } from '@/lib/prisma'
-import { checkRateLimit } from '@/lib/rateLimit'
+import { consumeRateLimit } from '@/lib/sharedRateLimit'
 import { signStepUpToken, STEP_UP_TTL_SECONDS } from '@/lib/stepUp'
+
+const STEP_UP_LIMIT = { limit: 10, windowMs: 15 * 60_000 }
 
 export async function POST(request: NextRequest) {
   const session = await getSession()
   if (!session) return NextResponse.json({ error: '未登录' }, { status: 401 })
 
-  // ponytail: Switch to consumeRateLimit from lib/sharedRateLimit.ts once it lands.
-  const { allowed, retryAfterMs } = checkRateLimit(`stepup:${session.id}`)
+  const rateLimit = await consumeRateLimit(`stepup:${session.id}`, STEP_UP_LIMIT).catch(() => null)
+  if (!rateLimit) {
+    return NextResponse.json({ error: '服务器内部错误' }, { status: 503 })
+  }
+  const { allowed, retryAfterMs } = rateLimit
   if (!allowed) {
     return NextResponse.json({ error: '请求过于频繁', retryAfterMs }, {
       status: 429,

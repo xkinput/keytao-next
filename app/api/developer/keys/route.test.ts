@@ -7,6 +7,11 @@ const { mockCompare, mockHash } = vi.hoisted(() => ({ mockCompare: vi.fn(), mock
 vi.mock('@/lib/rateLimit', () => ({
   checkRateLimit: vi.fn(),
 }))
+vi.mock('@/lib/sharedRateLimit', () => ({
+  consumeRateLimit: vi.fn(),
+  peekRateLimit: vi.fn(),
+  resetRateLimit: vi.fn(),
+}))
 
 // Mock Prisma
 vi.mock('@/lib/prisma', () => ({
@@ -45,6 +50,7 @@ const { getSession, signToken, verifyToken } = await import('@/lib/auth')
 const { hashApiKey, verifyApiKey } = await import('@/lib/apiKeyAuth')
 const { decryptApiKey, encryptApiKey } = await import('@/lib/apiKeySecrets')
 const { checkRateLimit } = await import('@/lib/rateLimit')
+const { consumeRateLimit, peekRateLimit, resetRateLimit } = await import('@/lib/sharedRateLimit')
 const { signStepUpToken, verifyStepUpToken } = await import('@/lib/stepUp')
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -52,6 +58,9 @@ const mockPrisma = prisma as any
 const mockHeaders = vi.mocked(headers)
 const mockGetSession = vi.mocked(getSession)
 const mockCheckRateLimit = vi.mocked(checkRateLimit)
+const mockConsumeRateLimit = vi.mocked(consumeRateLimit)
+const mockPeekRateLimit = vi.mocked(peekRateLimit)
+const mockResetRateLimit = vi.mocked(resetRateLimit)
 const stepUpUser = { id: 1, tokenVersion: 3 }
 
 function fakeSession(id = 1, name = 'testuser') {
@@ -69,6 +78,9 @@ beforeEach(() => {
   vi.stubEnv('JWT_SECRET', jwtSecret)
   vi.stubEnv('API_KEY_ENCRYPTION_KEY', 'a5'.repeat(32))
   mockCheckRateLimit.mockReturnValue({ allowed: true, retryAfterMs: 0 })
+  mockConsumeRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
+  mockPeekRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 0 })
+  mockResetRateLimit.mockResolvedValue(undefined)
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -141,7 +153,7 @@ describe('POST /api/auth/step-up', () => {
 
     expect(response.status).toBe(200)
     expect(mockCompare).toHaveBeenCalledExactlyOnceWith('current-password', 'password-hash')
-    expect(mockCheckRateLimit).toHaveBeenCalledExactlyOnceWith(`stepup:${stepUpUser.id}`)
+    expect(mockConsumeRateLimit).toHaveBeenCalledExactlyOnceWith(`stepup:${stepUpUser.id}`, { limit: 10, windowMs: 15 * 60_000 })
     const body = await response.json()
     expect(body).toEqual({ stepUpToken: expect.any(String), expiresIn: 60 })
     expect(await verifyStepUpToken(body.stepUpToken, stepUpUser)).toBeTruthy()
@@ -161,12 +173,23 @@ describe('POST /api/auth/step-up', () => {
 
   it('throttles by user ID before comparing the password', async () => {
     fakeSession()
-    mockCheckRateLimit.mockReturnValue({ allowed: false, retryAfterMs: 250 })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: false, retryAfterMs: 250, count: 11 })
 
     const response = await requestStepUp('current-password')
 
     expect(response.status).toBe(429)
-    expect(mockCheckRateLimit).toHaveBeenCalledExactlyOnceWith(`stepup:${stepUpUser.id}`)
+    expect(response.headers.get('Retry-After')).toBe('1')
+    expect(mockConsumeRateLimit).toHaveBeenCalledExactlyOnceWith(`stepup:${stepUpUser.id}`, { limit: 10, windowMs: 15 * 60_000 })
+    expect(mockCompare).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 503 when shared rate limiting is unavailable', async () => {
+    fakeSession()
+    mockConsumeRateLimit.mockRejectedValueOnce(new Error('Limiter unavailable'))
+
+    const response = await requestStepUp('current-password')
+
+    expect(response.status).toBe(503)
     expect(mockCompare).not.toHaveBeenCalled()
   })
 
