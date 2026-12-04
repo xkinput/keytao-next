@@ -21,8 +21,8 @@ describe('levelFor', () => {
     [100, 4, '骨干'],
     [499, 4, '骨干'],
     [500, 5, '专家'],
-    [1999, 5, '专家'],
-    [2000, 6, '大师'],
+    [999, 5, '专家'],
+    [1000, 6, '大师'],
   ])('maps %i approved entries to level %i', (approvedCount, value, name) => {
     expect(levelFor(approvedCount)).toEqual({ value, name, approvedCount })
   })

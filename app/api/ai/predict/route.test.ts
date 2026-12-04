@@ -19,6 +19,7 @@ const env = {
   AI_PREDICT_ALLOWED_USER_IDS: '7,12',
   AI_PREDICT_DAILY_CAP: '10',
   AI_PREDICT_TIMEOUT_MS: undefined,
+  AI_PREDICT_DISABLE_THINKING: undefined,
 }
 const context = '这是测试用的私密上文'
 const composing = { input: 'private-code', candidates: ['今天', '金田'] }
@@ -295,8 +296,17 @@ describe('POST /api/ai/predict', () => {
     expect(response.headers.get('Server-Timing')).toMatch(timings)
   })
 
+  it.each(['1', 'true', ' TRUE '])('sends thinking disabled when AI_PREDICT_DISABLE_THINKING=%s', async flag => {
+    vi.stubEnv('AI_PREDICT_DISABLE_THINKING', flag)
+    const response = await post(request())
+    expect(response.status).toBe(200)
+    expect(JSON.parse(String(upstream.mock.calls[0][1]?.body))).toMatchObject({
+      thinking: { type: 'disabled' },
+    })
+  })
+
   it.each([
-    [undefined, 4000],
+    [undefined, 2500],
     ['1', 500],
     ['20000', 10000],
   ])('aborts the model call with timeout %s after %i ms', async (configured, timeout) => {

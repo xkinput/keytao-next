@@ -40,14 +40,18 @@ function readConfig() {
   if ((url.protocol !== 'https:' && url.protocol !== 'http:')
       || url.username || url.password || url.search || url.hash) return null
 
-  const timeout = Number(process.env.AI_PREDICT_TIMEOUT_MS?.trim() || '4000')
+  const timeout = Number(process.env.AI_PREDICT_TIMEOUT_MS?.trim() || '2500')
+  const disableThinking = ['1', 'true'].includes(
+    (process.env.AI_PREDICT_DISABLE_THINKING ?? '').trim().toLowerCase()
+  )
   return {
     baseUrl: `${url.origin}${url.pathname.replace(/\/+$/, '')}`,
     apiKey,
     model,
     allowedUserIds,
     dailyCap,
-    timeoutMs: Number.isFinite(timeout) ? Math.min(10_000, Math.max(500, timeout)) : 4000,
+    timeoutMs: Number.isFinite(timeout) ? Math.min(10_000, Math.max(500, timeout)) : 2500,
+    disableThinking,
   }
 }
 

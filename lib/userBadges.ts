@@ -7,7 +7,7 @@ export const LEVELS = [
   { value: 3, name: '熟手', minApprovedCount: 20 },
   { value: 4, name: '骨干', minApprovedCount: 100 },
   { value: 5, name: '专家', minApprovedCount: 500 },
-  { value: 6, name: '大师', minApprovedCount: 2000 },
+  { value: 6, name: '大师', minApprovedCount: 1000 },
 ] as const
 
 export function levelFor(approvedCount: number) {

@@ -93,6 +93,7 @@ export async function predictContinuation(context: string, config: {
   apiKey: string
   model: string
   timeoutMs: number
+  disableThinking?: boolean
 }, composing?: PredictionComposition): Promise<PredictionItem[]> {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), config.timeoutMs)
@@ -109,6 +110,7 @@ export async function predictContinuation(context: string, config: {
         temperature: 0.4,
         max_tokens: composing ? 128 : 256,
         stream: false,
+        ...(config.disableThinking ? { thinking: { type: 'disabled' } } : {}),
       }),
       redirect: 'error',
       signal: controller.signal,
