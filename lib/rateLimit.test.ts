@@ -1,12 +1,16 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { checkRateLimit } from './rateLimit'
 
 describe('checkRateLimit', () => {
-  beforeEach(() => {
+  let checkRateLimit: typeof import('./rateLimit').checkRateLimit
+
+  beforeEach(async () => {
     vi.useFakeTimers()
+    vi.resetModules()
+    checkRateLimit = (await import('./rateLimit')).checkRateLimit
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.useRealTimers()
   })
 
@@ -37,6 +41,17 @@ describe('checkRateLimit', () => {
     vi.advanceTimersByTime(1000)
 
     expect(checkRateLimit('key-4').allowed).toBe(true)
+  })
+
+  it('removes an idle key when its window expires', () => {
+    checkRateLimit('idle-key')
+    const deleteEntry = vi.spyOn(Map.prototype, 'delete')
+
+    vi.advanceTimersByTime(999)
+    expect(deleteEntry).not.toHaveBeenCalledWith('idle-key')
+
+    vi.advanceTimersByTime(1)
+    expect(deleteEntry).toHaveBeenCalledWith('idle-key')
   })
 
   it('retryAfterMs reflects time until oldest request expires', () => {

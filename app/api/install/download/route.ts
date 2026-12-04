@@ -2,10 +2,52 @@ import { NextRequest, NextResponse } from 'next/server'
 import { checkRateLimit } from '@/lib/rateLimit'
 
 const MAX_DOWNLOAD_URL_LENGTH = 2048
+const MAX_DOWNLOAD_REDIRECTS = 20
+const DOWNLOAD_PREFIXES = [
+  'https://github.com/xkinput/KeyTao/releases/download/',
+  'https://github.com/hugh7007/xmjd6-rere/releases/download/',
+  'https://github.com/wzxmer/rime-txjx/releases/download/',
+  'https://github.com/pingshunhuangalex/rime-keydo/releases/download/',
+  'https://gitee.com/xkinput/KeyTao/releases/download/',
+]
+const REDIRECT_ORIGINS = new Set([
+  'https://github.com',
+  'https://gitee.com',
+  'https://foruda.gitee.com',
+  'https://objects.githubusercontent.com',
+  'https://release-assets.githubusercontent.com',
+])
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308]
 
 function clientKey(request: NextRequest) {
   const forwardedFor = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
   return forwardedFor || request.headers.get('x-real-ip')?.trim() || 'unknown'
+}
+
+async function fetchDownload(url: URL): Promise<Response> {
+  for (let redirects = 0; redirects <= MAX_DOWNLOAD_REDIRECTS; redirects++) {
+    const response = await fetch(url.toString(), {
+      redirect: 'manual',
+      headers: { 'User-Agent': 'KeyTao-Next' },
+    })
+    if (!REDIRECT_STATUSES.includes(response.status)) {
+      return response
+    }
+
+    const location = response.headers.get('Location')
+    await response.body?.cancel()
+    if (!location || !URL.canParse(location, url)) {
+      throw new Error('Download redirect has an invalid location')
+    }
+
+    const target = new URL(location, url)
+    if (target.protocol !== 'https:' || target.username || target.password || !REDIRECT_ORIGINS.has(target.origin)) {
+      throw new Error('Download redirect has an invalid destination')
+    }
+    url = target
+  }
+
+  throw new Error('Too many download redirects')
 }
 
 export async function GET(request: NextRequest) {
@@ -21,7 +63,7 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    const url = request.nextUrl.searchParams.get('url')?.trim()
+    const url = request.nextUrl.searchParams.get('url')
 
     if (!url) {
       return NextResponse.json(
@@ -47,25 +89,23 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    const allowedPrefixes = [
-      'https://github.com/xkinput/KeyTao/releases/download/',
-      'https://github.com/hugh7007/xmjd6-rere/releases/download/',
-      'https://github.com/wzxmer/rime-txjx/releases/download/',
-      'https://github.com/pingshunhuangalex/rime-keydo/releases/download/',
-      'https://gitee.com/xkinput/KeyTao/releases/download/',
-    ]
-    if (!allowedPrefixes.some((prefix) => url.startsWith(prefix))) {
+    const downloadPath = parsedUrl.origin + parsedUrl.pathname
+    if (
+      parsedUrl.protocol !== 'https:' ||
+      parsedUrl.username ||
+      parsedUrl.password ||
+      parsedUrl.port ||
+      /\.\.|%2e|\\/i.test(url) ||
+      url !== parsedUrl.toString() ||
+      !DOWNLOAD_PREFIXES.some((prefix) => downloadPath.startsWith(prefix))
+    ) {
       return NextResponse.json(
         { error: 'Invalid download URL' },
         { status: 400 }
       )
     }
 
-    const response = await fetch(parsedUrl.toString(), {
-      headers: {
-        'User-Agent': 'KeyTao-Next',
-      },
-    })
+    const response = await fetchDownload(parsedUrl)
 
     if (!response.ok) {
       throw new Error(`Failed to download file: ${response.status}`)

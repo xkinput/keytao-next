@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
@@ -66,7 +67,7 @@ function generateLinkKey(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
   let key = ''
   for (let i = 0; i < 6; i++) {
-    key += chars[Math.floor(Math.random() * chars.length)]
+    key += chars[randomInt(chars.length)]
   }
   return key
 }

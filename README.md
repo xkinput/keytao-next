@@ -80,11 +80,7 @@ pnpm run db:generate
 pnpm run init:all
 ```
 
-**默认管理员账号：**
-
-- 用户名：`admin`
-- 密码：`admin123`
-- 角色：初始管理员 (R:ROOT)
+首次创建管理员时，可通过 `INIT_ADMIN_PASSWORD` 设置至少 12 个字符的密码。未设置时会生成随机密码并仅显示一次。
 
 ### 5. 启动开发服务器
 

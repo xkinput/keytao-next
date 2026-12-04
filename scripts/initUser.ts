@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { randomBytes } from 'crypto'
 import { prisma } from '../lib/prisma'
 import { hashSync, genSaltSync } from 'bcrypt'
 import { newEnforcer } from 'casbin'
@@ -16,7 +17,10 @@ async function main() {
   console.log('Starting default user initialization...')
 
   const username = 'admin'
-  const password = 'admin123'
+  const providedPassword = process.env.INIT_ADMIN_PASSWORD
+  if (providedPassword !== undefined && [...providedPassword].length < 12) {
+    throw new Error('INIT_ADMIN_PASSWORD must be at least 12 characters')
+  }
 
   // Check if user already exists
   const existingUser = await prisma.user.findUnique({
@@ -29,6 +33,7 @@ async function main() {
   }
 
   // Hash password
+  const password = providedPassword ?? randomBytes(18).toString('base64url')
   const hashedPassword = hashSync(password, genSaltSync(12))
 
   // Get ROOT role
@@ -57,6 +62,9 @@ async function main() {
   })
 
   console.log(`  ✓ Created user: ${username} (ID: ${user.id})`)
+  if (providedPassword === undefined) {
+    console.warn(`  Generated admin password (shown once, store it now): ${password}`)
+  }
 
   // Initialize Casbin enforcer and add user-role mapping
   const adapter = new PrismaAdapter(prisma)
@@ -68,7 +76,6 @@ async function main() {
 
   console.log('✓ Default admin user initialized successfully!')
   console.log(`\n  Username: ${username}`)
-  console.log(`  Password: ${password}`)
 }
 
 main()

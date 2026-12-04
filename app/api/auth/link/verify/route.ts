@@ -6,6 +6,13 @@ import type { BindResult } from '@/lib/types/platform'
 const LINK_KEY_PATTERN = /^[A-Z2-9]{6}$/
 const MAX_PLATFORM_ID_LENGTH = 64
 
+function invalidLinkKeyResponse() {
+  return NextResponse.json<BindResult>(
+    { success: false, message: '绑定码不存在或已使用' },
+    { status: 404 }
+  )
+}
+
 /**
  * Verify link key and bind platform account
  * POST /api/auth/link/verify
@@ -74,13 +81,7 @@ export async function POST(request: NextRequest) {
     })
 
     if (!linkKey) {
-      return NextResponse.json<BindResult>(
-        {
-          success: false,
-          message: '绑定码不存在或已使用'
-        },
-        { status: 404 }
-      )
+      return invalidLinkKeyResponse()
     }
 
     // Check if expired
@@ -126,26 +127,27 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Perform binding
-    await prisma.$transaction([
-      // Update user platform ID
-      prisma.user.update({
-        where: { id: linkKey.userId },
-        data: {
-          [fieldName]: normalizedPlatformId
-        }
-      }),
-      // Mark key as used
-      prisma.linkKey.update({
-        where: { id: linkKey.id },
+    const bound = await prisma.$transaction(async (tx) => {
+      const now = new Date()
+      const { count } = await tx.linkKey.updateMany({
+        where: { id: linkKey.id, isUsed: false, expiresAt: { gt: now } },
         data: {
           isUsed: true,
-          usedAt: new Date(),
+          usedAt: now,
           platform,
           platformId: normalizedPlatformId
         }
       })
-    ])
+      if (count !== 1) return false
+
+      await tx.user.update({
+        where: { id: linkKey.userId },
+        data: { [fieldName]: normalizedPlatformId }
+      })
+      return true
+    })
+
+    if (!bound) return invalidLinkKeyResponse()
 
     return NextResponse.json<BindResult>({
       success: true,

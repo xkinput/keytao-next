@@ -39,12 +39,3 @@ export const testUserCredentials = {
   email: 'test@example.com',
   password: 'password123',
 }
-
-/**
- * Admin user credentials
- */
-export const adminUserCredentials = {
-  name: 'admin',
-  email: 'admin@example.com',
-  password: 'admin123',
-}
