@@ -1,0 +1,278 @@
+import { inspect } from 'node:util'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const { getSession } = vi.hoisted(() => ({ getSession: vi.fn() }))
+vi.mock('@/lib/auth', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/auth')>(),
+  getSession,
+}))
+vi.mock('@/lib/prisma', () => ({ prisma: {} }))
+
+const env = {
+  AI_PREDICT_BASE_URL: 'https://model.test/api/v3',
+  AI_PREDICT_API_KEY: 'test-model-key',
+  AI_PREDICT_MODEL: 'test-model',
+  AI_PREDICT_ALLOWED_USER_IDS: '7,12',
+  AI_PREDICT_DAILY_CAP: '10',
+  AI_PREDICT_TIMEOUT_MS: undefined,
+}
+const context = '这是测试用的私密上文'
+const authorization = 'Bearer test-session-token'
+const completionContent = JSON.stringify({
+  items: [
+    { t: ' 坚持 ', k: 'w' },
+    { t: '继续加油', k: 'p' },
+    { t: '明天一定会更好', k: 's' },
+    { t: '💪', k: 'e' },
+  ],
+})
+const items = [
+  { text: '坚持', kind: 'word' },
+  { text: '继续加油', kind: 'phrase' },
+  { text: '明天一定会更好', kind: 'sentence' },
+  { text: '💪', kind: 'emoji' },
+]
+const duration = '\\d+(?:\\.\\d+)?'
+const timings = new RegExp(`^auth;dur=${duration}, model;dur=${duration}, total;dur=${duration}$`)
+const authTimings = new RegExp(`^auth;dur=${duration}, total;dur=${duration}$`)
+
+const upstream = vi.fn<typeof fetch>()
+let post: typeof import('./route').POST
+
+function rawRequest(body: string) {
+  return new Request('http://localhost/api/ai/predict', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: authorization },
+    body,
+  })
+}
+
+function request(body: unknown = { context }) {
+  return rawRequest(JSON.stringify(body))
+}
+
+function completion(content = completionContent) {
+  return Response.json({ choices: [{ message: { content } }] })
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise
+    reject = rejectPromise
+  })
+  return { promise, resolve, reject }
+}
+
+beforeEach(async () => {
+  vi.resetModules()
+  getSession.mockReset().mockResolvedValue({ id: 7, name: 'test-user' })
+  upstream.mockReset().mockImplementation(async () => completion())
+  vi.stubGlobal('fetch', upstream)
+  for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value)
+  post = (await import('./route')).POST
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+})
+
+describe('POST /api/ai/predict', () => {
+  it('requires an authenticated session', async () => {
+    getSession.mockResolvedValueOnce(null)
+    const response = await post(request())
+    expect(response.status).toBe(401)
+    expect(response.headers.get('Server-Timing')).toMatch(authTimings)
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
+  it('maps authentication infrastructure failures to 503', async () => {
+    const { AuthInfrastructureError } = await import('@/lib/auth')
+    getSession.mockRejectedValueOnce(new AuthInfrastructureError('Pool unavailable'))
+    const response = await post(request())
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: '认证服务暂不可用' })
+    expect(response.headers.get('Server-Timing')).toMatch(authTimings)
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['AI_PREDICT_BASE_URL', undefined],
+    ['AI_PREDICT_BASE_URL', 'not a URL'],
+    ['AI_PREDICT_BASE_URL', 'https://mod\tel.test'],
+    ['AI_PREDICT_API_KEY', undefined],
+    ['AI_PREDICT_API_KEY', ' '],
+    ['AI_PREDICT_MODEL', undefined],
+    ['AI_PREDICT_MODEL', ' '],
+    ['AI_PREDICT_ALLOWED_USER_IDS', undefined],
+    ['AI_PREDICT_ALLOWED_USER_IDS', ''],
+    ['AI_PREDICT_ALLOWED_USER_IDS', '7,0'],
+    ['AI_PREDICT_ALLOWED_USER_IDS', '7,'],
+    ['AI_PREDICT_ALLOWED_USER_IDS', '7,invalid'],
+    ['AI_PREDICT_DAILY_CAP', undefined],
+    ['AI_PREDICT_DAILY_CAP', '0'],
+    ['AI_PREDICT_DAILY_CAP', 'NaN'],
+    ['AI_PREDICT_DAILY_CAP', '-1'],
+    ['AI_PREDICT_DAILY_CAP', '1.5'],
+  ])('disables prediction when %s is %s', async (name, value) => {
+    vi.stubEnv(name, value)
+    const response = await post(request())
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'not_found' })
+    expect(response.headers.get('Server-Timing')).toMatch(authTimings)
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
+  it('rejects users outside the allowlist', async () => {
+    getSession.mockResolvedValueOnce({ id: 8, name: 'other-user' })
+    const response = await post(request())
+    expect(response.status).toBe(403)
+    expect(response.headers.get('Server-Timing')).toMatch(authTimings)
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { context, extra: true },
+    { context: ' ' },
+    { context: '🧩'.repeat(65) },
+    { context: '中文\u0085上文' },
+    { context: '\t中文上文' },
+    { context: '\ud800' },
+  ])('rejects invalid context case %#', async body => {
+    const response = await post(request(body))
+    expect(response.status).toBe(400)
+    expect(response.headers.get('Server-Timing')).toMatch(authTimings)
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
+  it('rejects malformed JSON and an over-limit body', async () => {
+    expect((await post(rawRequest('{'))).status).toBe(400)
+    const oversized = await post(request({ context: '测'.repeat(683) }))
+    expect(oversized.status).toBe(413)
+    expect(oversized.headers.get('Server-Timing')).toMatch(authTimings)
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
+  it('makes one model call with the trimmed context and returns timed suggestions', async () => {
+    const boundaryContext = '🧩'.repeat(64)
+    const response = await post(request({ context: ` ${boundaryContext} ` }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items })
+    expect(response.headers.get('Server-Timing')).toMatch(timings)
+    expect(upstream).toHaveBeenCalledTimes(1)
+    const [url, init] = upstream.mock.calls[0]
+    expect(String(url)).toBe(`${env.AI_PREDICT_BASE_URL}/chat/completions`)
+    expect(init?.method).toBe('POST')
+    expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${env.AI_PREDICT_API_KEY}`)
+    expect(JSON.parse(String(init?.body))).toEqual({
+      model: env.AI_PREDICT_MODEL,
+      messages: [
+        { role: 'system', content: expect.any(String) },
+        { role: 'user', content: boundaryContext },
+      ],
+      temperature: 0.4,
+      max_tokens: 256,
+      stream: false,
+    })
+  })
+
+  it('parses fenced model output', async () => {
+    upstream.mockResolvedValueOnce(completion(['```json', completionContent, '```'].join('\n')))
+    const response = await post(request())
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items })
+  })
+
+  it('returns an empty list for unparseable model content', async () => {
+    upstream.mockResolvedValueOnce(completion('unparseable output'))
+    const response = await post(request())
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [] })
+  })
+
+  it('returns a timed empty list when the model returns HTTP 500', async () => {
+    upstream.mockResolvedValueOnce(new Response(null, { status: 500 }))
+    const response = await post(request())
+    expect(response.status).toBe(502)
+    expect(await response.json()).toEqual({ items: [] })
+    expect(response.headers.get('Server-Timing')).toMatch(timings)
+  })
+
+  it.each([
+    [undefined, 4000],
+    ['1', 500],
+    ['20000', 10000],
+  ])('aborts the model call with timeout %s after %i ms', async (configured, timeout) => {
+    vi.stubEnv('AI_PREDICT_TIMEOUT_MS', configured)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const started = deferred<AbortSignal>()
+    upstream.mockImplementationOnce((_input, init) => new Promise((_resolve, reject) => {
+      const signal = init?.signal
+      if (!signal) {
+        started.reject(new Error('Missing abort signal'))
+        reject(new Error('Missing abort signal'))
+        return
+      }
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      started.resolve(signal)
+    }))
+    const pending = post(request())
+    const signal = await started.promise
+    await vi.advanceTimersByTimeAsync(timeout - 1)
+    expect(signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(signal.aborted).toBe(true)
+    const response = await pending
+    expect(response.status).toBe(502)
+    expect(await response.json()).toEqual({ items: [] })
+    expect(response.headers.get('Server-Timing')).toMatch(timings)
+  })
+
+  it('charges in-flight calls, isolates users, and resets at Shanghai midnight', async () => {
+    vi.stubEnv('AI_PREDICT_DAILY_CAP', '2')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-04T15:59:59.250Z'))
+    const started = deferred<void>()
+    const firstResponse = deferred<Response>()
+    upstream.mockImplementationOnce(() => {
+      started.resolve()
+      return firstResponse.promise
+    })
+
+    const first = post(request())
+    await started.promise
+    const second = await post(request())
+    const third = await post(request())
+    firstResponse.resolve(new Response(null, { status: 500 }))
+    expect((await first).status).toBe(502)
+    expect(second.status).toBe(200)
+    expect(third.status).toBe(429)
+    expect(third.headers.get('Retry-After')).toBe('1')
+    expect(third.headers.get('Server-Timing')).toMatch(authTimings)
+    expect(upstream).toHaveBeenCalledTimes(2)
+
+    getSession.mockResolvedValueOnce({ id: 12, name: 'other-user' })
+    expect((await post(request())).status).toBe(200)
+    vi.setSystemTime(new Date('2026-12-04T16:00:00Z'))
+    expect((await post(request())).status).toBe(200)
+    expect(upstream).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps private content out of logs on success and upstream failure', async () => {
+    const spies = (['log', 'error', 'warn', 'info', 'debug', 'trace', 'dir', 'table'] as const)
+      .map(method => vi.spyOn(console, method).mockImplementation(() => {}))
+    expect((await post(request())).status).toBe(200)
+    upstream.mockRejectedValueOnce(new Error([context, authorization, completionContent].join(' ')))
+    const failed = await post(request())
+    expect(failed.status).toBe(502)
+    expect(await failed.json()).toEqual({ items: [] })
+    const logged = spies.flatMap(spy => spy.mock.calls).map(call => inspect(call, { depth: null })).join('\n')
+    expect(logged).not.toContain(context)
+    expect(logged).not.toContain(authorization)
+    expect(logged).not.toContain(completionContent)
+  })
+})

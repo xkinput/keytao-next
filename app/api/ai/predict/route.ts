@@ -1,0 +1,125 @@
+import { AuthInfrastructureError, getSession } from '@/lib/auth'
+import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
+import { predictContinuation, type PredictionItem } from '@/lib/services/aiPredict'
+import { containsControlCharacters } from '@/lib/validation/phraseInput'
+
+export const runtime = 'nodejs'
+export const maxDuration = 15
+
+// ponytail: Per-instance counter on serverless. Before opening beyond the allowlist,
+// replace it with a DB counter (upsert ... WHERE count < cap).
+const dailyCounts = new Map<string, number>()
+let quotaDay: string | undefined
+
+const shanghaiClock = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+})
+
+function positiveInteger(value: string) {
+  const parsed = Number(value)
+  return /^\d+$/.test(value) && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0
+}
+
+function readConfig() {
+  const base = process.env.AI_PREDICT_BASE_URL?.trim()
+  const apiKey = process.env.AI_PREDICT_API_KEY?.trim()
+  const model = process.env.AI_PREDICT_MODEL?.trim()
+  const allowedUserIds = (process.env.AI_PREDICT_ALLOWED_USER_IDS ?? '')
+    .split(',').map(id => positiveInteger(id.trim()))
+  const dailyCap = positiveInteger(process.env.AI_PREDICT_DAILY_CAP?.trim() ?? '')
+  if (!base || containsControlCharacters(base) || !apiKey || !/^[!-~]+$/.test(apiKey)
+      || !model || containsControlCharacters(model)
+      || allowedUserIds.includes(0) || !dailyCap) return null
+
+  let url: URL
+  try {
+    url = new URL(base)
+  } catch {
+    return null
+  }
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:')
+      || url.username || url.password || url.search || url.hash) return null
+
+  const timeout = Number(process.env.AI_PREDICT_TIMEOUT_MS?.trim() || '4000')
+  return {
+    baseUrl: `${url.origin}${url.pathname.replace(/\/+$/, '')}`,
+    apiKey,
+    model,
+    allowedUserIds,
+    dailyCap,
+    timeoutMs: Number.isFinite(timeout) ? Math.min(10_000, Math.max(500, timeout)) : 4000,
+  }
+}
+
+export async function POST(request: Request) {
+  const started = performance.now()
+  const stages: { authEnded?: number; modelStarted?: number } = {}
+
+  function respond(body: { error: string } | { items: PredictionItem[] }, status = 200, retryAfter?: number) {
+    const finished = performance.now()
+    const { authEnded, modelStarted } = stages
+    const timings = [`auth;dur=${((authEnded ?? finished) - started).toFixed(2)}`]
+    if (modelStarted !== undefined) timings.push(`model;dur=${(finished - modelStarted).toFixed(2)}`)
+    timings.push(`total;dur=${(finished - started).toFixed(2)}`)
+    const headers = new Headers({ 'Server-Timing': timings.join(', ') })
+    if (retryAfter !== undefined) headers.set('Retry-After', String(retryAfter))
+    return Response.json(body, { status, headers })
+  }
+
+  let session
+  try {
+    session = await getSession()
+  } catch (error) {
+    if (error instanceof AuthInfrastructureError) {
+      return respond({ error: '认证服务暂不可用' }, 503)
+    }
+    return respond({ error: '认证失败，请稍后重试' }, 500)
+  }
+  stages.authEnded = performance.now()
+  if (!session) return respond({ error: '未登录' }, 401)
+
+  const config = readConfig()
+  if (!config) return respond({ error: 'not_found' }, 404)
+  if (!config.allowedUserIds.includes(session.id)) return respond({ error: '禁止访问' }, 403)
+
+  let body: unknown
+  try {
+    body = await readLimitedJson(request, 2 * 1024)
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) return respond({ error: error.message }, error.status)
+    return respond({ error: '请求格式错误' }, 400)
+  }
+  if (!body || typeof body !== 'object' || !('context' in body) || Object.keys(body).length !== 1
+      || typeof body.context !== 'string' || containsControlCharacters(body.context)
+      || !body.context.isWellFormed()) return respond({ error: '请求格式错误' }, 400)
+  const context = body.context.trim()
+  if (!context || [...context].length > 64) return respond({ error: '请求格式错误' }, 400)
+
+  const now = Object.fromEntries(shanghaiClock.formatToParts(Date.now()).map(({ type, value }) => [type, value]))
+  const day = `${now.year}-${now.month}-${now.day}`
+  if (day !== quotaDay) {
+    dailyCounts.clear()
+    quotaDay = day
+  }
+  const key = `${session.id}:${day}`
+  const count = dailyCounts.get(key) ?? 0
+  if (count >= config.dailyCap) {
+    const secondsSinceMidnight = Number(now.hour) * 3600 + Number(now.minute) * 60 + Number(now.second)
+    return respond({ error: '已达到每日预测次数上限' }, 429, 86_400 - secondsSinceMidnight)
+  }
+  dailyCounts.set(key, count + 1)
+
+  stages.modelStarted = performance.now()
+  try {
+    return respond({ items: await predictContinuation(context, config) })
+  } catch {
+    return respond({ items: [] }, 502)
+  }
+}
