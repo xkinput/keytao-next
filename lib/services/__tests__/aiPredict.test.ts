@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { parsePrediction } from '../aiPredict'
+import { parsePrediction, toTonelessPinyin } from '../aiPredict'
+
+describe('toTonelessPinyin', () => {
+  it.each([
+    ['今天', 'jin tian'],
+    ['金田', 'jin tian'],
+    ['今天A1!😊', 'jin tian A 1 ! 😊'],
+  ])('converts %s to %s', (text, expected) => {
+    expect(toTonelessPinyin(text)).toBe(expected)
+  })
+})
 
 describe('parsePrediction', () => {
   it('reads the first JSON object through fences, nesting, and string braces', () => {
@@ -47,6 +57,15 @@ describe('parsePrediction', () => {
       { text: fortyScalars, kind: 'word' },
       ...candidates.slice(0, 7).map(candidate => ({ text: candidate.t, kind: 'word' })),
     ])
+  })
+
+  it('allows a composing completion that equals the context and fits forty scalars', () => {
+    const context = '今' + '𠮷'.repeat(39)
+    const content = JSON.stringify({
+      items: [{ t: context + '字', k: 'w' }, { t: context, k: 'w' }],
+    })
+
+    expect(parsePrediction(content, context, ['今'])).toEqual([{ text: context, kind: 'word' }])
   })
 
   it.each([null, 'no JSON', '{"items": [', '{"items": {}}'])('returns no items for invalid content %j', content => {

@@ -17,6 +17,7 @@ const env = {
   AI_PREDICT_TIMEOUT_MS: undefined,
 }
 const context = '这是测试用的私密上文'
+const composing = { input: 'private-code', candidates: ['今天', '金田'] }
 const authorization = 'Bearer test-session-token'
 const completionContent = JSON.stringify({
   items: [
@@ -149,6 +150,35 @@ describe('POST /api/ai/predict', () => {
     expect(upstream).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { composing },
+    { context: '', composing, extra: true },
+    { context: '🧩'.repeat(65), composing },
+    { context: '', composing: null },
+    { context: '', composing: [] },
+    ...[
+      { input: '中文' },
+      { input: 'ab\tcd' },
+      { input: 'a'.repeat(33) },
+      { input: '   ' },
+      { input: 12 },
+      { candidates: '今天' },
+      { candidates: [] },
+      { candidates: Array(6).fill('今天') },
+      { candidates: [12] },
+      { candidates: [''] },
+      { candidates: ['𠮷'.repeat(17)] },
+      { candidates: ['今\u0085天'] },
+      { candidates: ['\ud800'] },
+      { extra: true },
+    ].map(fields => ({ context: '', composing: { ...composing, ...fields } })),
+  ])('rejects invalid composing case %#', async body => {
+    const response = await post(request(body))
+    expect(response.status).toBe(400)
+    expect(response.headers.get('Server-Timing')).toMatch(authTimings)
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
   it('rejects malformed JSON and an over-limit body', async () => {
     expect((await post(rawRequest('{'))).status).toBe(400)
     const oversized = await post(request({ context: '测'.repeat(683) }))
@@ -178,6 +208,64 @@ describe('POST /api/ai/predict', () => {
       max_tokens: 256,
       stream: false,
     })
+  })
+
+  it('sends the composing prompt with no context and returns the first three eligible items', async () => {
+    const fortyScalars = '金田' + '𠮷'.repeat(38)
+    upstream.mockResolvedValueOnce(completion(JSON.stringify({
+      items: [
+        { t: '非候选开头', k: 'w' },
+        { t: '今天', k: 'w' },
+        { t: '金田', k: 'w' },
+        { t: '今天见', k: 'e' },
+        { t: '明天再来', k: 'p' },
+        { t: '昨天去过', k: 'p' },
+        { t: '前天见过', k: 'p' },
+        { t: fortyScalars + '字', k: 'p' },
+        { t: '今天见', k: 'w' },
+        { t: ' 今天见 ', k: 'p' },
+        { t: fortyScalars, k: 'p' },
+        { t: '今天一起去学校。', k: 's' },
+        { t: '今天还要复习', k: 'p' },
+      ],
+    })))
+
+    const response = await post(request({ context: '', composing: { ...composing, input: ` ${composing.input} ` } }))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Server-Timing')).toMatch(timings)
+    expect(await response.json()).toEqual({ items: [
+      { text: '今天见', kind: 'word' },
+      { text: fortyScalars, kind: 'phrase' },
+      { text: '今天一起去学校。', kind: 'sentence' },
+    ] })
+    expect(upstream).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(String(upstream.mock.calls[0][1]?.body))).toEqual({
+      model: env.AI_PREDICT_MODEL,
+      messages: [
+        {
+          role: 'system',
+          content: '你是中文输入法的云候选引擎。用户正在输入，尚未上屏。给你上文、当前编码、当前方案的候选及其全拼。请结合上文，给出用户最可能想输入的 2–3 项完整内容（词或短句），每项必须以某个候选开头，可以比候选更长，按可能性从高到低排序。严格输出 JSON：{"items":[{"t":"文本","k":"w|p|s"}]}。不要输出解释。',
+        },
+        { role: 'user', content: `上文：（无）\n编码：${composing.input}\n候选：1. 今天（jin tian） 2. 金田（jin tian）` },
+      ],
+      temperature: 0.4,
+      max_tokens: 128,
+      stream: false,
+    })
+  })
+
+  it('accepts composing input at the upper length limits', async () => {
+    const boundaryContext = '🧩'.repeat(64)
+    const response = await post(request({
+      context: boundaryContext,
+      composing: {
+        input: ` ${'a'.repeat(31)}~ `,
+        candidates: ['𠮷'.repeat(16), '一', '二', '三', '四'],
+      },
+    }))
+    expect(response.status).toBe(200)
+    expect(JSON.parse(String(upstream.mock.calls[0][1]?.body)).messages[1].content)
+      .toContain(`上文：${boundaryContext}\n`)
   })
 
   it('parses fenced model output', async () => {
@@ -232,7 +320,7 @@ describe('POST /api/ai/predict', () => {
     expect(response.headers.get('Server-Timing')).toMatch(timings)
   })
 
-  it('charges in-flight calls, isolates users, and resets at Shanghai midnight', async () => {
+  it('charges in-flight calls and both modes, isolates users, and resets at Shanghai midnight', async () => {
     vi.stubEnv('AI_PREDICT_DAILY_CAP', '2')
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-12-04T15:59:59.250Z'))
@@ -245,7 +333,7 @@ describe('POST /api/ai/predict', () => {
 
     const first = post(request())
     await started.promise
-    const second = await post(request())
+    const second = await post(request({ context, composing }))
     const third = await post(request())
     firstResponse.resolve(new Response(null, { status: 500 }))
     expect((await first).status).toBe(502)
@@ -262,17 +350,19 @@ describe('POST /api/ai/predict', () => {
     expect(upstream).toHaveBeenCalledTimes(4)
   })
 
-  it('keeps private content out of logs on success and upstream failure', async () => {
+  it.each([
+    { mode: 'post-commit', body: { context }, composingValues: [] },
+    { mode: 'composing', body: { context, composing }, composingValues: [composing.input, ...composing.candidates] },
+  ])('keeps private $mode content out of logs on success and upstream failure', async ({ body, composingValues }) => {
     const spies = (['log', 'error', 'warn', 'info', 'debug', 'trace', 'dir', 'table'] as const)
       .map(method => vi.spyOn(console, method).mockImplementation(() => {}))
-    expect((await post(request())).status).toBe(200)
-    upstream.mockRejectedValueOnce(new Error([context, authorization, completionContent].join(' ')))
-    const failed = await post(request())
+    const privateValues = [context, authorization, completionContent, ...composingValues]
+    expect((await post(request(body))).status).toBe(200)
+    upstream.mockRejectedValueOnce(new Error(privateValues.join(' ')))
+    const failed = await post(request(body))
     expect(failed.status).toBe(502)
     expect(await failed.json()).toEqual({ items: [] })
     const logged = spies.flatMap(spy => spy.mock.calls).map(call => inspect(call, { depth: null })).join('\n')
-    expect(logged).not.toContain(context)
-    expect(logged).not.toContain(authorization)
-    expect(logged).not.toContain(completionContent)
+    for (const value of privateValues) expect(logged).not.toContain(value)
   })
 })

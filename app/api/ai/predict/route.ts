@@ -1,6 +1,6 @@
 import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
-import { predictContinuation, type PredictionItem } from '@/lib/services/aiPredict'
+import { predictContinuation, type PredictionComposition, type PredictionItem } from '@/lib/services/aiPredict'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 
 export const runtime = 'nodejs'
@@ -58,6 +58,21 @@ function readConfig() {
   }
 }
 
+function parseComposing(value: unknown): PredictionComposition | null {
+  if (!value || typeof value !== 'object' || Object.keys(value).length !== 2
+      || !('input' in value) || typeof value.input !== 'string'
+      || !('candidates' in value) || !Array.isArray(value.candidates)
+      || value.candidates.length < 1 || value.candidates.length > 5) return null
+
+  const input = value.input.trim()
+  if (!/^[ -~]{1,32}$/.test(input)
+      || !value.candidates.every(candidate => typeof candidate === 'string' && candidate.length > 0
+        && candidate.isWellFormed() && [...candidate].length <= 16
+        && !containsControlCharacters(candidate))) return null
+
+  return { input, candidates: value.candidates }
+}
+
 export async function POST(request: Request) {
   const started = performance.now()
   const stages: { authEnded?: number; modelStarted?: number } = {}
@@ -96,11 +111,15 @@ export async function POST(request: Request) {
     if (error instanceof RequestBodyTooLargeError) return respond({ error: error.message }, error.status)
     return respond({ error: '请求格式错误' }, 400)
   }
-  if (!body || typeof body !== 'object' || !('context' in body) || Object.keys(body).length !== 1
+  if (!body || typeof body !== 'object' || !('context' in body)
+      || Object.keys(body).some(key => key !== 'context' && key !== 'composing')
       || typeof body.context !== 'string' || containsControlCharacters(body.context)
       || !body.context.isWellFormed()) return respond({ error: '请求格式错误' }, 400)
+  const composing = 'composing' in body ? parseComposing(body.composing) : undefined
   const context = body.context.trim()
-  if (!context || [...context].length > 64) return respond({ error: '请求格式错误' }, 400)
+  if (composing === null || (!composing && !context) || [...context].length > 64) {
+    return respond({ error: '请求格式错误' }, 400)
+  }
 
   const now = Object.fromEntries(shanghaiClock.formatToParts(Date.now()).map(({ type, value }) => [type, value]))
   const day = `${now.year}-${now.month}-${now.day}`
@@ -118,7 +137,7 @@ export async function POST(request: Request) {
 
   stages.modelStarted = performance.now()
   try {
-    return respond({ items: await predictContinuation(context, config) })
+    return respond({ items: await predictContinuation(context, config, composing) })
   } catch {
     return respond({ items: [] }, 502)
   }
