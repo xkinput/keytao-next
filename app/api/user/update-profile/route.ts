@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getSession, hasForbiddenNicknameCharacters, MAX_EMAIL_LENGTH, MAX_NICKNAME_LENGTH } from '@/lib/auth'
 import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { prisma } from '@/lib/prisma'
-import { checkRateLimit } from '@/lib/rateLimit'
+import { consumeRateLimit } from '@/lib/sharedRateLimit'
 
 export async function POST(request: NextRequest) {
   try {
@@ -11,7 +11,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: '未登录' }, { status: 401 })
     }
 
-    const { allowed, retryAfterMs } = checkRateLimit(`profile:${session.id}`)
+    const limit = await consumeRateLimit(`profile:${session.id}`, { limit: 20, windowMs: 60 * 60_000 })
+      .catch(() => null)
+    if (!limit) {
+      return NextResponse.json({ error: '服务器内部错误' }, { status: 503 })
+    }
+    const { allowed, retryAfterMs } = limit
     if (!allowed) {
       return NextResponse.json({ error: '请求过于频繁', retryAfterMs }, {
         status: 429,

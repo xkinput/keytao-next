@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { consumeRateLimit } from '@/lib/sharedRateLimit'
 
 const MAX_COMMENT_LENGTH = 2000
 
@@ -17,6 +18,16 @@ export async function POST(
         { error: '未登录' },
         { status: 401 }
       )
+    }
+
+    const rateLimit = await consumeRateLimit(`comment:${session.id}`, { limit: 30, windowMs: 10 * 60_000 })
+      .catch(() => null)
+    if (!rateLimit) return NextResponse.json({ error: '创建评论失败' }, { status: 503 })
+    if (!rateLimit.allowed) {
+      return NextResponse.json({ error: '请求过于频繁' }, {
+        status: 429,
+        headers: { 'Retry-After': String(Math.ceil(rateLimit.retryAfterMs / 1000)) },
+      })
     }
 
     const { id } = await params

@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { hashSync, genSaltSync } from 'bcrypt'
 import { hasForbiddenNicknameCharacters, MAX_EMAIL_LENGTH, MAX_NICKNAME_LENGTH, signToken, validatePassword } from '@/lib/auth'
 import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
-import { checkRateLimit } from '@/lib/rateLimit'
+import { consumeRateLimit } from '@/lib/sharedRateLimit'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}-]{2,32}$/u
@@ -15,7 +15,9 @@ function clientKey(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const { allowed, retryAfterMs } = checkRateLimit(`auth:register:${clientKey(request)}`)
+    const limit = await consumeRateLimit(`register:ip:${clientKey(request)}`, { limit: 5, windowMs: 60 * 60 * 1000 }).catch(() => null)
+    if (!limit) return NextResponse.json({ error: '注册失败' }, { status: 503 })
+    const { allowed, retryAfterMs } = limit
     if (!allowed) {
       return NextResponse.json(
         { error: '请求过于频繁', retryAfterMs },

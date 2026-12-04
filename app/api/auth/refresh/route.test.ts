@@ -14,6 +14,11 @@ vi.mock('@/lib/prisma', () => ({
 vi.mock('@/lib/rateLimit', () => ({
   checkRateLimit: () => ({ allowed: true, retryAfterMs: 0 }),
 }))
+vi.mock('@/lib/sharedRateLimit', () => ({
+  consumeRateLimit: async () => ({ allowed: true, retryAfterMs: 0, count: 1 }),
+  peekRateLimit: async () => ({ allowed: true, retryAfterMs: 0, count: 0 }),
+  resetRateLimit: async () => undefined,
+}))
 vi.mock('bcrypt', () => ({ compare: mocks.compare }))
 
 const testSecret = 'session-lifetime-test-secret'

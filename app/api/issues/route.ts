@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { consumeRateLimit } from '@/lib/sharedRateLimit'
 import { Prisma } from '@prisma/client'
 
 const MAX_TITLE_LENGTH = 120
@@ -80,6 +81,16 @@ export async function POST(request: NextRequest) {
         { error: '未登录' },
         { status: 401 }
       )
+    }
+
+    const rateLimit = await consumeRateLimit(`issue:${session.id}`, { limit: 10, windowMs: 10 * 60_000 })
+      .catch(() => null)
+    if (!rateLimit) return NextResponse.json({ error: '创建 issue 失败' }, { status: 503 })
+    if (!rateLimit.allowed) {
+      return NextResponse.json({ error: '请求过于频繁' }, {
+        status: 429,
+        headers: { 'Retry-After': String(Math.ceil(rateLimit.retryAfterMs / 1000)) },
+      })
     }
 
     const body = await request.json()

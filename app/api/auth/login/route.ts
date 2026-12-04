@@ -4,18 +4,36 @@ import { compare } from 'bcrypt'
 import { signToken } from '@/lib/auth'
 import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { checkRateLimit } from '@/lib/rateLimit'
+import { consumeRateLimit, peekRateLimit, resetRateLimit } from '@/lib/sharedRateLimit'
 
 const DUMMY_PASSWORD_HASH = '$2b$12$f02VQIoPxHAgzF07dhHXHedAQeNXwWhxHDgp7jCeMU5HCwwu9Ah7S'
+const ACCOUNT_LIMIT = { limit: 10, windowMs: 15 * 60 * 1000 }
+const INVALID_CREDENTIALS = { error: '用户名或密码错误' }
 
 function clientKey(request: NextRequest) {
   const forwardedFor = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
   return forwardedFor || request.headers.get('x-real-ip')?.trim() || 'unknown'
 }
 
+function rateLimitUnavailable() {
+  return NextResponse.json({ error: '登录失败' }, { status: 503 })
+}
+
+function accountRateLimited(retryAfterMs: number) {
+  return NextResponse.json(INVALID_CREDENTIALS, {
+    status: 429,
+    headers: { 'Retry-After': String(Math.ceil(retryAfterMs / 1000)) },
+  })
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const { allowed, retryAfterMs } = checkRateLimit(`auth:login:${clientKey(request)}`)
-    if (!allowed) {
+    const ip = clientKey(request)
+    const burstLimit = checkRateLimit(`auth:login:${ip}`)
+    const ipLimit = await consumeRateLimit(`login:ip:${ip}`, { limit: 30, windowMs: 10 * 60 * 1000 }).catch(() => null)
+    if (!ipLimit) return rateLimitUnavailable()
+    if (!burstLimit.allowed || !ipLimit.allowed) {
+      const retryAfterMs = Math.max(burstLimit.retryAfterMs, ipLimit.retryAfterMs)
       return NextResponse.json(
         { error: '请求过于频繁', retryAfterMs },
         {
@@ -38,18 +56,24 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    const normalizedName = name.trim().normalize('NFKC')
+    const accountKey = `login:fail:${normalizedName}`
+    const accountLimit = await peekRateLimit(accountKey, ACCOUNT_LIMIT).catch(() => null)
+    if (!accountLimit) return rateLimitUnavailable()
+    if (!accountLimit.allowed) return accountRateLimited(accountLimit.retryAfterMs)
+
     // Register stores trimmed NFKC names; older accounts keep their exact spelling.
     const user = await prisma.user.findFirst({
-      where: { name: { in: [...new Set([name, name.trim().normalize('NFKC')])] } },
+      where: { name: { in: [...new Set([name, normalizedName])] } },
       include: { roles: true }
     })
 
     const valid = await compare(password, user?.password || DUMMY_PASSWORD_HASH)
     if (!user?.password || !valid) {
-      return NextResponse.json(
-        { error: '用户名或密码错误' },
-        { status: 401 }
-      )
+      const failureLimit = await consumeRateLimit(accountKey, ACCOUNT_LIMIT).catch(() => null)
+      if (!failureLimit) return rateLimitUnavailable()
+      if (!failureLimit.allowed) return accountRateLimited(failureLimit.retryAfterMs)
+      return NextResponse.json(INVALID_CREDENTIALS, { status: 401 })
     }
 
     if (user.status !== 'ENABLE') {
@@ -58,6 +82,9 @@ export async function POST(request: NextRequest) {
         { status: 403 }
       )
     }
+
+    const reset = await resetRateLimit(accountKey).then(() => true, () => false)
+    if (!reset) return rateLimitUnavailable()
 
     const token = await signToken({
       id: user.id,

@@ -1,21 +1,14 @@
 import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { predictContinuation, type PredictionComposition, type PredictionItem } from '@/lib/services/aiPredict'
+import { consumeRateLimit } from '@/lib/sharedRateLimit'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 
 export const runtime = 'nodejs'
 export const maxDuration = 15
 
-// ponytail: Per-instance counter on serverless. Before opening beyond the allowlist,
-// replace it with a DB counter (upsert ... WHERE count < cap).
-const dailyCounts = new Map<string, number>()
-let quotaDay: string | undefined
-
 const shanghaiClock = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Shanghai',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
   hour: '2-digit',
   minute: '2-digit',
   second: '2-digit',
@@ -121,19 +114,20 @@ export async function POST(request: Request) {
     return respond({ error: '请求格式错误' }, 400)
   }
 
-  const now = Object.fromEntries(shanghaiClock.formatToParts(Date.now()).map(({ type, value }) => [type, value]))
-  const day = `${now.year}-${now.month}-${now.day}`
-  if (day !== quotaDay) {
-    dailyCounts.clear()
-    quotaDay = day
+  const nowSeconds = Math.floor(Date.now() / 1000)
+  const { hour, minute, second } = Object.fromEntries(
+    shanghaiClock.formatToParts(nowSeconds * 1000).map(({ type, value }) => [type, value])
+  )
+  const secondsSinceMidnight = Number(hour) * 3600 + Number(minute) * 60 + Number(second)
+  const rateLimit = await consumeRateLimit(`ai:predict:${session.id}`, {
+    limit: config.dailyCap,
+    windowMs: 86_400_000,
+    windowStart: new Date((nowSeconds - secondsSinceMidnight) * 1000),
+  }).catch(() => null)
+  if (!rateLimit) return respond({ error: '预测服务暂不可用' }, 503)
+  if (!rateLimit.allowed) {
+    return respond({ error: '已达到每日预测次数上限' }, 429, Math.ceil(rateLimit.retryAfterMs / 1000))
   }
-  const key = `${session.id}:${day}`
-  const count = dailyCounts.get(key) ?? 0
-  if (count >= config.dailyCap) {
-    const secondsSinceMidnight = Number(now.hour) * 3600 + Number(now.minute) * 60 + Number(now.second)
-    return respond({ error: '已达到每日预测次数上限' }, 429, 86_400 - secondsSinceMidnight)
-  }
-  dailyCounts.set(key, count + 1)
 
   stages.modelStarted = performance.now()
   try {

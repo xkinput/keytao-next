@@ -9,6 +9,7 @@ const mockCheckConflict = vi.fn()
 const mockCheckBatchConflictsWithWeight = vi.fn()
 const mockBuildBatchSubmitWarnings = vi.fn()
 const mockCheckRateLimit = vi.fn()
+const mockConsumeRateLimit = vi.fn()
 const mockVerifyBotToken = vi.fn()
 const mockVerifyToken = vi.fn()
 const mockInferPhrases = vi.fn()
@@ -32,6 +33,10 @@ vi.mock('@/lib/apiKeyAuth', () => ({
 
 vi.mock('@/lib/rateLimit', () => ({
   checkRateLimit: mockCheckRateLimit,
+}))
+
+vi.mock('@/lib/sharedRateLimit', () => ({
+  consumeRateLimit: mockConsumeRateLimit,
 }))
 
 vi.mock('@/lib/botAuth', () => ({
@@ -161,6 +166,7 @@ beforeEach(() => {
   mockVerifyToken.mockResolvedValue({ id: 1, name: 'rea' })
   mockInferPhrases.mockResolvedValue([])
   mockCheckRateLimit.mockReturnValue({ allowed: true, retryAfterMs: 0 })
+  mockConsumeRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
   mockCheckConflict.mockResolvedValue({ hasConflict: false })
   mockCheckBatchConflictsWithWeight.mockResolvedValue([])
   mockBuildBatchSubmitWarnings.mockReturnValue([])
@@ -733,8 +739,8 @@ describe('API abuse guards', () => {
     expect(mockPrisma.phrase.findMany).not.toHaveBeenCalled()
   })
 
-  it('rate limits login and register attempts before database work', async () => {
-    mockCheckRateLimit.mockReturnValue({ allowed: false, retryAfterMs: 900 })
+  it('rate limits login and register attempts before account lookup', async () => {
+    mockConsumeRateLimit.mockResolvedValue({ allowed: false, retryAfterMs: 900, count: 31 })
     const login = await import('./auth/login/route')
     const register = await import('./auth/register/route')
 

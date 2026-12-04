@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession, signToken, validatePassword } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
-import { checkRateLimit } from '@/lib/rateLimit'
+import { consumeRateLimit, peekRateLimit, resetRateLimit } from '@/lib/sharedRateLimit'
 import bcrypt from 'bcrypt'
 
 const MAX_PASSWORD_LENGTH = 128
@@ -11,6 +11,13 @@ function clientKey(request: NextRequest) {
   return forwardedFor || request.headers.get('x-real-ip')?.trim() || 'unknown'
 }
 
+function rateLimited(retryAfterMs: number) {
+  return NextResponse.json({ error: '请求过于频繁', retryAfterMs }, {
+    status: 429,
+    headers: { 'Retry-After': String(Math.ceil(retryAfterMs / 1000)) },
+  })
+}
+
 export async function POST(request: NextRequest) {
   try {
     const session = await getSession()
@@ -18,15 +25,18 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: '未登录' }, { status: 401 })
     }
 
-    // ponytail: In-memory limits apply per instance until the shared limiter lands.
-    const userLimit = checkRateLimit(`change-password:user:${session.id}`)
-    const ipLimit = checkRateLimit(`change-password:ip:${clientKey(request)}`)
+    const userLimitKey = `pwd:fail:${session.id}`
+    const userLimitOptions = { limit: 5, windowMs: 15 * 60_000 }
+    const limits = await Promise.all([
+      peekRateLimit(userLimitKey, userLimitOptions),
+      consumeRateLimit(`pwd:ip:${clientKey(request)}`, { limit: 20, windowMs: 15 * 60_000 }),
+    ]).catch(() => null)
+    if (!limits) {
+      return NextResponse.json({ error: '服务器内部错误' }, { status: 503 })
+    }
+    const [userLimit, ipLimit] = limits
     if (!userLimit.allowed || !ipLimit.allowed) {
-      const retryAfterMs = Math.max(userLimit.retryAfterMs, ipLimit.retryAfterMs)
-      return NextResponse.json({ error: '请求过于频繁', retryAfterMs }, {
-        status: 429,
-        headers: { 'Retry-After': String(Math.ceil(retryAfterMs / 1000)) },
-      })
+      return rateLimited(Math.max(userLimit.retryAfterMs, ipLimit.retryAfterMs))
     }
 
     const { currentPassword, newPassword } = await request.json()
@@ -56,6 +66,16 @@ export async function POST(request: NextRequest) {
 
     // Verify current password
     const isPasswordValid = await bcrypt.compare(currentPassword, user.password)
+    try {
+      if (isPasswordValid) {
+        await resetRateLimit(userLimitKey)
+      } else {
+        const failureLimit = await consumeRateLimit(userLimitKey, userLimitOptions)
+        if (!failureLimit.allowed) return rateLimited(failureLimit.retryAfterMs)
+      }
+    } catch {
+      return NextResponse.json({ error: '服务器内部错误' }, { status: 503 })
+    }
     if (!isPasswordValid) {
       return NextResponse.json({ error: '当前密码不正确' }, { status: 400 })
     }

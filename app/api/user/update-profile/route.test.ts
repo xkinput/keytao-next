@@ -4,7 +4,7 @@ import { POST } from './route'
 
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
-  checkRateLimit: vi.fn(),
+  consumeRateLimit: vi.fn(),
   findUser: vi.fn(),
   updateUser: vi.fn(),
 }))
@@ -16,7 +16,7 @@ vi.mock('@/lib/auth', async importOriginal => ({
 vi.mock('@/lib/prisma', () => ({
   prisma: { user: { findFirst: mocks.findUser, update: mocks.updateUser } },
 }))
-vi.mock('@/lib/rateLimit', () => ({ checkRateLimit: mocks.checkRateLimit }))
+vi.mock('@/lib/sharedRateLimit', () => ({ consumeRateLimit: mocks.consumeRateLimit }))
 
 const user = { id: 42, name: 'SampleUser', nickname: 'Sample user', email: null }
 
@@ -31,7 +31,7 @@ function updateProfile(payload: Record<string, string>) {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.getSession.mockResolvedValue({ id: user.id, name: user.name })
-  mocks.checkRateLimit.mockReturnValue({ allowed: true, retryAfterMs: 0 })
+  mocks.consumeRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
   mocks.findUser.mockResolvedValue(null)
   mocks.updateUser.mockResolvedValue(user)
 })
@@ -51,11 +51,21 @@ it.each([
 })
 
 it('rate limits profile updates by user and returns Retry-After', async () => {
-  mocks.checkRateLimit.mockReturnValue({ allowed: false, retryAfterMs: 900 })
+  mocks.consumeRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterMs: 900, count: 21 })
   const response = await updateProfile({ nickname: user.nickname, email: 'sample@example.test' })
   expect(response.status).toBe(429)
   expect(response.headers.get('Retry-After')).toBe('1')
-  expect(mocks.checkRateLimit).toHaveBeenCalledExactlyOnceWith('profile:42')
+  expect(await response.json()).toEqual({ error: '请求过于频繁', retryAfterMs: 900 })
+  expect(mocks.consumeRateLimit).toHaveBeenCalledExactlyOnceWith('profile:42', { limit: 20, windowMs: 3_600_000 })
+  expect(mocks.findUser).not.toHaveBeenCalled()
+  expect(mocks.updateUser).not.toHaveBeenCalled()
+})
+
+it('returns 503 without updating the profile when the limiter fails', async () => {
+  mocks.consumeRateLimit.mockRejectedValueOnce(new Error('Rate limiter unavailable'))
+  const response = await updateProfile({ nickname: user.nickname, email: 'sample@example.test' })
+  expect(response.status).toBe(503)
+  expect(await response.json()).toEqual({ error: '服务器内部错误' })
   expect(mocks.findUser).not.toHaveBeenCalled()
   expect(mocks.updateUser).not.toHaveBeenCalled()
 })

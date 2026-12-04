@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   findUser: vi.fn(),
   findRole: vi.fn(),
   createUser: vi.fn(),
-  checkRateLimit: vi.fn(),
+  consumeRateLimit: vi.fn(),
 }))
 
 vi.mock('@/lib/prisma', () => ({
@@ -19,7 +19,7 @@ vi.mock('@/lib/auth', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/auth')>(),
   signToken: vi.fn().mockResolvedValue('test-token'),
 }))
-vi.mock('@/lib/rateLimit', () => ({ checkRateLimit: mocks.checkRateLimit }))
+vi.mock('@/lib/sharedRateLimit', () => ({ consumeRateLimit: mocks.consumeRateLimit }))
 vi.mock('bcrypt', () => ({ genSaltSync: vi.fn(() => 'test-salt'), hashSync: vi.fn(() => 'test-hash') }))
 
 const registration = {
@@ -32,17 +32,38 @@ const registration = {
 function register(fields: Record<string, unknown> = {}) {
   return POST(new NextRequest('http://localhost/api/auth/register', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-real-ip': '192.0.2.1' },
     body: JSON.stringify({ ...registration, ...fields }),
   }))
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.checkRateLimit.mockReturnValue({ allowed: true, retryAfterMs: 0 })
+  mocks.consumeRateLimit.mockReset().mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
   mocks.findUser.mockResolvedValue(null)
   mocks.findRole.mockResolvedValue({ id: 1 })
   mocks.createUser.mockResolvedValue({ id: 42, ...registration, tokenVersion: 0, roles: [] })
+})
+
+it('limits registration to five attempts per IP each hour', async () => {
+  mocks.consumeRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterMs: 1501, count: 6 })
+
+  const response = await register()
+
+  expect(response.status).toBe(429)
+  expect(response.headers.get('Retry-After')).toBe('2')
+  expect(await response.json()).toEqual({ error: '请求过于频繁', retryAfterMs: 1501 })
+  expect(mocks.consumeRateLimit).toHaveBeenCalledExactlyOnceWith('register:ip:192.0.2.1', {
+    limit: 5, windowMs: 60 * 60 * 1000,
+  })
+  expect(mocks.findUser).not.toHaveBeenCalled()
+})
+
+it('fails closed when the shared limiter is unavailable', async () => {
+  mocks.consumeRateLimit.mockRejectedValueOnce(new Error('Limiter database unavailable'))
+
+  expect((await register()).status).toBe(503)
+  expect(mocks.findUser).not.toHaveBeenCalled()
 })
 
 it('rejects registration bodies above 4 KiB before the user lookup', async () => {

@@ -1,12 +1,16 @@
 import { inspect } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getSession } = vi.hoisted(() => ({ getSession: vi.fn() }))
+const { getSession, consumeRateLimit } = vi.hoisted(() => ({
+  getSession: vi.fn(),
+  consumeRateLimit: vi.fn<typeof import('@/lib/sharedRateLimit').consumeRateLimit>(),
+}))
 vi.mock('@/lib/auth', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/auth')>(),
   getSession,
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: {} }))
+vi.mock('@/lib/sharedRateLimit', () => ({ consumeRateLimit }))
 
 const env = {
   AI_PREDICT_BASE_URL: 'https://model.test/api/v3',
@@ -69,6 +73,7 @@ function deferred<T>() {
 beforeEach(async () => {
   vi.resetModules()
   getSession.mockReset().mockResolvedValue({ id: 7, name: 'test-user' })
+  consumeRateLimit.mockReset().mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
   upstream.mockReset().mockImplementation(async () => completion())
   vi.stubGlobal('fetch', upstream)
   for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value)
@@ -320,10 +325,11 @@ describe('POST /api/ai/predict', () => {
     expect(response.headers.get('Server-Timing')).toMatch(timings)
   })
 
-  it('charges in-flight calls and both modes, isolates users, and resets at Shanghai midnight', async () => {
+  it('uses one quota key for both modes and rolls the window at Shanghai midnight', async () => {
     vi.stubEnv('AI_PREDICT_DAILY_CAP', '2')
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-12-04T15:59:59.250Z'))
+    const dailyOptions = { limit: 2, windowMs: 86_400_000, windowStart: new Date('2026-12-03T16:00:00Z') }
     const started = deferred<void>()
     const firstResponse = deferred<Response>()
     upstream.mockImplementationOnce(() => {
@@ -333,21 +339,52 @@ describe('POST /api/ai/predict', () => {
 
     const first = post(request())
     await started.promise
+    expect(consumeRateLimit).toHaveBeenNthCalledWith(1, 'ai:predict:7', dailyOptions)
     const second = await post(request({ context, composing }))
+    expect(consumeRateLimit).toHaveBeenNthCalledWith(2, 'ai:predict:7', dailyOptions)
+    consumeRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterMs: 750, count: 3 })
     const third = await post(request())
     firstResponse.resolve(new Response(null, { status: 500 }))
     expect((await first).status).toBe(502)
     expect(second.status).toBe(200)
     expect(third.status).toBe(429)
+    expect(await third.json()).toEqual({ error: '已达到每日预测次数上限' })
     expect(third.headers.get('Retry-After')).toBe('1')
     expect(third.headers.get('Server-Timing')).toMatch(authTimings)
+    expect(consumeRateLimit).toHaveBeenNthCalledWith(3, 'ai:predict:7', dailyOptions)
     expect(upstream).toHaveBeenCalledTimes(2)
 
     getSession.mockResolvedValueOnce({ id: 12, name: 'other-user' })
     expect((await post(request())).status).toBe(200)
+    expect(consumeRateLimit).toHaveBeenNthCalledWith(4, 'ai:predict:12', dailyOptions)
     vi.setSystemTime(new Date('2026-12-04T16:00:00Z'))
     expect((await post(request())).status).toBe(200)
+    expect(consumeRateLimit).toHaveBeenNthCalledWith(5, 'ai:predict:7', {
+      ...dailyOptions,
+      windowStart: new Date('2026-12-04T16:00:00Z'),
+    })
     expect(upstream).toHaveBeenCalledTimes(4)
+  })
+
+  it('returns 503 when quota storage is unavailable and skips the model call', async () => {
+    consumeRateLimit.mockRejectedValueOnce(new Error('Database unavailable'))
+    const response = await post(request())
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: '预测服务暂不可用' })
+    expect(response.headers.get('Server-Timing')).toMatch(authTimings)
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
+  it('uses the retry interval of a newer Shanghai window returned by the quota store', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-04T15:59:59.250Z'))
+    consumeRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterMs: 86_400_750, count: 11 })
+
+    const response = await post(request())
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toBe('86401')
+    expect(upstream).not.toHaveBeenCalled()
   })
 
   it.each([

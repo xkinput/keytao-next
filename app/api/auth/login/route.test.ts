@@ -7,22 +7,36 @@ const mocks = vi.hoisted(() => ({
   compare: vi.fn(),
   compareSync: vi.fn(),
   signToken: vi.fn(),
+  checkRateLimit: vi.fn(),
+  consumeRateLimit: vi.fn(),
+  peekRateLimit: vi.fn(),
+  resetRateLimit: vi.fn(),
 }))
 
 vi.mock('@/lib/prisma', () => ({ prisma: { user: { findFirst: mocks.findFirst } } }))
 vi.mock('@/lib/auth', () => ({ signToken: mocks.signToken }))
-vi.mock('@/lib/rateLimit', () => ({ checkRateLimit: () => ({ allowed: true, retryAfterMs: 0 }) }))
+vi.mock('@/lib/rateLimit', () => ({ checkRateLimit: mocks.checkRateLimit }))
+vi.mock('@/lib/sharedRateLimit', () => ({
+  consumeRateLimit: mocks.consumeRateLimit,
+  peekRateLimit: mocks.peekRateLimit,
+  resetRateLimit: mocks.resetRateLimit,
+}))
 vi.mock('bcrypt', () => ({ compare: mocks.compare, compareSync: mocks.compareSync }))
 
 const account = {
   id: 42, name: 'Legacy User', nickname: 'Legacy', email: null, roles: [],
   password: 'stored-hash', status: 'ENABLE', tokenVersion: 2,
 }
+const ipKey = 'login:ip:192.0.2.1'
+const ipLimit = { limit: 30, windowMs: 10 * 60 * 1000 }
+const accountKey = `login:fail:${account.name}`
+const accountLimit = { limit: 10, windowMs: 15 * 60 * 1000 }
+const unavailable = new Error('Limiter database unavailable')
 
 function login(body: unknown = { name: account.name, password: 'abc123' }) {
   return POST(new NextRequest('http://localhost/api/auth/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '192.0.2.1, 192.0.2.2' },
     body: JSON.stringify(body),
   }))
 }
@@ -32,6 +46,10 @@ beforeEach(() => {
   mocks.compare.mockResolvedValue(false)
   mocks.compareSync.mockReturnValue(false)
   mocks.signToken.mockResolvedValue('session-token')
+  mocks.checkRateLimit.mockReturnValue({ allowed: true, retryAfterMs: 0 })
+  mocks.consumeRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
+  mocks.peekRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 0 })
+  mocks.resetRateLimit.mockResolvedValue(undefined)
 })
 
 describe('login', () => {
@@ -53,6 +71,8 @@ describe('login', () => {
     )
     expect(mocks.compareSync).not.toHaveBeenCalled()
     expect(mocks.signToken).not.toHaveBeenCalled()
+    expect(mocks.consumeRateLimit.mock.calls).toEqual([[ipKey, ipLimit], [accountKey, accountLimit]])
+    expect(mocks.resetRateLimit).not.toHaveBeenCalled()
   })
 
   it('rejects a missing account even when the dummy comparison succeeds', async () => {
@@ -73,6 +93,8 @@ describe('login', () => {
     expect(response.status).toBe(403)
     expect(await response.json()).toEqual({ error: '账号已被禁用' })
     expect(mocks.signToken).not.toHaveBeenCalled()
+    expect(mocks.consumeRateLimit).toHaveBeenCalledExactlyOnceWith(ipKey, ipLimit)
+    expect(mocks.resetRateLimit).not.toHaveBeenCalled()
   })
 
   it('keeps exact legacy usernames and six-character passwords usable', async () => {
@@ -87,6 +109,77 @@ describe('login', () => {
       where: { name: { in: [account.name] } }, include: { roles: true },
     })
     expect(await response.json()).toMatchObject({ user: { id: 42 }, token: 'session-token' })
+    expect(mocks.consumeRateLimit).toHaveBeenCalledExactlyOnceWith(ipKey, ipLimit)
+    expect(mocks.resetRateLimit).toHaveBeenCalledExactlyOnceWith(accountKey)
+    expect(mocks.resetRateLimit).toHaveBeenCalledBefore(mocks.signToken)
+  })
+
+  it('limits IP attempts before parsing credentials', async () => {
+    mocks.consumeRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterMs: 1501, count: 31 })
+
+    const response = await login(null)
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toBe('2')
+    expect(await response.json()).toEqual({ error: '请求过于频繁', retryAfterMs: 1501 })
+    expect(mocks.consumeRateLimit).toHaveBeenCalledExactlyOnceWith(ipKey, ipLimit)
+    expect(mocks.peekRateLimit).not.toHaveBeenCalled()
+  })
+
+  it('counts attempts rejected by the existing IP burst guard', async () => {
+    mocks.checkRateLimit.mockReturnValueOnce({ allowed: false, retryAfterMs: 850 })
+
+    const response = await login()
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toBe('1')
+    expect(mocks.checkRateLimit).toHaveBeenCalledExactlyOnceWith('auth:login:192.0.2.1')
+    expect(mocks.consumeRateLimit).toHaveBeenCalledExactlyOnceWith(ipKey, ipLimit)
+    expect(mocks.compare).not.toHaveBeenCalled()
+  })
+
+  it('blocks the normalized account at ten failures before checking the password', async () => {
+    mocks.peekRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterMs: 2301, count: 10 })
+
+    const response = await login({ name: ' Ｌｅｇａｃｙ Ｕｓｅｒ ', password: 'abc123' })
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toBe('3')
+    expect(await response.json()).toEqual({ error: '用户名或密码错误' })
+    expect(mocks.peekRateLimit).toHaveBeenCalledExactlyOnceWith(accountKey, accountLimit)
+    expect(mocks.compare).not.toHaveBeenCalled()
+    expect(mocks.consumeRateLimit).toHaveBeenCalledExactlyOnceWith(ipKey, ipLimit)
+    expect(mocks.resetRateLimit).not.toHaveBeenCalled()
+  })
+
+  it('returns a generic 429 if a concurrent password failure has exhausted the account limit', async () => {
+    mocks.findFirst.mockResolvedValue(account)
+    mocks.consumeRateLimit.mockResolvedValueOnce({ allowed: true, retryAfterMs: 0, count: 1 })
+      .mockResolvedValueOnce({ allowed: false, retryAfterMs: 1001, count: 11 })
+
+    const response = await login()
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toBe('2')
+    expect(await response.json()).toEqual({ error: '用户名或密码错误' })
+    expect(mocks.peekRateLimit).toHaveBeenCalledBefore(mocks.compare)
+  })
+
+  it.each([
+    ['IP consumption', () => mocks.consumeRateLimit.mockRejectedValueOnce(unavailable)],
+    ['account peek', () => mocks.peekRateLimit.mockRejectedValueOnce(unavailable)],
+    ['failure consumption', () => mocks.consumeRateLimit.mockResolvedValueOnce({ allowed: true, retryAfterMs: 0, count: 1 })
+      .mockRejectedValueOnce(unavailable)],
+    ['account reset', () => {
+      mocks.compare.mockResolvedValue(true)
+      mocks.resetRateLimit.mockRejectedValueOnce(unavailable)
+    }],
+  ] as const)('fails closed when %s fails', async (_operation, reject) => {
+    mocks.findFirst.mockResolvedValue(account)
+    reject()
+
+    expect((await login()).status).toBe(503)
+    expect(mocks.signToken).not.toHaveBeenCalled()
   })
 
   it('rejects a JSON body over 4 KiB before looking up a user', async () => {
