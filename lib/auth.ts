@@ -17,23 +17,45 @@ export interface JWTPayload {
   jti?: string
   iat?: number
   exp?: number
+  auth_time?: number
 }
 
 export class AuthInfrastructureError extends Error {
   readonly name = 'AuthInfrastructureError'
 }
 
+export class ReauthRequiredError extends Error {
+  readonly name = 'ReauthRequiredError'
+}
+
 const APP_WEBVIEW_GRANT_TYPE = 'keytao-app-webview+jwt'
 export const APP_WEBVIEW_SESSION_PREFIX = 'keytao-app-webview:'
+export const MAX_SESSION_AGE_SECONDS = 90 * 24 * 3600
+const SESSION_TOKEN_TTL_SECONDS = 7 * 24 * 3600
+
+function isValidAuthTime(authTime: unknown, now: number): authTime is number {
+  return typeof authTime === 'number' && Number.isInteger(authTime)
+    && authTime > 0 && authTime <= now + 300
+}
 
 export async function signToken(
   payload: Omit<JWTPayload, 'iat' | 'exp' | 'jti'> & { tv: number },
   webviewSessionId?: string,
+  legacySessionExpiresAt?: number,
 ): Promise<string> {
-  const token = new SignJWT(payload as Record<string, unknown>)
+  const now = Math.floor(Date.now() / 1000)
+  const authTime = payload.auth_time ?? (legacySessionExpiresAt === undefined ? now : undefined)
+  const expiresAt = Math.min(
+    now + SESSION_TOKEN_TTL_SECONDS,
+    legacySessionExpiresAt ?? Infinity,
+    authTime === undefined ? Infinity : authTime + MAX_SESSION_AGE_SECONDS,
+  )
+  if (expiresAt <= now) throw new ReauthRequiredError()
+
+  const token = new SignJWT({ ...payload, auth_time: authTime })
     .setProtectedHeader({ alg: 'HS256' })
-    .setIssuedAt()
-    .setExpirationTime('7d')
+    .setIssuedAt(now)
+    .setExpirationTime(expiresAt)
   if (typeof webviewSessionId === 'string' && webviewSessionId.startsWith(APP_WEBVIEW_SESSION_PREFIX)) {
     token.setJti(webviewSessionId)
   }
@@ -42,7 +64,11 @@ export async function signToken(
 
 export async function signAppWebviewGrant(session: JWTPayload, origin: string): Promise<string> {
   const expiresAt = Math.floor(Date.now() / 1000) + 60
-  return await new SignJWT({ tv: session.tv ?? 0 })
+  return await new SignJWT({
+    tv: session.tv ?? 0,
+    auth_time: session.auth_time,
+    session_exp: session.auth_time === undefined ? session.exp : undefined,
+  })
     .setProtectedHeader({ alg: 'HS256', typ: APP_WEBVIEW_GRANT_TYPE })
     .setSubject(String(session.id))
     .setAudience(origin)
@@ -65,22 +91,51 @@ export async function verifyAppWebviewGrant(grant: string, origin: string) {
       || typeof tv !== 'number' || !Number.isSafeInteger(tv) || tv < 0) {
       return null
     }
-    return { id, tv }
+    const authTime = payload.auth_time
+    if (authTime !== undefined) {
+      const now = Math.floor(Date.now() / 1000)
+      if (!isValidAuthTime(authTime, now) || authTime + MAX_SESSION_AGE_SECONDS <= now) return null
+      return { id, tv, authTime }
+    }
+
+    // Older grants omit the parent session's deadline, so use the grant's own expiration.
+    const legacySessionExpiresAt = payload.session_exp ?? payload.exp
+    if (typeof legacySessionExpiresAt !== 'number' || !Number.isFinite(legacySessionExpiresAt)) return null
+    return { id, tv, authTime, legacySessionExpiresAt }
   } catch (error) {
     if (error instanceof errors.JOSEError) return null
     throw error
   }
 }
 
-export async function verifyToken(token: string): Promise<JWTPayload | null> {
+export async function verifyToken(
+  token: string,
+  { reportReauthRequired = false } = {},
+): Promise<JWTPayload | null> {
   try {
-    const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] })
+    const verified = await jwtVerify(token, secret, { algorithms: ['HS256'] }).catch((error: unknown) => {
+      // A capped token can have an expired exp. JOSE has already checked its signature.
+      if (reportReauthRequired && error instanceof errors.JWTExpired) return error
+      throw error
+    })
+    const { payload } = verified
     // Legacy tokens remain valid at version zero until the first revocation.
     const tv = payload.tv === undefined ? 0 : payload.tv
     if (!Number.isSafeInteger(payload.id) || (payload.id as number) <= 0
       || typeof payload.name !== 'string' || !Number.isSafeInteger(tv) || (tv as number) < 0) {
       return null
     }
+    const authTime = payload.auth_time
+    if (authTime !== undefined) {
+      const now = Math.floor(Date.now() / 1000)
+      if (!isValidAuthTime(authTime, now)) return null
+      if (authTime + MAX_SESSION_AGE_SECONDS <= now) {
+        if (reportReauthRequired) throw new ReauthRequiredError()
+        return null
+      }
+    }
+    if (verified instanceof errors.JWTExpired) return null
+
     const user = await prisma.user.findUnique({
       where: { id: payload.id as number },
       select: { status: true, tokenVersion: true },
@@ -88,6 +143,7 @@ export async function verifyToken(token: string): Promise<JWTPayload | null> {
     if (!user || user.status !== 'ENABLE' || tv !== user.tokenVersion) return null
     return { ...payload, tv } as unknown as JWTPayload
   } catch (error) {
+    if (error instanceof ReauthRequiredError) throw error
     if (error instanceof errors.JOSEError) return null
     throw new AuthInfrastructureError('Authentication unavailable', { cause: error })
   }

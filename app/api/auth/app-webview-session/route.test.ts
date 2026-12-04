@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { runInNewContext } from 'node:vm'
+import { SignJWT } from 'jose'
 import { NextRequest } from 'next/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -17,7 +18,8 @@ vi.mock('@/lib/rateLimit', () => ({
   checkRateLimit: () => ({ allowed: true, retryAfterMs: 0 }),
 }))
 
-vi.stubEnv('JWT_SECRET', 'webview-session-test-secret')
+const testSecret = 'webview-session-test-secret'
+vi.stubEnv('JWT_SECRET', testSecret)
 const { signToken, verifyToken } = await import('@/lib/auth')
 const { GET, POST } = await import('./route')
 const { POST: refresh } = await import('../refresh/route')
@@ -117,6 +119,38 @@ describe('App WebView session', () => {
     expect(() => runInNewContext(script![1], { localStorage: { setItem }, location: { replace } }))
       .toThrow('Storage unavailable')
     expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('keeps the App password login time in the derived web session', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const loginTime = Math.floor(Date.now() / 1000)
+    await authorize()
+    vi.setSystemTime((loginTime + 30) * 1000)
+    const { grant } = await (await issue(alternateOrigin)).json()
+    const storage = new Map<string, string>()
+
+    await runBootstrap(await redeem(alternateOrigin, grant), storage)
+
+    const { state } = JSON.parse(storage.get('auth-storage')!)
+    expect(await verifyToken(state.token)).toMatchObject({ auth_time: loginTime })
+  })
+
+  it('preserves the original expiration when deriving a legacy web session', async () => {
+    const expiresAt = Math.floor(Date.now() / 1000) + 3600
+    const token = await new SignJWT({ id: mocks.user.id, name: mocks.user.name, tv: mocks.user.tokenVersion })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setExpirationTime(expiresAt)
+      .sign(new TextEncoder().encode(testSecret))
+    mocks.authorization = 'Bearer ' + token
+    const { grant } = await (await issue(alternateOrigin)).json()
+    const storage = new Map<string, string>()
+
+    await runBootstrap(await redeem(alternateOrigin, grant), storage)
+
+    const { state } = JSON.parse(storage.get('auth-storage')!)
+    const session = await verifyToken(state.token)
+    expect(session).toMatchObject({ exp: expiresAt })
+    expect(session).not.toHaveProperty('auth_time')
   })
 
   it('bootstraps a distinct web JWT, preserves its ownership across refresh and clears only that session', async () => {

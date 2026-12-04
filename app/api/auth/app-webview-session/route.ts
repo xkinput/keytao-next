@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
-import { APP_WEBVIEW_SESSION_PREFIX, getSession, signAppWebviewGrant, signToken, verifyAppWebviewGrant } from '@/lib/auth'
+import {
+  APP_WEBVIEW_SESSION_PREFIX, ReauthRequiredError, getSession, signAppWebviewGrant, signToken, verifyAppWebviewGrant,
+} from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { checkRateLimit } from '@/lib/rateLimit'
 
@@ -59,13 +61,19 @@ export async function GET(request: NextRequest) {
     }
     const jti = APP_WEBVIEW_SESSION_PREFIX + randomUUID()
     const profile = { id: user.id, name: user.name ?? '', nickname: user.nickname }
-    const token = await signToken({ id: profile.id, name: profile.name, tv: identity.tv }, jti)
+    const token = await signToken({
+      id: profile.id,
+      name: profile.name,
+      tv: identity.tv,
+      auth_time: identity.authTime,
+    }, jti, identity.legacySessionExpiresAt)
     const state = { token, user: profile, isAdmin: false, isRootAdmin: false, _adminChecked: false }
     return bootstrap(`
       localStorage.setItem(${scriptString(ownerStorage)}, ${scriptString(JSON.stringify({ id: user.id, jti }))})
       localStorage.setItem(${scriptString(authStorage)}, ${scriptString(JSON.stringify({ state, version: 0 }))})
     `)
-  } catch {
+  } catch (error) {
+    if (error instanceof ReauthRequiredError) return errorResponse('网站登录凭据已失效', 401)
     return errorResponse('暂时无法同步网站登录', 503)
   }
 }
