@@ -41,6 +41,7 @@
     "@prisma/adapter-pg": "^7.8.0",
     "@prisma/client": "^7.8.0",
     "@serwist/next": "^9.5.11",
+    "@tabler/icons-react": "3.55.0",
     "bcrypt": "^6.0.0",
     "casbin": "^5.51.1",
     "casbin-prisma-adapter": "^1.12.0",
