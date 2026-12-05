@@ -145,6 +145,13 @@ describe('parsePrediction', () => {
     expect(parsePrediction('~吃反=>吃饭\n吃饭了', '我今天去吃反', ['吃反'])).toEqual([
       { text: '吃饭了', kind: 'word' },
     ])
+    // Rejects spacing/punctuation-only "corrections" and unfinished tail truncation.
+    expect(parsePrediction('~超市 买了=>超市买了\n回家做饭', '我今天去超市 买了点东西')).toEqual([
+      { text: '回家做饭', kind: 'word' },
+    ])
+    expect(parsePrediction('~张三是=>张三\n好朋友', '张三是')).toEqual([
+      { text: '好朋友', kind: 'word' },
+    ])
   })
 
   it('filters abusive, defamatory, politically sensitive, and prompt-leak predictions', () => {
