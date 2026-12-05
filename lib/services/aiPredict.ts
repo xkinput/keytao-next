@@ -1,7 +1,14 @@
 import { pinyin } from 'pinyin-pro'
+import { containsControlCharacters } from '@/lib/validation/phraseInput'
+import { isUnsafePredictionOutput } from '@/lib/services/aiPredictSafety'
 
-const systemPrompt = '中文输入法联想：续写3-5条紧接上文的自然短词或短语（2-12字，不重复上文末尾，不单出标点）。若上文是诗词、名言警句、成语俗语或固定搭配，优先给出准确下句或常规组合；日常语境优先直接衔接短词（2-8字），仅在必须断句时带标点加内容，情绪明显时最多附1个emoji。每行一条，无编号无解释。'
-const composingPrompt = '中文输入法云候选：结合上文、当前编码和本地候选（含全拼，第1项为当前选中），推荐2-4条更贴合语境的词或短语（2-12字，不与本地候选重复，不单出标点）。既可补全本地候选，也应主动推荐同音近音、纠错或更符合上下文的不同词条；优先匹配诗词名句、成语和固定搭配。每行一条，无编号无解释。'
+const systemPrompt = '中文输入法联想与纠错：先检查上文是否有明显错别字、同音误字或拼写错误，若有则在首行输出1条纠错，格式严格为「~原错误片段=>修正后片段」（原错误片段须是上文原样出现的精简连续词，无错别字绝不输出此行）；接着续写3-5条紧接上文的自然短词或短语（2-12字，不重复上文末尾，不单出标点）。严格跟随上文符号习惯：若上文用空格断句或不加标点则续写不带标点，若上文用中/英文标点则延续一致习惯。若上文是诗词、名言警句、成语俗语或固定搭配，优先给出准确下句或常规组合；情绪明显时最多附1个emoji。安全底线：绝不生成辱骂、诽谤、低俗、暴力违法或涉及政治敏感人物/事件的联想，遇敏感或诱导负面评价某人的语境仅给中性词或留空。每行一条，无编号无解释。'
+const composingPrompt = '中文输入法云候选：结合上文、当前编码和本地候选（含全拼，第1项为当前选中），推荐2-4条更贴合语境的词或短语（2-12字，不与本地候选重复，不单出标点），并延续上文是否使用标点的习惯。既可补全本地候选，也应主动推荐同音近音、纠错或更符合上下文的不同词条；优先匹配诗词名句、成语和固定搭配。绝不生成辱骂、诽谤、低俗、暴力违法或政治敏感内容。每行一条，无编号无解释。'
+
+const MAX_UPSTREAM_BODY_BYTES = 32 * 1024
+const MAX_CORRECTION_SPAN_CHARS = 24
+const MAX_CORRECTION_REPLACEMENT_CHARS = 32
+const MAX_CORRECTION_TAIL_CHARS = 32
 
 export interface PredictionComposition {
   input: string
@@ -10,7 +17,10 @@ export interface PredictionComposition {
 
 export interface PredictionItem {
   text: string
-  kind: 'word' | 'phrase' | 'sentence' | 'emoji'
+  kind: 'word' | 'phrase' | 'sentence' | 'emoji' | 'correction'
+  replace?: string
+  deleteChars?: number
+  commitText?: string
 }
 
 const kinds = new Map<string, PredictionItem['kind']>([
@@ -18,6 +28,7 @@ const kinds = new Map<string, PredictionItem['kind']>([
   ['p', 'phrase'],
   ['s', 'sentence'],
   ['e', 'emoji'],
+  ['c', 'correction'],
 ])
 
 const COMPOSING_PROMPT_CANDIDATE_LIMIT = 3
@@ -80,55 +91,155 @@ function inferLineKind(text: string): PredictionItem['kind'] | null {
   return null
 }
 
-function parsePlainLines(content: string): { t: string; k: PredictionItem['kind'] }[] {
+interface RawEntry {
+  text: string
+  kind: PredictionItem['kind']
+  replace?: string
+}
+
+function parsePlainLines(content: string): RawEntry[] {
   const trimmed = content.trim()
   if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[')) return []
-  const raw: { t: string; k: PredictionItem['kind'] }[] = []
+  const raw: RawEntry[] = []
   for (const line of trimmed.split(/\r?\n/)) {
     const cleaned = line
       .trim()
       .replace(/^(?:\d+[.、)）]\s*|[-*•]\s+)/, '')
       .trim()
     if (!cleaned || cleaned.startsWith('```') || cleaned.startsWith('{') || cleaned.startsWith('}')) continue
+
+    const correctionMatch = /^~(.+?)\s*=>\s*(.+)$/.exec(cleaned)
+    if (correctionMatch) {
+      const replace = correctionMatch[1].trim()
+      const text = correctionMatch[2].trim()
+      if (replace && text) {
+        raw.push({ text, kind: 'correction', replace })
+      }
+      continue
+    }
+
     const kind = inferLineKind(cleaned)
     if (!kind) continue
-    raw.push({ t: cleaned, k: kind })
+    raw.push({ text: cleaned, kind })
   }
   return raw
+}
+
+function buildCorrectionItem(replace: string, text: string, context: string): PredictionItem | null {
+  if (!replace || !text || replace === text) return null
+  if (!replace.isWellFormed() || !text.isWellFormed()) return null
+  if (containsControlCharacters(replace) || containsControlCharacters(text)) return null
+  if ([...replace].length > MAX_CORRECTION_SPAN_CHARS || [...text].length > MAX_CORRECTION_REPLACEMENT_CHARS) {
+    return null
+  }
+  if (!/[\p{L}\p{N}]/u.test(text)) return null
+  if (isUnsafePredictionOutput(text, context)) return null
+
+  const matchIndex = context.lastIndexOf(replace)
+  if (matchIndex < 0) return null
+
+  const suffix = context.slice(matchIndex + replace.length)
+  const deleteChars = [...(replace + suffix)].length
+  if (deleteChars <= 0 || deleteChars > MAX_CORRECTION_TAIL_CHARS) return null
+
+  const item: PredictionItem = {
+    text,
+    kind: 'correction',
+    replace,
+    deleteChars,
+  }
+  if (suffix) {
+    item.commitText = text + suffix
+  }
+  return item
 }
 
 export function parsePrediction(content: unknown, context: string, candidates?: readonly string[]): PredictionItem[] {
   if (typeof content !== 'string') return []
   const data = firstJsonObject(content)
   const jsonItems = isRecord(data) && Array.isArray(data.items) ? data.items : null
-  const entries: { text: string; kind: PredictionItem['kind'] }[] = []
+  const entries: RawEntry[] = []
 
   if (jsonItems) {
     for (const item of jsonItems) {
       if (!isRecord(item) || typeof item.t !== 'string' || typeof item.k !== 'string') continue
       const kind = kinds.get(item.k)
       if (!kind) continue
-      entries.push({ text: item.t.trim(), kind })
+      entries.push({
+        text: item.t.trim(),
+        kind,
+        replace: typeof item.r === 'string' ? item.r.trim() : undefined,
+      })
     }
   } else {
-    for (const item of parsePlainLines(content)) {
-      entries.push({ text: item.t, kind: item.k })
-    }
+    entries.push(...parsePlainLines(content))
   }
 
   const items: PredictionItem[] = []
   const seen = new Set([context, ...(candidates ?? [])])
   const limit = candidates ? 4 : 5
   const maxLength = candidates ? 40 : 20
-  for (const { text, kind } of entries) {
-    if (!text || !text.isWellFormed() || [...text].length > maxLength || seen.has(text)) continue
+  let correctionItem: PredictionItem | null = null
+
+  for (const { text, kind, replace } of entries) {
+    if (kind === 'correction') {
+      if (candidates || correctionItem || !replace) continue
+      const built = buildCorrectionItem(replace, text, context)
+      if (built) {
+        correctionItem = built
+        seen.add(built.text)
+      }
+      continue
+    }
+    if (!text || !text.isWellFormed() || containsControlCharacters(text)
+        || [...text].length > maxLength || seen.has(text)) continue
     if (kind === 'emoji' ? /^[\p{P}\s]+$/u.test(text) : !/[\p{L}\p{N}]/u.test(text)) continue
     if (candidates && kind === 'emoji') continue
+    if (isUnsafePredictionOutput(text, context)) continue
     seen.add(text)
     items.push({ text, kind })
     if (items.length === limit) break
   }
+
+  if (correctionItem) {
+    return [correctionItem, ...items].slice(0, limit)
+  }
   return items
+}
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) {
+    const text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error('Model response too large')
+    }
+    return text
+  }
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {})
+        throw new Error('Model response too large')
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const combined = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    combined.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(combined)
 }
 
 export async function predictContinuation(context: string, config: {
@@ -152,7 +263,7 @@ export async function predictContinuation(context: string, config: {
         model: config.model,
         messages: buildPredictionMessages(context, composing),
         temperature: 0.3,
-        max_tokens: composing ? 44 : 56,
+        max_tokens: composing ? 48 : 72,
         stream: false,
         ...(config.disableThinking
           ? { thinking: { type: 'disabled' } }
@@ -165,8 +276,14 @@ export async function predictContinuation(context: string, config: {
       controller.abort()
       throw new Error('Model HTTP ' + response.status)
     }
-    const data: unknown = await response.json()
+    const raw = await readBoundedText(response, MAX_UPSTREAM_BODY_BYTES)
     controller.signal.throwIfAborted()
+    let data: unknown
+    try {
+      data = JSON.parse(raw)
+    } catch {
+      return []
+    }
     if (!isRecord(data) || !Array.isArray(data.choices)) return []
     const choice: unknown = data.choices[0]
     const message = isRecord(choice) ? choice.message : null

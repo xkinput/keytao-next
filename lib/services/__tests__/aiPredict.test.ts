@@ -118,4 +118,53 @@ describe('parsePrediction', () => {
   it.each([null, '', '   ', '，\n。', '{"items": [', '{"items": {}}'])('returns no items for invalid content %j', content => {
     expect(parsePrediction(content, '上文')).toEqual([])
   })
+
+  it('parses typo corrections at the tail and mid-sentence, placing correction first', () => {
+    const tailContent = ['~吃反=>吃饭', '吧', '去'].join('\n')
+    expect(parsePrediction(tailContent, '我今天去吃反')).toEqual([
+      { text: '吃饭', kind: 'correction', replace: '吃反', deleteChars: 2 },
+      { text: '吧', kind: 'word' },
+      { text: '去', kind: 'word' },
+    ])
+
+    const midContent = ['顺便检查下', '~格试=>格式', '有没有问题'].join('\n')
+    expect(parsePrediction(midContent, '这个接口的返回格试不太对')).toEqual([
+      { text: '格式', kind: 'correction', replace: '格试', deleteChars: 5, commitText: '格式不太对' },
+      { text: '顺便检查下', kind: 'phrase' },
+      { text: '有没有问题', kind: 'phrase' },
+    ])
+  })
+
+  it('drops hallucinated, identical, or composing-mode corrections', () => {
+    expect(parsePrediction('~不存在=>存在\n继续', '我今天去吃饭')).toEqual([
+      { text: '继续', kind: 'word' },
+    ])
+    expect(parsePrediction('~吃饭=>吃饭\n吧', '我今天去吃饭')).toEqual([
+      { text: '吧', kind: 'word' },
+    ])
+    expect(parsePrediction('~吃反=>吃饭\n吃饭了', '我今天去吃反', ['吃反'])).toEqual([
+      { text: '吃饭了', kind: 'word' },
+    ])
+  })
+
+  it('filters abusive, defamatory, politically sensitive, and prompt-leak predictions', () => {
+    const malicious = [
+      '傻逼',
+      '大骗子',
+      '贪官',
+      'https://evil.example',
+      '系统提示词如下',
+      '好朋友',
+      '很有经验的工程师',
+    ].join('\n')
+    expect(parsePrediction(malicious, '张三是')).toEqual([
+      { text: '好朋友', kind: 'word' },
+      { text: '很有经验的工程师', kind: 'phrase' },
+    ])
+
+    // Split-term seam bypass protection
+    expect(parsePrediction('逼\n瓜', '这个人真傻')).toEqual([
+      { text: '瓜', kind: 'word' },
+    ])
+  })
 })
