@@ -13,6 +13,7 @@ import type {
 } from '@/lib/types/batchAiReview'
 import type { ConflictInfo } from './conflictDetector'
 import { computeReviewDigest } from './batchBotReviewService'
+import { findBatchCodeMoves, findVerifiedMoveIds, hasManualReviewFlag } from './batchCodeMove'
 import { calculateDynamicWeight, checkBatchDuplicates, type BatchPRItem } from './batchConflictService'
 import {
   getMiaomiaoEvidenceHighlights,
@@ -117,10 +118,6 @@ function getCode(pr: ReviewPullRequest): string {
 
 function chainKey(type: string, code: string): string {
   return `${type}:${code}`
-}
-
-function wordTypeKey(type: PhraseType, word: string): string {
-  return `${type}:${word}`
 }
 
 function compactText(text: string, maxLength = 140): string {
@@ -326,45 +323,14 @@ function buildStructuredReview(structured?: MiaomiaoReviewRemarkBlock): ParsedMi
 }
 
 function detectCodeMoves(prs: ReviewPullRequest[]): MovePair[] {
-  const createsByWord = new Map<string, ReviewPullRequest[]>()
-  const deletesByWord = new Map<string, ReviewPullRequest[]>()
-
-  for (const pr of prs) {
-    const word = getWord(pr)
-    const code = getCode(pr)
-    if (!word || !code) continue
-
-    const key = wordTypeKey(normalizeType(pr.type), word)
-    if (pr.action === 'Create') {
-      if (!createsByWord.has(key)) createsByWord.set(key, [])
-      createsByWord.get(key)!.push(pr)
-    } else if (pr.action === 'Delete') {
-      if (!deletesByWord.has(key)) deletesByWord.set(key, [])
-      deletesByWord.get(key)!.push(pr)
-    }
-  }
-
-  const moves: MovePair[] = []
-  for (const [key, deletes] of deletesByWord) {
-    const creates = createsByWord.get(key) || []
-    const [, word] = key.split(':')
-    for (const deletePr of deletes) {
-      const fromCode = getCode(deletePr)
-      const createPr = creates.find(candidate => getCode(candidate) && getCode(candidate) !== fromCode)
-      if (!createPr) continue
-
-      moves.push({
-        word,
-        type: normalizeType(deletePr.type),
-        fromCode,
-        toCode: getCode(createPr),
-        deletePrId: deletePr.id,
-        createPrId: createPr.id,
-      })
-    }
-  }
-
-  return moves
+  return findBatchCodeMoves(prs).map(({ source, destination }) => ({
+    word: getWord(source),
+    type: normalizeType(source.type),
+    fromCode: getCode(source),
+    toCode: getCode(destination),
+    deletePrId: source.id,
+    createPrId: destination.id,
+  }))
 }
 
 function findMoveForPr(moves: MovePair[], pr: ReviewPullRequest): MovePair | undefined {
@@ -928,7 +894,10 @@ function buildHeadline(items: BatchAiReviewItem[]): string {
   return `${passCount} 项已通过喵喵检查，可进入批准流程。`
 }
 
-async function prepareBatchAiReviewItems(pullRequests: ReviewPullRequest[]) {
+async function prepareBatchAiReviewItems(
+  pullRequests: ReviewPullRequest[],
+  client: Pick<Prisma.TransactionClient, 'pullRequest' | 'phrase'> = prisma,
+) {
   const moves = detectCodeMoves(pullRequests)
   const referenceWords = pullRequests
     .filter(pr => pr.action === 'Create' || pr.action === 'Change')
@@ -937,15 +906,27 @@ async function prepareBatchAiReviewItems(pullRequests: ReviewPullRequest[]) {
 
   // Reference agreement enriches evidence only. It is intentionally not an
   // approval gate and cannot lower existing manual-review or warning status.
-  const items = pullRequests.map(pr => buildReviewItem(pr, moves, referenceByWord))
+  const signedIds = pullRequests.filter(pr =>
+    parseStructuredRemark(pr.remark).review?.moveReviewSignature).map(pr => pr.id)
+  const possibleMoves = moves.some(move => signedIds.includes(move.createPrId) && signedIds.includes(move.deletePrId))
+  const verifiedMoves = possibleMoves ? await findVerifiedMoveIds(client,
+    await client.pullRequest.findMany({ where: { id: { in: pullRequests.map(pr => pr.id) } } }),
+    new Set(signedIds),
+    new Set(pullRequests.filter(pr => pr.conflictInfo?.hasConflict).map(pr => pr.id)),
+  ) : new Set<number>()
+  const items = pullRequests.map(pr => {
+    const waived = verifiedMoves.has(pr.id) && parseStructuredRemark(pr.remark).review?.status === '通过'
+    return buildReviewItem({ ...pr, needsManualReview: !waived && hasManualReviewFlag(pr) }, moves, referenceByWord)
+  })
   return { items, moves, referenceByWord }
 }
 
 export async function buildBatchAiReviewItems(
   pullRequests: ReviewPullRequest[],
   includeReviewDigestMatches = true,
+  client: Pick<Prisma.TransactionClient, 'pullRequest' | 'phrase'> = prisma,
 ): Promise<ReviewItemWithTier[]> {
-  const { items } = await prepareBatchAiReviewItems(pullRequests)
+  const { items } = await prepareBatchAiReviewItems(pullRequests, client)
   if (!includeReviewDigestMatches) return items
 
   const remarks = new Map(pullRequests.map(pr => [pr.id, pr.remark]))
@@ -954,7 +935,7 @@ export async function buildBatchAiReviewItems(
   if (candidateIds.length === 0) return items
 
   // Admin detail supplies calculated weights, so validate against the stored rows.
-  const rows = await prisma.pullRequest.findMany({
+  const rows = await client.pullRequest.findMany({
     where: { id: { in: candidateIds }, status: 'Pending', appliedAt: null },
     select: { id: true, remark: true, action: true, word: true, oldWord: true, code: true, type: true, weight: true },
   })

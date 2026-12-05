@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { findVerifiedMoveIds, hasManualReviewFlag } from '@/lib/services/batchCodeMove'
 import { requireVerifiedBotUser } from '@/lib/botUserAuth'
 import type { Prisma } from '@prisma/client'
 import type { PhraseType } from '@/lib/constants/phraseTypes'
@@ -25,36 +26,17 @@ const DRAFT_BATCH_SELECT = {
       weight: true,
       status: true,
       createAt: true,
-      conflictReason: true
+      conflictReason: true,
+      hasConflict: true,
+      targetPhraseId: true,
+      targetFingerprint: true,
+      appliedAt: true,
     }
   }
 } satisfies Prisma.BatchSelect
 
 type DraftBatchSnapshot = Prisma.BatchGetPayload<{ select: typeof DRAFT_BATCH_SELECT }>
 type DraftBatchItem = DraftBatchSnapshot['pullRequests'][number]
-
-// Source of truth: keytao-bot/keytao_bot/utils/review_flags.py
-// MANUAL_REVIEW_PREFIXES (lines 31-44). Keep this compatibility copy in sync.
-const LEGACY_MANUAL_REVIEW_MARKERS = [
-  '自动审核：该词需管理员审核',
-  '自动审核:该词需管理员审核',
-  '自动审核：该词需要管理员审核',
-  '自动审核:该词需要管理员审核',
-  '自动审核：预计需管理员审核',
-  '自动审核:预计需管理员审核',
-  '自动审核：预计需要管理员审核',
-  '自动审核:预计需要管理员审核',
-  '自动审核：需管理员审核',
-  '自动审核:需管理员审核',
-  '自动审核：该词暂未完成预审',
-  '自动审核:该词暂未完成预审',
-] as const
-
-function effectiveNeedsManualReview(item: DraftBatchItem): boolean {
-  return item.needsManualReview || LEGACY_MANUAL_REVIEW_MARKERS.some(
-    marker => (item.remark ?? '').includes(marker),
-  )
-}
 
 /**
  * Bot API: List all PR items in the user's current draft batch
@@ -117,12 +99,26 @@ export async function GET(request: NextRequest) {
       weight: pr.weight ?? undefined,
     }))
     const conflictResults = prItems.length > 0 ? await checkBatchConflictsWithWeight(prItems) : []
+    const verifiedMoves = await findVerifiedMoveIds(prisma, batch.pullRequests,
+      new Set(batch.pullRequests.map(pr => pr.id)),
+      new Set(conflictResults.filter(result => result.conflict.hasConflict).map(result => Number(result.id))))
 
-    const enrichedItems = batch.pullRequests.map((pr: DraftBatchItem) => {
+    const enrichedItems = batch.pullRequests.map(pr => {
       const conflictResult = conflictResults.find(r => r.id === String(pr.id))
       return {
-        ...pr,
-        needsManualReview: effectiveNeedsManualReview(pr),
+        id: pr.id,
+        action: pr.action,
+        word: pr.word,
+        oldWord: pr.oldWord,
+        code: pr.code,
+        type: pr.type,
+        remark: pr.remark,
+        status: pr.status,
+        createAt: pr.createAt,
+        hasConflict: pr.hasConflict,
+        conflictReason: pr.conflictReason,
+        needsManualReview: hasManualReviewFlag(pr),
+        ...(verifiedMoves.has(pr.id) ? { verifiedMoveReview: true } : {}),
         weight: conflictResult?.calculatedWeight ?? pr.weight,
         conflictInfo: conflictResult?.conflict ?? null,
       }

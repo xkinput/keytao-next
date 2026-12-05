@@ -95,7 +95,7 @@ export async function POST(
       include: {
         pullRequests: {
           orderBy: { createAt: 'asc' },
-          select: { action: true, word: true, code: true, type: true, needsManualReview: true },
+          select: { action: true, word: true, oldWord: true, code: true, type: true, appliedAt: true },
         },
       },
     })

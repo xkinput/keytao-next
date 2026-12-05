@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
+import { codeMoveFixture } from '@/lib/test/batchCodeMoveFixture'
 
 const mockRequireVerifiedBotUser = vi.fn()
 const mockApproveSubmittedBatch = vi.fn()
@@ -245,6 +246,16 @@ describe('POST /api/bot/batches/:id/community-approve', () => {
         },
       })
     }
+  })
+
+  it.each([false, true])('only accepts a one-to-one move in the community route (duplicate: %s)', async duplicate => {
+    const { source, destination, replacement } = codeMoveFixture()
+    const items = [source, destination, replacement]
+    if (duplicate) items.push({ ...destination, id: 7000, code: 'jctlx' })
+    mockPrisma.batch.findUnique.mockResolvedValue(batchWith(items))
+
+    expect((await callCommunityApprove()).status).toBe(duplicate ? 400 : 200)
+    expect(mockApproveSubmittedBatch).toHaveBeenCalledTimes(duplicate ? 0 : 1)
   })
 
   it('passes the signed raw body to creator authentication', async () => {

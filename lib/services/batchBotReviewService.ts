@@ -3,6 +3,7 @@ import { Prisma, type BatchStatus, type PullRequest } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import type { BatchAiReviewCodeChain, BatchAiReviewItem, BatchAiReviewResult } from '@/lib/types/batchAiReview'
 import { aiReviewSlotKey } from './aiReviewChunks'
+import { moveReviewSignature } from './batchCodeMove'
 import {
   getMiaomiaoSemanticEvidence,
   extractMiaomiaoReviewBlocks,
@@ -50,6 +51,7 @@ export function isMiaomiaoReviewRateLimit(message?: string): boolean {
 }
 
 type ItemReviewResult = Pick<BatchAiReviewResult, 'items' | 'generatedAt'> & {
+  verifiedMoveItemIds?: number[]
   auditSealed?: boolean
   warning?: string
 }
@@ -318,7 +320,8 @@ export function mergeMiaomiaoReviewRemark(
   userRemark: string | null | undefined,
 ): string | null | undefined {
   const blocks = extractMiaomiaoReviewBlocks(row.remark)
-  if (!blocks.length) return userRemark
+  const cleanUserRemark = userRemark && stripMiaomiaoReviewRemark(userRemark)
+  if (!blocks.length) return cleanUserRemark
   const next = {
     action: changes.action ?? row.action,
     word: changes.word === undefined ? row.word : changes.word,
@@ -329,7 +332,7 @@ export function mergeMiaomiaoReviewRemark(
   }
   const unchanged = computeReviewDigest(next) === computeReviewDigest(row)
   if (userRemark === undefined && unchanged) return undefined
-  const base = userRemark === undefined ? stripMiaomiaoReviewRemark(row.remark) : userRemark
+  const base = cleanUserRemark === undefined ? stripMiaomiaoReviewRemark(row.remark) : cleanUserRemark
   return [base, ...(unchanged ? blocks : [])].filter(Boolean).join('\n\n') || null
 }
 
@@ -399,7 +402,7 @@ function reviewLineValue(value: string): string {
   return replaceReviewBlockMarkers(value.replace(/[\r\n\u2028\u2029]+/g, ' '))
 }
 
-export function formatMiaomiaoReviewRemark(item: BatchAiReviewItem, generatedAt: string, reviewDigest?: string): string {
+export function formatMiaomiaoReviewRemark(item: BatchAiReviewItem, generatedAt: string, reviewDigest?: string, moveSignature?: string): string {
   const record = item.reviewRecord
   const lines = [MIAOMIAO_REVIEW_BLOCK_START, `本喵复审：${statusText(item)}`]
   const { priority, priorityReason } = item
@@ -449,6 +452,7 @@ export function formatMiaomiaoReviewRemark(item: BatchAiReviewItem, generatedAt:
   if (reviewDigest && !isFallbackReviewItem(item) && record?.source !== 'bot-lookup-transient') {
     lines.push(`校验：${reviewDigest}`)
   }
+  if (moveSignature) lines.push(`搬移复审签名：${moveSignature}`)
   lines.push(MIAOMIAO_REVIEW_BLOCK_END)
   return lines.join('\n')
 }
@@ -464,19 +468,23 @@ export class StaleBatchReviewError extends Error {
 
 const reviewWriteSelect = {
   id: true, remark: true, action: true, word: true, oldWord: true, code: true, type: true, weight: true,
+  targetFingerprint: true,
 } as const
 
 function buildReviewRemark(
-  row: ReviewContent & { remark: string | null },
+  row: ReviewContent & { id: number; remark: string | null; targetFingerprint: string | null },
   item: BatchAiReviewItem,
   review: ItemReviewResult,
   digest?: string,
 ): string {
   // The digest's field separator must not be mistaken for part of a different field.
   const ambiguousDigest = [row.word, row.oldWord, row.code].some(value => value?.includes('|'))
+  const guarded = guardMiaomiaoItemPass(item, review.auditSealed, ambiguousDigest)
+  const signature = guarded.status === 'pass' && guarded.reviewRecord?.source === 'bot-llm' &&
+    review.verifiedMoveItemIds?.includes(row.id) ? moveReviewSignature(row, review.generatedAt) : undefined
   return [
     replaceReviewBlockMarkers(stripMiaomiaoReviewRemark(row.remark)),
-    formatMiaomiaoReviewRemark(guardMiaomiaoItemPass(item, review.auditSealed, ambiguousDigest), review.generatedAt, digest),
+    formatMiaomiaoReviewRemark(guarded, review.generatedAt, digest, signature),
   ].filter(Boolean).join('\n\n')
 }
 

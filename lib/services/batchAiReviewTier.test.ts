@@ -1,10 +1,14 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildBatchAiReviewItems, deriveBatchReviewTier } from './batchAiReviewService'
+import { codeMoveFixture } from '@/lib/test/batchCodeMoveFixture'
+import { prisma } from '@/lib/prisma'
 
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     pronunciationReference: { findMany: vi.fn().mockResolvedValue([]) },
     corpusFrequency: { findMany: vi.fn().mockResolvedValue([]) },
+    phrase: { findMany: vi.fn() },
+    pullRequest: { findMany: vi.fn() },
   },
 }))
 
@@ -31,6 +35,18 @@ describe('deriveBatchReviewTier', () => {
 })
 
 describe('structured Miaomiao status in the item review', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('lifts the legacy flag for the verified destination, and restores it when the source disappears', async () => {
+    vi.stubEnv('BOT_IDENTITY_SECRET', 'test-secret')
+    const { source, destination, replacement, target } = codeMoveFixture()
+    const rows = [source, replacement, destination].map(row => ({ ...row, _count: votes }))
+    vi.mocked(prisma.pullRequest.findMany).mockResolvedValue(rows as never)
+    vi.mocked(prisma.phrase.findMany).mockResolvedValueOnce([target] as never).mockResolvedValueOnce([])
+
+    expect((await buildBatchAiReviewItems(rows, false))[2].tier).toBe('safe')
+    expect((await buildBatchAiReviewItems(rows, false))[2].tier).toBe('manual')
+  })
   it.each([
     ['不通过', 'manual_review', 'manual'],
     ['通过，需人工确认', 'manual_review', 'manual'],

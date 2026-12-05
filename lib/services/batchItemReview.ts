@@ -154,7 +154,7 @@ export async function recordBulkItemApproval(input: {
     })))
     const conflictsById = new Map(conflicts.map(result => [Number(result.id), result.conflict]))
     const aiItems = await buildBatchAiReviewItems(
-      rows.map(row => ({ ...row, conflictInfo: conflictsById.get(row.id) })), false,
+      rows.map(row => ({ ...row, conflictInfo: conflictsById.get(row.id) })), false, tx,
     )
     const tiersById = new Map(aiItems.map(item => [item.prId, item.tier]))
     const rejectedGroupIds = new Set(getItemReviewProgress(rows, conflicts).rejectedGroupIds)

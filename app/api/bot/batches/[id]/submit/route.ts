@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma'
 import { requireVerifiedBotUser } from '@/lib/botUserAuth'
 import { checkBatchConflictsWithWeight } from '@/lib/services/batchConflictService'
 import { classifyBatchDeleteRisk } from '@/lib/services/batchApprovalService'
+import { findVerifiedMoveIds, hasManualReviewFlag } from '@/lib/services/batchCodeMove'
 import { ItemReviewError } from '@/lib/services/batchItemReview'
 import { BOT_SUBMIT_APPROVAL_REASON } from '@/lib/services/batchWithdrawService'
 import { buildBatchSubmitWarnings } from '@/lib/services/batchSubmitWarnings'
@@ -174,11 +175,12 @@ export async function POST(
       )
     }
     const approvedItems = batch.pullRequests.filter(pr => approvalIds.has(pr.id))
+    const verifiedMoves = await findVerifiedMoveIds(prisma, batch.pullRequests, approvalIds)
     if (
       approvedItems.length !== approvedItemIds.length
-      || approvedItems.some(pr => !pr.word || !pr.code || pr.needsManualReview || pr.appliedAt
+      || approvedItems.some(pr => !pr.word || !pr.code || (hasManualReviewFlag(pr) && !verifiedMoves.has(pr.id)) || pr.appliedAt
         || (pr.status !== 'Pending' && !(batch.status === 'Rejected' && pr.status === 'Rejected')))
-      || classifyBatchDeleteRisk(approvedItems).hasBareDelete
+      || classifyBatchDeleteRisk(approvedItems, batch.pullRequests).hasBareDelete
     ) {
       return NextResponse.json({ success: false, message: '指定自动通过的词条不属于此批次或需要人工审核' }, { status: 409 })
     }
@@ -195,6 +197,10 @@ export async function POST(
     }))
 
     const results = await checkBatchConflictsWithWeight(items)
+    const conflictIds = new Set(results.filter(result => result.conflict.hasConflict).map(result => Number(result.id)))
+    if ([...verifiedMoves].some(id => conflictIds.has(id))) {
+      return NextResponse.json({ success: false, message: '搬移词条存在编码冲突' }, { status: 409 })
+    }
 
     // Check for unresolved conflicts
     const unresolvedConflicts = results
@@ -300,13 +306,19 @@ export async function POST(
         await tx.pullRequest.updateMany({ where: { batchId: id, status: 'Rejected' }, data: { status: 'Pending' } })
       }
       if (result.count === 1 && approvedItemIds.length) {
+        const lockedMoves = verifiedMoves.size
+          ? await findVerifiedMoveIds(tx, await tx.pullRequest.findMany({ where: { batchId: id } }), approvalIds, conflictIds)
+          : new Set<number>()
+        if ([...verifiedMoves].some(id => !lockedMoves.has(id))) {
+          throw new ItemReviewError('搬移词条的复审或词库状态已变化，请重新确认', 409)
+        }
         const approved = await tx.pullRequest.updateMany({
           where: {
             batchId: id,
             id: { in: approvedItemIds },
             status: 'Pending',
             appliedAt: null,
-            needsManualReview: false,
+            OR: [{ needsManualReview: false }, { id: { in: [...lockedMoves] } }],
           },
           data: { status: 'Approved' },
         })

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   BatchContentLockedError,
   claimBatchContentMutation,
@@ -9,6 +9,7 @@ import {
 } from '@/lib/services/phraseWeightLock'
 import { createTestUser, seedPhrases, createTestBatch } from '@/lib/test/helpers'
 import { prisma } from '@/lib/prisma'
+import { writeMiaomiaoItemReviewsByDigest, computeReviewDigest } from '@/lib/services/batchBotReviewService'
 import {
   approveSubmittedBatch,
   BatchApprovalTargetChangedError,
@@ -27,6 +28,49 @@ describe('approveSubmittedBatch transactional guarantees', () => {
   beforeEach(async () => {
     const user = await createTestUser()
     testUserId = user.id
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
+  it.each([false, true])('requires current AI proof for a flagged move in the approval transaction (revoked: %s)', async revoked => {
+    vi.stubEnv('BOT_IDENTITY_SECRET', 'test-secret')
+    const target = await prisma.phrase.create({
+      data: { word: '较妥', code: 'jctl', type: 'Phrase', weight: 100, status: 'Finish', userId: testUserId },
+    })
+    const { batch } = await createTestBatch(testUserId, [
+      { action: 'Delete', word: '较妥', code: 'jctl', type: 'Phrase', phraseId: target.id },
+      { action: 'Create', word: '交托', code: 'jctl', type: 'Phrase', weight: 100 },
+      { action: 'Create', word: '较妥', code: 'jctlv', type: 'Phrase', weight: 100 },
+    ])
+    const rows = await prisma.pullRequest.findMany({ where: { batchId: batch.id } })
+    const move = rows.filter(row => row.word === '较妥')
+    const destination = move.find(row => row.action === 'Create')!
+    await prisma.pullRequest.update({ where: { id: destination.id }, data: { needsManualReview: true } })
+    const ids = move.map(row => row.id)
+    expect(await writeMiaomiaoItemReviewsByDigest({
+      batchId: batch.id,
+      targetDigests: new Map(move.map(row => [row.id, computeReviewDigest(row)])),
+      aiReview: {
+        generatedAt: '2026-12-05T13:00:00Z',
+        verifiedMoveItemIds: ids,
+        items: ids.map(prId => ({
+          prId, status: 'pass', severity: 'success', title: '通过', reasons: [], suggestions: [],
+          reviewRecord: { reviewedBy: 'Miaomiao', source: 'bot-llm', summary: '通过', sources: [], evidence: [] },
+        })),
+      },
+    })).toMatchObject({ reviewed: ids, skipped: [] })
+    await submit(batch.id)
+    if (revoked) await prisma.pullRequest.update({ where: { id: destination.id }, data: { remark: null } })
+
+    const approval = approveSubmittedBatch({ batchId: batch.id, mode: 'bot-auto', allowDelete: false })
+    if (revoked) {
+      await expect(approval).rejects.toBeInstanceOf(BatchNeedsManualReviewError)
+      expect(await prisma.batch.findUnique({ where: { id: batch.id } })).toMatchObject({ status: 'Submitted' })
+    } else {
+      await expect(approval).resolves.toMatchObject({ batch: { status: 'Approved' } })
+      expect(await prisma.phrase.findMany({
+        where: { code: { in: ['jctl', 'jctlv'] } }, select: { word: true, code: true }, orderBy: { code: 'asc' },
+      })).toEqual([{ word: '交托', code: 'jctl' }, { word: '较妥', code: 'jctlv' }])
+    }
   })
 
   it('records the reviewer and the review timestamp', async () => {

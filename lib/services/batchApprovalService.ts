@@ -5,6 +5,7 @@ import { detectPhraseType, type PhraseType } from '@/lib/constants/phraseTypes'
 import type { BatchPRItem } from '@/lib/services/batchConflictService'
 import { getItemReviewProgress, ItemReviewError } from '@/lib/services/batchItemReview'
 import { stripMiaomiaoReviewRemark } from '@/lib/services/miaomiaoReviewRemark'
+import { findBatchCodeMoves, findVerifiedMoveIds, hasManualReviewFlag } from './batchCodeMove'
 import {
   assertNoDuplicateWeights,
   lockPhraseWeightSlots,
@@ -31,7 +32,7 @@ export interface ApproveSubmittedBatchOptions {
   /** User id of whoever actually performed the review (admin or bot account). */
   reviewerId?: number | null
   /**
-   * Refuse the batch when any entry carries `needsManualReview`.
+   * Refuse entries that still need human review after verifying code moves.
    * Defaults to true for `bot-auto`, false for `admin` — a human reviewer is
    * exactly what the flag asks for.
    */
@@ -210,33 +211,19 @@ export function orderPullRequestsForApproval<T extends { id: number }>(
   return orderedIndexes.map(index => pullRequests[index])
 }
 
-export function classifyBatchDeleteRisk(
-  pullRequests: Array<{ action: string; word: string | null; code: string | null; type?: string | null }>
-): { hasBareDelete: boolean; bareDeletes: Array<{ word: string; code: string }> } {
-  const createsByWord = new Map<string, Set<string>>()
-  const wordKey = (pr: (typeof pullRequests)[number]) => JSON.stringify([pr.word, pr.type ?? 'Phrase'])
-  for (const pr of pullRequests) {
-    if (pr.action !== 'Create' || !pr.word || !pr.code) {
-      continue
-    }
-    const key = wordKey(pr)
-    if (!createsByWord.has(key)) {
-      createsByWord.set(key, new Set())
-    }
-    createsByWord.get(key)!.add(pr.code)
-  }
+type DeleteRiskItem = {
+  action: string; word: string | null; code: string | null; type?: string | null
+  oldWord?: string | null; appliedAt?: Date | null
+}
 
-  const bareDeletes: Array<{ word: string; code: string }> = []
-  for (const pr of pullRequests) {
-    if (pr.action !== 'Delete' || !pr.word || !pr.code) {
-      continue
-    }
-    const replacementCodes = createsByWord.get(wordKey(pr))
-    const isCodeMove = replacementCodes && Array.from(replacementCodes).some(code => code !== pr.code)
-    if (!isCodeMove) {
-      bareDeletes.push({ word: pr.word, code: pr.code })
-    }
-  }
+export function classifyBatchDeleteRisk(
+  pullRequests: DeleteRiskItem[],
+  batchItems = pullRequests,
+): { hasBareDelete: boolean; bareDeletes: Array<{ word: string; code: string }> } {
+  const selected = new Set(pullRequests)
+  const paired = new Set(findBatchCodeMoves(batchItems).filter(pair => selected.has(pair.destination)).map(pair => pair.source))
+  const bareDeletes = pullRequests.filter(pr => pr.action === 'Delete' && !pr.appliedAt && !paired.has(pr))
+    .map(pr => ({ word: pr.word ?? '', code: pr.code ?? '' }))
 
   return { hasBareDelete: bareDeletes.length > 0, bareDeletes }
 }
@@ -305,7 +292,7 @@ export async function approveSubmittedBatch({
   }
   const executionItems = currentItems.filter(pr => pr.status === 'Approved')
   if (!allowDelete) {
-    const deleteRisk = classifyBatchDeleteRisk(executionItems)
+    const deleteRisk = classifyBatchDeleteRisk(executionItems, currentItems)
     if (deleteRisk.hasBareDelete) {
       const labels = deleteRisk.bareDeletes
         .slice(0, 5)
@@ -317,7 +304,8 @@ export async function approveSubmittedBatch({
 
   const { checkBatchConflictsWithWeight } = await import('@/lib/services/batchConflictService')
 
-  const toConflictItem = (pr: (typeof batch.pullRequests)[number]): BatchPRItem => ({
+  const toConflictItem = (pr: Pick<(typeof batch.pullRequests)[number],
+    'id' | 'action' | 'word' | 'oldWord' | 'code' | 'type' | 'weight'>): BatchPRItem => ({
     id: String(pr.id),
     action: pr.action as 'Create' | 'Change' | 'Delete',
     word: pr.word || '',
@@ -421,8 +409,23 @@ export async function approveSubmittedBatch({
       throw new BatchConcurrentUpdateError('批次内容已被修改，请刷新后重试')
     }
 
+    const executionRows = executionOrder.map(pr => rowsById.get(pr.id)!)
+    if (executionRows.some((row, index) => row.status !== 'Approved' || row.appliedAt ||
+      JSON.stringify(toConflictItem(row)) !== JSON.stringify(toConflictItem(executionOrder[index])))) {
+      throw new BatchConcurrentUpdateError()
+    }
+    if (!allowDelete && classifyBatchDeleteRisk(executionRows, currentRows).hasBareDelete) {
+      throw new ItemReviewError('自动审核禁止纯删除项，已保留给管理员审核', 400)
+    }
+    if (!allowDelete && findBatchCodeMoves(executionRows).some(({ source, destination }) =>
+      [source, destination].some(row => row.hasConflict || row.conflictReason))) {
+      throw new ItemReviewError('搬移词条存在编码冲突', 409)
+    }
     if (blockNeedsManualReview) {
-      const flaggedRows = currentRows.filter(row => row.needsManualReview)
+      const verifiedMoves = await findVerifiedMoveIds(tx, currentRows,
+        new Set(executionRows.map(row => row.id)),
+        new Set(conflictResults.filter(result => result.conflict.hasConflict).map(result => Number(result.id))))
+      const flaggedRows = currentRows.filter(row => hasManualReviewFlag(row) && !verifiedMoves.has(row.id))
       if (flaggedRows.length > 0) {
         throw new BatchNeedsManualReviewError(
           flaggedRows.map(row => ({ word: row.word ?? '', code: row.code ?? '' }))
@@ -437,7 +440,6 @@ export async function approveSubmittedBatch({
     const touchedPhraseIds = new Set<number>()
 
     // Keep the planned ordering, but take the content from the locked re-read.
-    const executionRows = executionOrder.map(pr => rowsById.get(pr.id)!)
     const verifiedTargets = new Map<number, PhraseTargetSnapshot>()
     for (const pr of executionRows) {
       if (pr.action !== 'Change' && pr.action !== 'Delete') continue

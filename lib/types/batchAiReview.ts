@@ -75,6 +75,7 @@ export interface BatchAiReviewCodeChain {
 }
 
 export interface BatchAiReviewResult {
+  verifiedMoveItemIds?: number[]
   reviewer: 'Miaomiao'
   generatedAt: string
   verdict: BatchAiReviewVerdict

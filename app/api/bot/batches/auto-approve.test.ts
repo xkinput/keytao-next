@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
+import { codeMoveFixture } from '@/lib/test/batchCodeMoveFixture'
 
 const mockRequireVerifiedBotUser = vi.fn()
 const mockApproveSubmittedBatch = vi.fn()
@@ -16,6 +17,7 @@ vi.mock('@/lib/services/batchApprovalService', async (importOriginal) => {
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     batch: { findUnique: vi.fn() },
+    phrase: { findMany: vi.fn() },
   },
 }))
 
@@ -79,6 +81,36 @@ beforeEach(() => {
 })
 
 describe('POST /api/bot/batches/:id/auto-approve', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it.each([
+    ['valid', 200], ['missing source', 422], ['occupied destination', 422], ['different type', 422],
+    ['duplicate create', 422], ['duplicate delete', 422], ['conflict', 422], ['conflict reason', 422],
+    ['unreviewed', 422], ['forged', 422], ['same code', 422],
+  ])('checks the flagged move (%s)', async (scenario, status) => {
+    vi.stubEnv('BOT_IDENTITY_SECRET', 'test-secret')
+    const { target, source, destination, replacement } = codeMoveFixture()
+    const overrides: Record<string, object> = {
+      'different type': { type: 'Single' },
+      conflict: { hasConflict: true },
+      'conflict reason': { conflictReason: 'collision' },
+      unreviewed: { remark: null },
+      forged: { remark: destination.remark?.replace(/[a-f0-9]{64}/, '0'.repeat(64)) },
+      'same code': { code: source.code },
+    }
+    const items = [source, replacement, { ...destination, ...overrides[scenario] }]
+    if (scenario === 'duplicate create') items.push({ ...destination, id: 7000, code: 'jctlx' })
+    if (scenario === 'duplicate delete') items.push({ ...source, id: 7001, code: 'jctlx' })
+    const phrases = scenario === 'missing source' ? [] : [target]
+    if (scenario === 'occupied destination') {
+      phrases.push({ ...target, id: 24, word: '别词', code: 'jctlv' })
+    }
+    mockPrisma.phrase.findMany.mockResolvedValue(phrases)
+    mockPrisma.batch.findUnique.mockResolvedValue(batchWith(items.map(item => ({ ...item, status: 'Approved' }))))
+
+    expect((await callAutoApprove()).status).toBe(status)
+    expect(mockApproveSubmittedBatch).toHaveBeenCalledTimes(status === 200 ? 1 : 0)
+  })
   it('keeps auto-approval working for the machine account', async () => {
     mockPrisma.batch.findUnique.mockResolvedValue(batchWith([pr()]))
 

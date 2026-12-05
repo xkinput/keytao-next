@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { requireVerifiedBotUser } from '@/lib/botUserAuth'
 import { PhraseWeightConflictError } from '@/lib/services/phraseWeightLock'
 import { ItemReviewError } from '@/lib/services/batchItemReview'
+import { findVerifiedMoveIds, hasManualReviewFlag } from '@/lib/services/batchCodeMove'
 import {
   approveSubmittedBatch,
   BatchApprovalTargetChangedError,
@@ -64,7 +65,6 @@ export async function POST(
       include: {
         pullRequests: {
           orderBy: { createAt: 'asc' },
-          select: { action: true, word: true, code: true, type: true, needsManualReview: true },
         },
       },
     })
@@ -81,7 +81,9 @@ export async function POST(
     if (batch.contentVersion !== expectedContentVersion) {
       return NextResponse.json({ success: false, message: '批次内容已被修改，请刷新后重试' }, { status: 409 })
     }
-    const manualReviewItems = batch.pullRequests.filter(item => item.needsManualReview)
+    const moves = await findVerifiedMoveIds(prisma, batch.pullRequests,
+      new Set(batch.pullRequests.filter(item => item.status === 'Approved' && !item.appliedAt).map(item => item.id)))
+    const manualReviewItems = batch.pullRequests.filter(item => hasManualReviewFlag(item) && !moves.has(item.id))
     if (manualReviewItems.length > 0) {
       const flagged = manualReviewItems.map(item => ({
         word: item.word ?? '',

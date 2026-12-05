@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
+import { codeMoveFixture } from '@/lib/test/batchCodeMoveFixture'
 
 const mockRequireVerifiedBotUser = vi.fn()
 const mockFindUnique = vi.fn()
@@ -9,9 +10,11 @@ const mockBuildWarnings = vi.fn()
 const mockPhraseFindMany = vi.fn()
 const mockExecuteRaw = vi.fn()
 const mockLockedPullRequests = vi.fn()
+const mockApproveItems = vi.fn()
 const mockTransaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback({
   batch: { updateMany: mockUpdateMany },
-  pullRequest: { findMany: mockLockedPullRequests },
+  pullRequest: { findMany: mockLockedPullRequests, updateMany: mockApproveItems },
+  pullRequestReviewNote: { createMany: vi.fn() },
   phrase: { findMany: mockPhraseFindMany },
   $executeRawUnsafe: mockExecuteRaw,
 }))
@@ -75,6 +78,38 @@ beforeEach(() => {
 })
 
 describe('bot batch submit content snapshot', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it.each([false, true])('checks a flagged move after taking the batch lock (review revoked: %s)', async revoked => {
+    vi.stubEnv('BOT_IDENTITY_SECRET', 'test-secret')
+    const { source, destination, replacement, target } = codeMoveFixture()
+    const rows = [source, replacement, destination].map(row => ({ ...row, status: 'Pending' }))
+    mockFindUnique.mockResolvedValue({ ...draftBatch(), pullRequests: rows })
+    mockPhraseFindMany.mockResolvedValue([target])
+    mockLockedPullRequests.mockResolvedValueOnce(rows).mockResolvedValueOnce(
+      revoked ? rows.map(row => row === rows[2] ? { ...row, remark: null } : row) : rows,
+    )
+    mockApproveItems.mockResolvedValue({ count: 3 })
+    const { POST } = await import('./[id]/submit/route')
+    const context = { params: Promise.resolve({ id: 'batch-1' }) }
+    const body = { platform: 'qq', platformId: 'u-1', expectedContentVersion: 7, approvedItemIds: [5133, 5134, 5135] }
+    const preview = await POST(request({ ...body, previewOnly: true }), context)
+    const { warningDigest, snapshotDigest } = await preview.json()
+    const response = await POST(request({
+      ...body, confirmed: true, expectedWarningDigest: warningDigest, expectedSnapshotDigest: snapshotDigest,
+    }), context)
+
+    expect(response.status).toBe(revoked ? 409 : 200)
+    if (revoked) {
+      expect(mockApproveItems).not.toHaveBeenCalled()
+      return
+    }
+    expect(mockApproveItems).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        OR: [{ needsManualReview: false }, { id: { in: [5134, 5135] } }],
+      }),
+    }))
+  })
   it('requires a non-negative integer expectedContentVersion on every request', async () => {
     const { POST } = await import('./[id]/submit/route')
     const res = await POST(request({ platform: 'qq', platformId: 'u-1' }), {

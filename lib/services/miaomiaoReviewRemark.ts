@@ -23,6 +23,7 @@ export interface MiaomiaoReviewRemarkBlock {
   evidence: string[]
   generatedAt?: string
   reviewDigest?: string
+  moveReviewSignature?: string
 }
 
 export interface ParsedMiaomiaoReviewRemark {
@@ -206,6 +207,7 @@ export function parseMiaomiaoReviewRemark(remark?: string | null): ParsedMiaomia
       evidence,
       generatedAt: getLineValue(latestBlock, '时间'),
       reviewDigest: getLineValue(latestBlock, '校验'),
+      moveReviewSignature: getLineValue(latestBlock, '搬移复审签名'),
     },
   }
 }
