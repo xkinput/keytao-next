@@ -190,10 +190,10 @@ function levenshteinDistance(a: readonly string[], b: readonly string[]): number
   return dp[n]
 }
 
-function isGenuineTypoCorrection(replace: string, text: string, suffix: string): boolean {
-  // Never treat half-sentence completions/expansions or tail truncations as typo corrections.
-  if (text.startsWith(replace) || text.endsWith(replace)) return false
-  if (!suffix && replace.startsWith(text)) return false
+function isGenuineTypoCorrection(replace: string, text: string): boolean {
+  // Never treat half-sentence completions/expansions or character truncations as typo corrections.
+  if (text.startsWith(replace) || text.endsWith(replace)
+      || replace.startsWith(text) || replace.endsWith(text)) return false
 
   const replaceChars = [...replace]
   const textChars = [...text]
@@ -264,8 +264,7 @@ function buildCorrectionItem(replace: string, text: string, context: string): Pr
   const matchIndex = context.lastIndexOf(replace)
   if (matchIndex < 0) return null
 
-  const rawSuffix = context.slice(matchIndex + replace.length)
-  if (!isGenuineTypoCorrection(replace, text, rawSuffix)) return null
+  if (!isGenuineTypoCorrection(replace, text)) return null
 
   // Narrow CJK corrections to the exact erroneous character(s) (e.g. "权为"=>"权威" -> "为"=>"威")
   // while keeping matchIndex anchored to the full phrase so earlier identical characters aren't hit.

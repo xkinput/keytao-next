@@ -170,6 +170,9 @@ describe('parsePrediction', () => {
     expect(parsePrediction('~今天天气=>今天天气真好\n真不错', '今天天气')).toEqual([
       { text: '真不错', kind: 'word' },
     ])
+    expect(parsePrediction('~最后一句话=>最后一句\n看看', '为什么重复推荐最后一句话？')).toEqual([
+      { text: '看看', kind: 'word' },
+    ])
   })
 
   it('uses candidate pinyin readings instead of opaque custom/shuangpin codes in composing prompts', () => {
