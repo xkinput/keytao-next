@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parsePrediction, toTonelessPinyin } from '../aiPredict'
+import { buildPredictionMessages, isStandardPinyinInput, parsePrediction, toTonelessPinyin } from '../aiPredict'
 
 describe('toTonelessPinyin', () => {
   it.each([
@@ -145,13 +145,39 @@ describe('parsePrediction', () => {
     expect(parsePrediction('~吃反=>吃饭\n吃饭了', '我今天去吃反', ['吃反'])).toEqual([
       { text: '吃饭了', kind: 'word' },
     ])
-    // Rejects spacing/punctuation-only "corrections" and unfinished tail truncation.
+    // Rejects spacing/punctuation-only "corrections", unfinished tail truncation, and half-sentence completions.
     expect(parsePrediction('~超市 买了=>超市买了\n回家做饭', '我今天去超市 买了点东西')).toEqual([
       { text: '回家做饭', kind: 'word' },
     ])
     expect(parsePrediction('~张三是=>张三\n好朋友', '张三是')).toEqual([
       { text: '好朋友', kind: 'word' },
     ])
+    expect(parsePrediction('~我在输入=>我在输入内容\n内容的时候', '我在输入')).toEqual([
+      { text: '内容的时候', kind: 'phrase' },
+    ])
+    expect(parsePrediction('~今天天气=>今天天气真好\n真不错', '今天天气')).toEqual([
+      { text: '真不错', kind: 'word' },
+    ])
+  })
+
+  it('uses candidate pinyin readings instead of opaque custom/shuangpin codes in composing prompts', () => {
+    expect(isStandardPinyinInput('jk', ['jian kong', 'jin kou'])).toBe(true)
+    expect(isStandardPinyinInput('zheshi', ['zhe shi'])).toBe(true)
+    expect(isStandardPinyinInput('feek', ['zhe shi', 'zhe shi', 'zhe shi'])).toBe(false)
+    expect(isStandardPinyinInput('veui', ['zhe shi'])).toBe(false)
+
+    const customMessages = buildPredictionMessages('我觉得', {
+      input: 'feek',
+      candidates: ['这是', '这时', '赭石'],
+    })
+    expect(customMessages[1].content).toBe('上文:我觉得\n读音:zhe shi\n候选:1.这是 2.这时 3.赭石')
+    expect(customMessages[1].content).not.toContain('feek')
+
+    const pinyinMessages = buildPredictionMessages('调用后端的', {
+      input: 'jk',
+      candidates: ['监控', '进口', '健康'],
+    })
+    expect(pinyinMessages[1].content).toBe('上文:调用后端的\n编码:jk\n候选:1.监控(jian kong) 2.进口(jin kou) 3.健康(jian kang)')
   })
 
   it('filters abusive, defamatory, politically sensitive, and prompt-leak predictions', () => {

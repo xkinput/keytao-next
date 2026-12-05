@@ -253,7 +253,7 @@ describe('POST /api/ai/predict', () => {
           role: 'system',
           content: expect.stringMatching(/第1项为当前选中.*不同词条.*诗词名句.*每行一条/),
         },
-        { role: 'user', content: `上文:无\n编码:${composing.input}\n候选:1.今天(jin tian) 2.金田(jin tian)` },
+        { role: 'user', content: '上文:无\n读音:jin tian\n候选:1.今天 2.金田' },
       ],
       temperature: 0.3,
       max_tokens: 48,
@@ -273,7 +273,7 @@ describe('POST /api/ai/predict', () => {
     expect(response.status).toBe(200)
     const userMessage = JSON.parse(String(upstream.mock.calls[0][1]?.body)).messages[1].content
     expect(userMessage).toContain(`上文:${boundaryContext}\n`)
-    expect(userMessage).toContain('3.二(er)')
+    expect(userMessage).toContain('3.二')
     expect(userMessage).not.toContain('4.三')
   })
 
