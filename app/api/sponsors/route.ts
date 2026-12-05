@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { checkRootAdminPermission } from '@/lib/adminAuth'
+import { handleMissingSponsorRelation, parseSponsorUserId } from '@/lib/sponsorUser'
 
 const MAX_NAME_LENGTH = 80
 const MAX_MESSAGE_LENGTH = 500
@@ -60,6 +61,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: '金额必须为正整数' }, { status: 400 })
   }
 
+  const userId = parseSponsorUserId(body.userId)
+  if (body.userId !== undefined && userId === undefined) {
+    return NextResponse.json({ error: '无效用户 ID' }, { status: 400 })
+  }
+
   const sponsor = await prisma.sponsor.create({
     data: {
       payerName: normalizedPayerName,
@@ -68,8 +74,10 @@ export async function POST(request: NextRequest) {
       message: normalizedMessage || null,
       channel: normalizedChannel || 'other',
       visible: visible !== false,
+      ...(userId && { user: { connect: { id: userId } } }),
     },
-  })
+  }).catch(handleMissingSponsorRelation)
+  if (!sponsor) return NextResponse.json({ error: '用户不存在' }, { status: 404 })
 
   return NextResponse.json(sponsor, { status: 201 })
 }

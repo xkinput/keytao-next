@@ -138,6 +138,7 @@ model User {
   userDictionaryEntries UserDictionaryEntry[] @relation("UserDictionaryEntries")
   schemeProfile        SchemeProfile?
   schemePackages       SchemePackage[]
+  sponsors             Sponsor[]
 
   @@map("users")
 }
@@ -551,6 +552,10 @@ model Sponsor {
   visible   Boolean  @default(true)
   createdAt DateTime @default(now())
 
+  userId Int?
+  user   User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
   @@map("sponsors")
 }
 

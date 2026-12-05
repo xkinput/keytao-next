@@ -26,6 +26,8 @@ interface User {
   name: string | null
   nickname: string | null
   email: string | null
+  qqId: string | null
+  telegramId: string | null
   status: string
   createAt: string
   roles: Role[]
@@ -33,7 +35,7 @@ interface User {
 }
 
 export default function UsersPage() {
-  const { data, isLoading, mutate } = useAPI<{ users: User[] }>('/api/admin/users', { withAuth: true })
+  const { data, isLoading, mutate } = useAPI<{ users: User[] }>('/api/admin/users', { keepPreviousData: false })
   const { isRootAdmin } = useAuthStore()
   const [togglingId, setTogglingId] = useState<number | null>(null)
   const users = data?.users || []
@@ -95,6 +97,7 @@ export default function UsersPage() {
             <TableColumn>用户名</TableColumn>
             <TableColumn>昵称</TableColumn>
             <TableColumn>邮箱</TableColumn>
+            <TableColumn>平台绑定</TableColumn>
             <TableColumn>状态</TableColumn>
             <TableColumn>角色</TableColumn>
             <TableColumn>批次</TableColumn>
@@ -112,6 +115,13 @@ export default function UsersPage() {
                   <TableCell>{user.name}</TableCell>
                   <TableCell>{user.nickname || '-'}</TableCell>
                   <TableCell>{user.email || '-'}</TableCell>
+                  <TableCell>
+                    <div className="max-w-40 break-all text-xs">
+                      {user.qqId && <div>QQ {user.qqId}</div>}
+                      {user.telegramId && <div>TG {user.telegramId}</div>}
+                      {!user.qqId && !user.telegramId && '-'}
+                    </div>
+                  </TableCell>
                   <TableCell>
                     <Chip color={getStatusColor(user.status)} variant="flat" size="sm">
                       {getStatusText(user.status)}

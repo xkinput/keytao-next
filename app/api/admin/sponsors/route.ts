@@ -9,6 +9,9 @@ export async function GET() {
 
   const sponsors = await prisma.sponsor.findMany({
     orderBy: { createdAt: 'desc' },
+    include: {
+      user: { select: { id: true, name: true, nickname: true, qqId: true, telegramId: true } },
+    },
   })
 
   return NextResponse.json(sponsors)

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { checkRootAdminPermission } from '@/lib/adminAuth'
+import { handleMissingSponsorRelation, parseSponsorUserId } from '@/lib/sponsorUser'
 
 const MAX_NAME_LENGTH = 80
 const MAX_MESSAGE_LENGTH = 500
@@ -45,6 +46,11 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     return NextResponse.json({ error: 'visible 必须是布尔值' }, { status: 400 })
   }
 
+  const userId = parseSponsorUserId(body.userId)
+  if (body.userId !== undefined && userId === undefined) {
+    return NextResponse.json({ error: '无效用户 ID' }, { status: 400 })
+  }
+
   const sponsor = await prisma.sponsor.update({
     where: { id: sponsorId },
     data: {
@@ -54,8 +60,14 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       ...(message !== undefined && { message: message || null }),
       ...(channel !== undefined && { channel }),
       ...(body.visible !== undefined && { visible: body.visible }),
+      ...(userId !== undefined && {
+        user: userId === null ? { disconnect: true } : { connect: { id: userId } },
+      }),
     },
-  })
+  }).catch(handleMissingSponsorRelation)
+  if (!sponsor) {
+    return NextResponse.json({ error: userId ? '赞助记录或用户不存在' : '赞助记录不存在' }, { status: 404 })
+  }
 
   return NextResponse.json(sponsor)
 }
