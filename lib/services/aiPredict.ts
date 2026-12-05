@@ -222,40 +222,17 @@ function isGenuineTypoCorrection(replace: string, text: string): boolean {
   return dist > 0 && dist <= Math.max(2, Math.floor(replaceChars.length / 3))
 }
 
-function narrowCjkCorrection(replace: string, text: string): { prefix: string; replace: string; text: string } {
-  const hasCjk = /[\p{Script=Han}]/u.test(replace) || /[\p{Script=Han}]/u.test(text)
-  if (!hasCjk) return { prefix: '', replace, text }
-  const a = [...replace]
-  const b = [...text]
-  let prefixCount = 0
-  while (prefixCount < a.length && prefixCount < b.length && a[prefixCount] === b[prefixCount]) {
-    prefixCount++
-  }
-  let suffixCount = 0
-  while (
-    suffixCount < a.length - prefixCount
-    && suffixCount < b.length - prefixCount
-    && a[a.length - 1 - suffixCount] === b[b.length - 1 - suffixCount]
-  ) {
-    suffixCount++
-  }
-  const minReplace = a.slice(prefixCount, a.length - suffixCount).join('')
-  const minText = b.slice(prefixCount, b.length - suffixCount).join('')
-  if (!minReplace || !minText) return { prefix: '', replace, text }
-  return {
-    prefix: a.slice(0, prefixCount).join(''),
-    replace: minReplace,
-    text: minText,
-  }
-}
-
 function buildCorrectionItem(replace: string, text: string, context: string): PredictionItem | null {
   if (!replace || !text || replace === text) return null
   if (!replace.isWellFormed() || !text.isWellFormed()) return null
   if (containsControlCharacters(replace) || containsControlCharacters(text)) return null
+  // Require enough surrounding context so single-character inputs (e.g. "错") never trigger speculative corrections.
+  if ([...context].length < 4) return null
   if ([...replace].length > MAX_CORRECTION_SPAN_CHARS || [...text].length > MAX_CORRECTION_REPLACEMENT_CHARS) {
     return null
   }
+  const hasCjk = /[\p{Script=Han}]/u.test(replace) || /[\p{Script=Han}]/u.test(text)
+  if (hasCjk && [...replace].length < 2) return null
   if (!/[\p{L}\p{N}]/u.test(text)) return null
   // Never treat user's space/punctuation style as a typo.
   if (replace.replace(/[\s\p{P}]+/gu, '') === text.replace(/[\s\p{P}]+/gu, '')) return null
@@ -266,22 +243,20 @@ function buildCorrectionItem(replace: string, text: string, context: string): Pr
 
   if (!isGenuineTypoCorrection(replace, text)) return null
 
-  // Narrow CJK corrections to the exact erroneous character(s) (e.g. "权为"=>"权威" -> "为"=>"威")
-  // while keeping matchIndex anchored to the full phrase so earlier identical characters aren't hit.
-  const narrowed = narrowCjkCorrection(replace, text)
-  const exactIndex = matchIndex + narrowed.prefix.length
-  const suffix = context.slice(exactIndex + narrowed.replace.length)
-  const deleteChars = [...(narrowed.replace + suffix)].length
+  // Keep the full word/phrase span ("才别字"=>"错别字", "权为"=>"权威") so frontends can
+  // display surrounding word context while striking through only the erroneous character(s).
+  const suffix = context.slice(matchIndex + replace.length)
+  const deleteChars = [...(replace + suffix)].length
   if (deleteChars <= 0 || deleteChars > MAX_CORRECTION_TAIL_CHARS) return null
 
   const item: PredictionItem = {
-    text: narrowed.text,
+    text,
     kind: 'correction',
-    replace: narrowed.replace,
+    replace,
     deleteChars,
   }
   if (suffix) {
-    item.commitText = narrowed.text + suffix
+    item.commitText = text + suffix
   }
   return item
 }
