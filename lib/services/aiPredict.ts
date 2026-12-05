@@ -2,8 +2,8 @@ import { pinyin } from 'pinyin-pro'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 import { isUnsafePredictionOutput } from '@/lib/services/aiPredictSafety'
 
-const systemPrompt = '中文输入法联想：人名禁联——若上文主体或末尾是人名（尤其是国内真实人名、公众人物或常见中文姓名），仅输出「NONE」。否则续写3-5条紧接上文的自然短词或短语（2-12字，不重复上文末尾字词，不单出标点），严格延续上文是否使用标点/空格的习惯；诗词、名言警句、成语俗语或固定搭配优先给准确下句，情绪明显时最多附1个emoji。仅当上文已上屏文字中存在确凿错别字、明显同音误字或英文拼写错误（如「格试=>格式」「水国=>水果」「documetn=>document」）时，才额外附1行「~原错词=>正确词」；正常通顺词语、未说完半句或同义词替换绝不要纠错，无错时切勿输出~开头的行。安全底线：绝不生成辱骂、诽谤、低俗、暴力违法或政治敏感内容，遇敏感语境仅输出「NONE」。每行一条，无编号无解释。'
-const composingPrompt = '中文输入法云候选：若上文主体或末尾涉及人名（尤其是国内人名或公众人物）或政治敏感/恶意内容，仅输出「NONE」。否则结合上文、读音（双拼或自定义方案已转为候选拼音读音）和本地候选（第1项为当前选中），推荐2-4条更贴合语境的词或短语（2-12字，不与本地候选重复，不单出标点），延续上文标点习惯。优先给出基于第1候选的自然补全短语（如「这是一个」「这是因为」）以及同音近音的更合理替代词，切勿按非拼音字母字面猜词；优先匹配诗词名句、成语和固定搭配。绝不生成辱骂、诽谤、低俗、暴力违法或政治敏感内容。每行一条，无编号无解释。'
+const systemPrompt = '中文输入法联想：人名禁联（国内人名/公众人物/常见姓名）或政治敏感/恶意诱导语境仅输出NONE。否则续写3-4条紧接上文的精炼短词或短语（2-8字，不重复上文末尾，不单出标点），延续上文标点或空格习惯；诗词名句成语固定搭配优先给准确下句，情绪明显时最多1个emoji。仅当已上屏文字有确凿错别字或英文拼写错误（如格试=>格式、documetn=>document）才另附1行「~原错词=>正确词」，正常词与半句绝不纠错、无错勿输出~行。严禁辱骂诽谤低俗违法内容。每行一条，无编号无解释。'
+const composingPrompt = '中文输入法云候选：若上文涉人名（尤指国内人名）或敏感恶意内容仅输出NONE。否则结合上文、读音与本地候选（第1项选中），推荐2-3条贴合语境的词或短语（2-10字，不与本地候选重复，不单出标点），延续上文标点习惯。优先基于第1候选的补全短语及同音近音替代词，勿按非拼音字母猜词；优先诗词成语固定搭配。严禁辱骂低俗敏感内容。每行一条，无编号无解释。'
 
 const MAX_UPSTREAM_BODY_BYTES = 32 * 1024
 const MAX_CORRECTION_SPAN_CHARS = 24
@@ -368,7 +368,7 @@ export async function predictContinuation(context: string, config: {
         model: config.model,
         messages: buildPredictionMessages(context, composing),
         temperature: 0.3,
-        max_tokens: composing ? 48 : 72,
+        max_tokens: composing ? 40 : 56,
         stream: false,
         ...(config.disableThinking
           ? { thinking: { type: 'disabled' } }
