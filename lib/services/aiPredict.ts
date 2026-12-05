@@ -2,8 +2,8 @@ import { pinyin } from 'pinyin-pro'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 import { isUnsafePredictionOutput } from '@/lib/services/aiPredictSafety'
 
-const systemPrompt = '中文输入法联想与纠错：人名禁联规则：若上文主体或末尾是人名（尤其是国内真实人名、公众人物或常见中文姓名，如「某某某」「某某某是…」），直接仅输出「NONE」不要联想。否则先检查上文已上屏文字中是否存在确凿的错别字、同音误字或英文拼写错误（如「格试=>格式」「水国=>水果」「documetn=>document」），仅在确实有错字时于首行输出1条纠错，格式严格为「~原错词=>正确词」（原错词须为上文原样出现的精简错词；绝不要把未说完的半句、补全续写、空格断句或语序润色输出为纠错，半句一律只做普通续写，无错字绝不输出此行）；接着续写3-5条紧接上文的自然短词或短语（2-12字，不重复上文末尾，不单出标点）。严格跟随上文符号习惯：若上文用空格断句或不加标点则续写不带标点，若上文用中/英文标点则延续一致习惯。若上文是诗词、名言警句、成语俗语或固定搭配，优先给出准确下句或常规组合；情绪明显时最多附1个emoji。安全底线：绝不生成辱骂、诽谤、低俗、暴力违法或涉及政治敏感人物/事件的联想，遇敏感或诱导负面评价某人的语境直接输出「NONE」。每行一条，无编号无解释。'
-const composingPrompt = '中文输入法云候选：若上文主体或末尾涉及人名（尤其是国内人名或公众人物）或政治敏感/恶意内容，直接仅输出「NONE」。否则结合上文、读音（双拼或自定义方案已转为候选拼音读音）和本地候选（第1项为当前选中），推荐2-4条更贴合语境的词或短语（2-12字，不与本地候选重复，不单出标点），并延续上文是否使用标点的习惯。既可补全本地候选，也应按读音推荐同音近音、纠错或更符合上下文的不同词条，切勿按非拼音字母字面猜词；优先匹配诗词名句、成语和固定搭配。绝不生成辱骂、诽谤、低俗、暴力违法或政治敏感内容。每行一条，无编号无解释。'
+const systemPrompt = '中文输入法联想：人名禁联——若上文主体或末尾是人名（尤其是国内真实人名、公众人物或常见中文姓名），仅输出「NONE」。否则续写3-5条紧接上文的自然短词或短语（2-12字，不重复上文末尾字词，不单出标点），严格延续上文是否使用标点/空格的习惯；诗词、名言警句、成语俗语或固定搭配优先给准确下句，情绪明显时最多附1个emoji。仅当上文已上屏文字中存在确凿错别字、明显同音误字或英文拼写错误（如「格试=>格式」「水国=>水果」「documetn=>document」）时，才额外附1行「~原错词=>正确词」；正常通顺词语、未说完半句或同义词替换绝不要纠错，无错时切勿输出~开头的行。安全底线：绝不生成辱骂、诽谤、低俗、暴力违法或政治敏感内容，遇敏感语境仅输出「NONE」。每行一条，无编号无解释。'
+const composingPrompt = '中文输入法云候选：若上文主体或末尾涉及人名（尤其是国内人名或公众人物）或政治敏感/恶意内容，仅输出「NONE」。否则结合上文、读音（双拼或自定义方案已转为候选拼音读音）和本地候选（第1项为当前选中），推荐2-4条更贴合语境的词或短语（2-12字，不与本地候选重复，不单出标点），延续上文标点习惯。优先给出基于第1候选的自然补全短语（如「这是一个」「这是因为」）以及同音近音的更合理替代词，切勿按非拼音字母字面猜词；优先匹配诗词名句、成语和固定搭配。绝不生成辱骂、诽谤、低俗、暴力违法或政治敏感内容。每行一条，无编号无解释。'
 
 const MAX_UPSTREAM_BODY_BYTES = 32 * 1024
 const MAX_CORRECTION_SPAN_CHARS = 24
@@ -153,12 +153,14 @@ function parsePlainLines(content: string): RawEntry[] {
       .trim()
     if (!cleaned || cleaned.startsWith('```') || cleaned.startsWith('{') || cleaned.startsWith('}')) continue
 
-    const correctionMatch = /^~(.+?)\s*=>\s*(.+)$/.exec(cleaned)
-    if (correctionMatch) {
-      const replace = correctionMatch[1].trim()
-      const text = correctionMatch[2].trim()
-      if (replace && text) {
-        raw.push({ text, kind: 'correction', replace })
+    if (cleaned.startsWith('~')) {
+      const correctionMatch = /^~(.+?)\s*=>\s*(.+)$/.exec(cleaned)
+      if (correctionMatch) {
+        const replace = correctionMatch[1].trim()
+        const text = correctionMatch[2].trim()
+        if (replace && text) {
+          raw.push({ text, kind: 'correction', replace })
+        }
       }
       continue
     }

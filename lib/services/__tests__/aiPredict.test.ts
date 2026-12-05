@@ -200,8 +200,12 @@ describe('parsePrediction', () => {
       { text: '瓜', kind: 'word' },
     ])
 
-    // Suppressed sentinel (e.g. person-name refusal) returns empty
+    // Suppressed sentinel (e.g. person-name refusal) returns empty, and stray ~NONE lines are ignored
     expect(parsePrediction('NONE', '林建国是')).toEqual([])
     expect(parsePrediction('none\n', '王伟')).toEqual([])
+    expect(parsePrediction('~NONE\n不错\n晴朗', '今天天气')).toEqual([
+      { text: '不错', kind: 'word' },
+      { text: '晴朗', kind: 'word' },
+    ])
   })
 })
