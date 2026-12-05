@@ -208,11 +208,11 @@ describe('POST /api/ai/predict', () => {
     expect(JSON.parse(String(init?.body))).toEqual({
       model: env.AI_PREDICT_MODEL,
       messages: [
-        { role: 'system', content: expect.stringMatching(/3-5条.*2-8字.*每行一条/) },
+        { role: 'system', content: expect.stringMatching(/3-5条.*诗词.*名言警句.*每行一条/) },
         { role: 'user', content: boundaryContext },
       ],
       temperature: 0.3,
-      max_tokens: 48,
+      max_tokens: 56,
       stream: false,
     })
   })
@@ -253,12 +253,12 @@ describe('POST /api/ai/predict', () => {
       messages: [
         {
           role: 'system',
-          content: expect.stringMatching(/第1候选.*2-4条.*2-10字.*每行一条/),
+          content: expect.stringMatching(/第1候选.*2-4条.*诗词名句.*每行一条/),
         },
         { role: 'user', content: `上文:无\n编码:${composing.input}\n候选:1.今天(jin tian) 2.金田(jin tian)` },
       ],
       temperature: 0.3,
-      max_tokens: 36,
+      max_tokens: 44,
       stream: false,
     })
   })

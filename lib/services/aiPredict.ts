@@ -1,7 +1,7 @@
 import { pinyin } from 'pinyin-pro'
 
-const systemPrompt = '中文输入法联想：续写3-5条紧接上文的自然短词或短语（2-8字，不重复上文末尾，不写长句，不单出标点）。优先直接衔接词句，仅当必须断句时才带标点加内容；情绪明显时最多附1个emoji。每行一条，无编号无解释。'
-const composingPrompt = '中文输入法云候选：以第1候选为主要起点，结合上文和编码补全2-4条更长自然的词或短语（2-10字，必须以列表中某候选开头且更长，不单出标点）。每行一条，无编号无解释。'
+const systemPrompt = '中文输入法联想：续写3-5条紧接上文的自然短词或短语（2-12字，不重复上文末尾，不单出标点）。若上文是诗词、名言警句、成语俗语或固定搭配，优先给出准确下句或常规组合；日常语境优先直接衔接短词（2-8字），仅在必须断句时带标点加内容，情绪明显时最多附1个emoji。每行一条，无编号无解释。'
+const composingPrompt = '中文输入法云候选：以第1候选为主要起点，结合上文和编码补全2-4条更长自然的词或短语（2-12字，必须以列表中某候选开头且更长，不单出标点）。优先匹配诗词名句、成语俗语和固定搭配，其次给出高频日常补全。每行一条，无编号无解释。'
 
 export interface PredictionComposition {
   input: string
@@ -152,7 +152,7 @@ export async function predictContinuation(context: string, config: {
         model: config.model,
         messages: buildPredictionMessages(context, composing),
         temperature: 0.3,
-        max_tokens: composing ? 36 : 48,
+        max_tokens: composing ? 44 : 56,
         stream: false,
         ...(config.disableThinking
           ? { thinking: { type: 'disabled' } }
