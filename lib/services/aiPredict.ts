@@ -1,8 +1,7 @@
 import { pinyin } from 'pinyin-pro'
 
-const punctuationGuidance = '不要只输出标点；需要自然断句时，把标点和后面的内容一起给出，例如「，怎么了」或「，好的」。'
-const systemPrompt = '你是中文输入法的词语联想引擎。预测紧接上文的 3–5 项自然续写，按可能性排序。只输出新增的词(w)或短语(p)，通常 2–8 个汉字，最多 12 个字；不要重复上文末尾，不要写完整句子。仅在情绪明显且合适时给出至多 1 个表情(e)。' + punctuationGuidance + '严格输出 JSON：{"items":[{"t":"文本","k":"w|p|e"}]}。'
-const composingPrompt = '你是中文输入法的云候选引擎。候选列表第 1 项是当前选中候选，优先以它为起点，结合上文、编码和全拼补全；其余候选仅作次要参考。给出 2–4 个自然的中文词(w)或短语(p)，每项 2–10 个字，必须以列表中的某个候选开头并比它更长。比如选中「开会」时可给出「开会讨论」「开会时间」。' + punctuationGuidance + '按可能性排序，严格输出 JSON：{"items":[{"t":"文本","k":"w|p"}]}。'
+const systemPrompt = '中文输入法联想：续写3-5条紧接上文的自然短词或短语（2-8字，不重复上文末尾，不写长句，不单出标点，可带标点加内容如「，怎么了」；情绪明显时最多附1个emoji）。每行一条，无编号无解释。'
+const composingPrompt = '中文输入法云候选：以第1候选为主要起点，结合上文和编码补全2-4条更长自然的词或短语（2-10字，必须以列表中某候选开头且更长，不单出标点）。每行一条，无编号无解释。'
 
 export interface PredictionComposition {
   input: string
@@ -21,6 +20,8 @@ const kinds = new Map<string, PredictionItem['kind']>([
   ['e', 'emoji'],
 ])
 
+const COMPOSING_PROMPT_CANDIDATE_LIMIT = 3
+
 export function toTonelessPinyin(text: string): string {
   return pinyin(text, { toneType: 'none', type: 'array' }).join(' ')
 }
@@ -28,11 +29,12 @@ export function toTonelessPinyin(text: string): string {
 export function buildPredictionMessages(context: string, composing?: PredictionComposition) {
   if (composing) {
     const candidates = composing.candidates
-      .map((candidate, index) => `${index + 1}. ${candidate}（${toTonelessPinyin(candidate)}）`)
+      .slice(0, COMPOSING_PROMPT_CANDIDATE_LIMIT)
+      .map((candidate, index) => `${index + 1}.${candidate}(${toTonelessPinyin(candidate)})`)
       .join(' ')
     return [
       { role: 'system', content: composingPrompt },
-      { role: 'user', content: `上文：${context || '（无）'}\n编码：${composing.input}\n候选：${candidates}` },
+      { role: 'user', content: `上文:${context || '无'}\n编码:${composing.input}\n候选:${candidates}` },
     ] as const
   }
   return [
@@ -68,20 +70,58 @@ function firstJsonObject(content: string): unknown {
   return null
 }
 
+function inferLineKind(text: string): PredictionItem['kind'] | null {
+  if (/[\p{L}\p{N}]/u.test(text)) {
+    return [...text].length <= 4 ? 'word' : 'phrase'
+  }
+  if (/\p{Extended_Pictographic}/u.test(text) && !/^[\p{P}\s]+$/u.test(text)) {
+    return 'emoji'
+  }
+  return null
+}
+
+function parsePlainLines(content: string): { t: string; k: PredictionItem['kind'] }[] {
+  const trimmed = content.trim()
+  if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[')) return []
+  const raw: { t: string; k: PredictionItem['kind'] }[] = []
+  for (const line of trimmed.split(/\r?\n/)) {
+    const cleaned = line
+      .trim()
+      .replace(/^(?:\d+[.、)）]\s*|[-*•]\s+)/, '')
+      .trim()
+    if (!cleaned || cleaned.startsWith('```') || cleaned.startsWith('{') || cleaned.startsWith('}')) continue
+    const kind = inferLineKind(cleaned)
+    if (!kind) continue
+    raw.push({ t: cleaned, k: kind })
+  }
+  return raw
+}
+
 export function parsePrediction(content: unknown, context: string, candidates?: readonly string[]): PredictionItem[] {
   if (typeof content !== 'string') return []
   const data = firstJsonObject(content)
-  if (!isRecord(data) || !Array.isArray(data.items)) return []
+  const jsonItems = isRecord(data) && Array.isArray(data.items) ? data.items : null
+  const entries: { text: string; kind: PredictionItem['kind'] }[] = []
+
+  if (jsonItems) {
+    for (const item of jsonItems) {
+      if (!isRecord(item) || typeof item.t !== 'string' || typeof item.k !== 'string') continue
+      const kind = kinds.get(item.k)
+      if (!kind) continue
+      entries.push({ text: item.t.trim(), kind })
+    }
+  } else {
+    for (const item of parsePlainLines(content)) {
+      entries.push({ text: item.t, kind: item.k })
+    }
+  }
 
   const items: PredictionItem[] = []
   const seen = new Set([context, ...(candidates ?? [])])
   const limit = candidates ? 4 : 5
   const maxLength = candidates ? 40 : 20
-  for (const item of data.items) {
-    if (!isRecord(item) || typeof item.t !== 'string' || typeof item.k !== 'string') continue
-    const text = item.t.trim()
-    const kind = kinds.get(item.k)
-    if (!kind || !text || !text.isWellFormed() || [...text].length > maxLength || seen.has(text)) continue
+  for (const { text, kind } of entries) {
+    if (!text || !text.isWellFormed() || [...text].length > maxLength || seen.has(text)) continue
     if (kind === 'emoji' ? /^[\p{P}\s]+$/u.test(text) : !/[\p{L}\p{N}]/u.test(text)) continue
     if (candidates && (kind === 'emoji' || !candidates.some(candidate => text.startsWith(candidate)))) continue
     seen.add(text)
@@ -112,7 +152,7 @@ export async function predictContinuation(context: string, config: {
         model: config.model,
         messages: buildPredictionMessages(context, composing),
         temperature: 0.3,
-        max_tokens: composing ? 72 : 96,
+        max_tokens: composing ? 36 : 48,
         stream: false,
         ...(config.disableThinking
           ? { thinking: { type: 'disabled' } }

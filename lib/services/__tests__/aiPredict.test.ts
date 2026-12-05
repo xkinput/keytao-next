@@ -95,7 +95,26 @@ describe('parsePrediction', () => {
     ])
   })
 
-  it.each([null, 'no JSON', '{"items": [', '{"items": {}}'])('returns no items for invalid content %j', content => {
+  it('parses compact newline-delimited output, strips list prefixes, drops bare punctuation, and infers kinds', () => {
+    const content = [
+      '1. ，你呢？',
+      '2、公司',
+      '- 顺便透透气',
+      '，',
+      '。',
+      '😊',
+      '公司',
+    ].join('\n')
+
+    expect(parsePrediction(content, '上文')).toEqual([
+      { text: '，你呢？', kind: 'word' },
+      { text: '公司', kind: 'word' },
+      { text: '顺便透透气', kind: 'phrase' },
+      { text: '😊', kind: 'emoji' },
+    ])
+  })
+
+  it.each([null, '', '   ', '，\n。', '{"items": [', '{"items": {}}'])('returns no items for invalid content %j', content => {
     expect(parsePrediction(content, '上文')).toEqual([])
   })
 })
