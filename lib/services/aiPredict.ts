@@ -289,6 +289,29 @@ function buildCorrectionItem(replace: string, text: string, context: string): Pr
 
 const SUPPRESSED_SENTINEL_PATTERN = /^(?:none|null|empty|无|无需联想)$/i
 
+function stripContextTailOverlap(text: string, context: string): string {
+  const ctxChars = [...context]
+  const txtChars = [...text]
+  const maxOverlap = Math.min(ctxChars.length, txtChars.length, 16)
+  for (let overlap = maxOverlap; overlap >= 2; overlap--) {
+    let matches = true
+    for (let i = 0; i < overlap; i++) {
+      if (ctxChars[ctxChars.length - overlap + i] !== txtChars[i]) {
+        matches = false
+        break
+      }
+    }
+    if (matches) {
+      const rest = txtChars.slice(overlap).join('')
+      if (!rest) return ''
+      // Avoid gluing ASCII words if stripping an English suffix leaves a leading space.
+      if (/^\s+[a-zA-Z0-9]/.test(rest)) return ''
+      return rest.trim()
+    }
+  }
+  return text
+}
+
 export function parsePrediction(content: unknown, context: string, candidates?: readonly string[]): PredictionItem[] {
   if (typeof content !== 'string') return []
   const trimmedWhole = content.trim()
@@ -328,14 +351,18 @@ export function parsePrediction(content: unknown, context: string, candidates?: 
       }
       continue
     }
-    if (!text || !text.isWellFormed() || containsControlCharacters(text)
-        || SUPPRESSED_SENTINEL_PATTERN.test(text)
-        || [...text].length > maxLength || seen.has(text)) continue
-    if (kind === 'emoji' ? /^[\p{P}\s]+$/u.test(text) : !/[\p{L}\p{N}]/u.test(text)) continue
+    let candidateText = text
+    if (!candidates && kind !== 'emoji' && context) {
+      candidateText = stripContextTailOverlap(candidateText, context)
+    }
+    if (!candidateText || !candidateText.isWellFormed() || containsControlCharacters(candidateText)
+        || SUPPRESSED_SENTINEL_PATTERN.test(candidateText)
+        || [...candidateText].length > maxLength || seen.has(candidateText)) continue
+    if (kind === 'emoji' ? /^[\p{P}\s]+$/u.test(candidateText) : !/[\p{L}\p{N}]/u.test(candidateText)) continue
     if (candidates && kind === 'emoji') continue
-    if (isUnsafePredictionOutput(text, context)) continue
-    seen.add(text)
-    items.push({ text, kind })
+    if (isUnsafePredictionOutput(candidateText, context)) continue
+    seen.add(candidateText)
+    items.push({ text: candidateText, kind })
     if (items.length === limit) break
   }
 

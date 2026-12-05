@@ -220,4 +220,23 @@ describe('parsePrediction', () => {
       { text: '晴朗', kind: 'word' },
     ])
   })
+
+  it('drops exact tail repeats and trims overlapping CJK tail prefixes in post-commit mode', () => {
+    const content = [
+      '检测内容',
+      '内容安全',
+      '是否合规',
+      '内容',
+    ].join('\n')
+    expect(parsePrediction(content, '我是为了输入一段内容检测检测内容')).toEqual([
+      { text: '安全', kind: 'word' },
+      { text: '是否合规', kind: 'word' },
+    ])
+
+    // Preserves legitimate 1-character reduplication (e.g. "试试看").
+    expect(parsePrediction('试看\n一下', '我去试')).toEqual([
+      { text: '试看', kind: 'word' },
+      { text: '一下', kind: 'word' },
+    ])
+  })
 })
