@@ -26,6 +26,7 @@ import { useAPI, apiRequest } from '@/lib/hooks/useSWR'
 import { useUIStore } from '@/lib/store/ui'
 import { useAuthStore } from '@/lib/store/auth'
 import { usePageFilterStore } from '@/lib/store/pageFilter'
+import { ADMIN_BATCH_STATUS } from '@/lib/constants/adminBatchStatus'
 import type { PhraseType } from '@/lib/constants/phraseTypes'
 import type { BatchAiReviewItem } from '@/lib/types/batchAiReview'
 import type { BatchReviewTier } from '@/lib/services/batchAiReviewService'
@@ -123,7 +124,13 @@ interface BatchReviewData {
   reviewedFromContentVersion?: number
 }
 
-type ReviewBatchList = { batches: Array<Pick<BatchDetail, 'id' | 'createAt'>> }
+type ReviewBatchNavigation = {
+  prevId: string | null
+  nextId: string | null
+  position: number
+  total: number
+  reviewStatus: keyof typeof ADMIN_BATCH_STATUS
+}
 
 interface BulkReviewTarget {
   itemIds: number[]
@@ -308,7 +315,6 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
   const miaoProgress = typeof checkingTarget === 'object' ? checkingTarget : null
   const activeReview = reviewTarget && reviewTarget.batchId === resolvedParams.id ? reviewTarget : null
   const contentVersion = batchDataForReview?.contentVersion
-  const batchCreatedAt = batchDataForReview?.createAt
   const canFinalize = !error && !reviewSyncError && batchDataForReview?.id === resolvedParams.id &&
     batchDataForReview.status === 'Submitted' && batchDataForReview.reviewProgress?.canFinalize
   const finalizationKey = `${resolvedParams.id}:${contentVersion}`
@@ -329,14 +335,11 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
   }, [batchDataForReview?.pullRequests, reviewSnapshot])
 
   const batchStatus = batch?.batch.status
-  const { data: batchList, mutate: mutateBatchList } = useAPI<ReviewBatchList>(
-    batchStatus ? `/api/admin/batches?status=${batchStatus}` : null,
-    { withAuth: true }
+  const { data: batchNavigation } = useAPI<ReviewBatchNavigation>(
+    batchStatus ? `/api/admin/batches?status=${batchStatus}&anchorId=${resolvedParams.id}` : null,
+    { withAuth: true, keepPreviousData: false }
   )
-  const navList = batchList?.batches ?? []
-  const currentIndex = navList.findIndex(b => b.id === resolvedParams.id)
-  const prevId = currentIndex > 0 ? navList[currentIndex - 1].id : null
-  const nextId = currentIndex >= 0 && currentIndex < navList.length - 1 ? navList[currentIndex + 1].id : null
+  const { prevId, nextId } = batchNavigation ?? {}
 
   const refreshPreview = useCallback(() => {
     const url = `/api/batches/${resolvedParams.id}/preview`
@@ -650,7 +653,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
 
   const finalizeReview = useCallback(async () => {
     const reviewerId = useAuthStore.getState().user?.id
-    if (!canFinalize || !batchCreatedAt || contentVersion === undefined || !reviewerId ||
+    if (!canFinalize || contentVersion === undefined || !reviewerId ||
       isValidating || activeReview || reviewInFlight.current || reviewQueue.current) return
 
     attemptedFinalization.current = finalizationKey
@@ -663,17 +666,16 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
         body: { expectedContentVersion: contentVersion },
         withAuth: true,
       })
-      const pending = await apiRequest<ReviewBatchList>('/api/admin/batches?status=Submitted').catch(() => undefined)
+      const pending = await apiRequest<ReviewBatchNavigation>(
+        `/api/admin/batches?status=Submitted&anchorId=${resolvedParams.id}`
+      ).catch(() => undefined)
       if (window.location.pathname !== `/admin/batches/${resolvedParams.id}` ||
         useAuthStore.getState().user?.id !== reviewerId) return
 
-      if (pending) void mutateBatchList(pending, { revalidate: false }).catch(() => undefined)
-      const nextBatch = pending?.batches.find(candidate => candidate.createAt > batchCreatedAt ||
-        (candidate.createAt === batchCreatedAt && candidate.id > resolvedParams.id))
       setUnconfirmedReviews(current => current?.batchId === resolvedParams.id ? null : current)
       toast.success('逐条审核结果已提交')
-      if (nextBatch) {
-        router.replace(`/admin/batches/${nextBatch.id}`)
+      if (pending?.nextId) {
+        router.replace(`/admin/batches/${pending.nextId}`)
       } else {
         usePageFilterStore.getState().setFilter('/admin/batches', 'Submitted')
         router.replace('/admin/batches')
@@ -689,7 +691,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
       reviewInFlight.current = false
       setFinalizing(false)
     }
-  }, [activeReview, batchCreatedAt, canFinalize, contentVersion, finalizationKey, isValidating, mutate, mutateBatchList, resolvedParams.id, router])
+  }, [activeReview, canFinalize, contentVersion, finalizationKey, isValidating, mutate, resolvedParams.id, router])
 
   useEffect(() => {
     if (canFinalize && !needsReviewConfirmation && !isValidating && !reviewBusy && !activeReview && attemptedFinalization.current !== finalizationKey) {
@@ -770,27 +772,6 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
     }
   }
 
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'Submitted':
-        return 'primary'
-      case 'Approved':
-        return 'success'
-      case 'Rejected':
-        return 'danger'
-      default:
-        return 'default'
-    }
-  }
-
-  const getStatusText = (status: string) => {
-    const map: Record<string, string> = {
-      Submitted: '待审核',
-      Approved: '已批准',
-      Rejected: '已拒绝'
-    }
-    return map[status] || status
-  }
 
   if (isLoading && !batch) {
     return (
@@ -823,6 +804,11 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
 
   const batchData = batch.batch
   const canReview = batchData.status === 'Submitted'
+  const reviewStatus = batchNavigation?.reviewStatus ??
+    (batchData.status === 'Approved' || batchData.status === 'Rejected' ? 'Reviewed' : batchData.status)
+  const approvedCount = batchData.pullRequests.filter(item => item.status === 'Approved').length
+  const rejectedCount = batchData.pullRequests.filter(item => item.status === 'Rejected').length
+  const pendingCount = batchData.pullRequests.length - approvedCount - rejectedCount
   const pendingReviewCount = batchData.reviewProgress.pendingCount
   const canAskMiao = batchData.status !== 'Approved' && batchData.pullRequests.some(item => !item.appliedAt)
   const hasConflicts = batchData.pullRequests.some(pr => pr.conflictInfo?.hasConflict ?? pr.hasConflict)
@@ -1033,9 +1019,9 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
             >
               下一个 →
             </Button>
-            {navList.length > 0 && currentIndex >= 0 && (
+            {batchNavigation && batchNavigation.total > 0 && (
               <span className="text-small text-default-400">
-                {currentIndex + 1} / {navList.length}
+                {batchNavigation.position} / {batchNavigation.total}
               </span>
             )}
           </div>
@@ -1049,10 +1035,10 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
                       {batchData.description || '未命名批次'}
                     </h2>
                     <Chip
-                      color={getStatusColor(batchData.status)}
+                      color={ADMIN_BATCH_STATUS[reviewStatus].color}
                       variant="flat"
                     >
-                      {getStatusText(batchData.status)}
+                      {ADMIN_BATCH_STATUS[reviewStatus].label}
                     </Chip>
                     {hasConflicts && (
                       <Chip color="warning" variant="flat" startContent={<AlertTriangle className="w-3 h-3" />}>
@@ -1061,6 +1047,11 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
                     )}
                   </div>
                   <div className="space-y-1 text-small text-default-500">
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      <span className="text-success">通过 {approvedCount}</span>
+                      <span className="text-danger">拒绝 {rejectedCount}</span>
+                      {pendingCount > 0 && <span>待审核 {pendingCount}</span>}
+                    </div>
                     <p>
                       创建者: {batchData.creator.nickname || batchData.creator.name}
                     </p>
