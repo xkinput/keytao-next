@@ -119,19 +119,31 @@ describe('parsePrediction', () => {
     expect(parsePrediction(content, '上文')).toEqual([])
   })
 
-  it('parses typo corrections at the tail and mid-sentence, placing correction first', () => {
+  it('parses typo corrections at the tail and mid-sentence, narrowing CJK spans to the wrong char and placing correction first', () => {
     const tailContent = ['~吃反=>吃饭', '吧', '去'].join('\n')
     expect(parsePrediction(tailContent, '我今天去吃反')).toEqual([
-      { text: '吃饭', kind: 'correction', replace: '吃反', deleteChars: 2 },
+      { text: '饭', kind: 'correction', replace: '反', deleteChars: 1 },
       { text: '吧', kind: 'word' },
       { text: '去', kind: 'word' },
     ])
 
     const midContent = ['顺便检查下', '~格试=>格式', '有没有问题'].join('\n')
     expect(parsePrediction(midContent, '这个接口的返回格试不太对')).toEqual([
-      { text: '格式', kind: 'correction', replace: '格试', deleteChars: 5, commitText: '格式不太对' },
+      { text: '式', kind: 'correction', replace: '试', deleteChars: 4, commitText: '式不太对' },
       { text: '顺便检查下', kind: 'phrase' },
       { text: '有没有问题', kind: 'phrase' },
+    ])
+
+    // Anchors on the full phrase so an earlier identical character ("为") is never hit.
+    expect(parsePrediction('~权为=>权威\n霸道', '为了测试 chrome太权为了')).toEqual([
+      { text: '威', kind: 'correction', replace: '为', deleteChars: 2, commitText: '威了' },
+      { text: '霸道', kind: 'word' },
+    ])
+
+    // Keeps full English word for readability.
+    expect(parsePrediction('~documetn=>document\ntomorrow', 'send documetn now')).toEqual([
+      { text: 'document', kind: 'correction', replace: 'documetn', deleteChars: 12, commitText: 'document now' },
+      { text: 'tomorrow', kind: 'phrase' },
     ])
   })
 

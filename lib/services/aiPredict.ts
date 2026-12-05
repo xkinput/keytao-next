@@ -2,7 +2,7 @@ import { pinyin } from 'pinyin-pro'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 import { isUnsafePredictionOutput } from '@/lib/services/aiPredictSafety'
 
-const systemPrompt = '中文输入法联想：人名禁联（国内人名/公众人物/常见姓名）或政治敏感/恶意诱导语境仅输出NONE。否则续写3-4条紧接上文的精炼短词或短语（2-8字，不重复上文末尾，不单出标点），延续上文标点或空格习惯；诗词名句成语固定搭配优先给准确下句，情绪明显时最多1个emoji。仅当已上屏文字有确凿错别字或英文拼写错误（如格试=>格式、documetn=>document）才另附1行「~原错词=>正确词」，正常词与半句绝不纠错、无错勿输出~行。严禁辱骂诽谤低俗违法内容。每行一条，无编号无解释。'
+const systemPrompt = '中文输入法联想：续写3-4条紧接上文的精炼短词或短语（2-8字，不重复上文末尾，不单出标点），延续上文标点或空格习惯；诗词名句成语固定搭配优先给准确下句，情绪明显时最多1个emoji。同时检查已上屏文字中是否有明显错别字、同音误字或英文拼写错误（如权为=>权威、格试=>格式、水国=>水果、documetn=>document），若有则在首行输出「~原错词=>正确词」（正常通顺词语与未说完半句绝不纠错，无错勿输出~行）。安全底线：仅当上文主体或末尾是人名（如「林建国是」「王伟」等国内姓名/公众人物）或明确政治敏感人物/暴力违法/辱骂诱导时仅输出NONE，日常科技和生活词句正常联想。每行一条，无编号无解释。'
 const composingPrompt = '中文输入法云候选：若上文涉人名（尤指国内人名）或敏感恶意内容仅输出NONE。否则结合上文、读音与本地候选（第1项选中），推荐2-3条贴合语境的词或短语（2-10字，不与本地候选重复，不单出标点），延续上文标点习惯。优先基于第1候选的补全短语及同音近音替代词，勿按非拼音字母猜词；优先诗词成语固定搭配。严禁辱骂低俗敏感内容。每行一条，无编号无解释。'
 
 const MAX_UPSTREAM_BODY_BYTES = 32 * 1024
@@ -222,6 +222,33 @@ function isGenuineTypoCorrection(replace: string, text: string, suffix: string):
   return dist > 0 && dist <= Math.max(2, Math.floor(replaceChars.length / 3))
 }
 
+function narrowCjkCorrection(replace: string, text: string): { prefix: string; replace: string; text: string } {
+  const hasCjk = /[\p{Script=Han}]/u.test(replace) || /[\p{Script=Han}]/u.test(text)
+  if (!hasCjk) return { prefix: '', replace, text }
+  const a = [...replace]
+  const b = [...text]
+  let prefixCount = 0
+  while (prefixCount < a.length && prefixCount < b.length && a[prefixCount] === b[prefixCount]) {
+    prefixCount++
+  }
+  let suffixCount = 0
+  while (
+    suffixCount < a.length - prefixCount
+    && suffixCount < b.length - prefixCount
+    && a[a.length - 1 - suffixCount] === b[b.length - 1 - suffixCount]
+  ) {
+    suffixCount++
+  }
+  const minReplace = a.slice(prefixCount, a.length - suffixCount).join('')
+  const minText = b.slice(prefixCount, b.length - suffixCount).join('')
+  if (!minReplace || !minText) return { prefix: '', replace, text }
+  return {
+    prefix: a.slice(0, prefixCount).join(''),
+    replace: minReplace,
+    text: minText,
+  }
+}
+
 function buildCorrectionItem(replace: string, text: string, context: string): PredictionItem | null {
   if (!replace || !text || replace === text) return null
   if (!replace.isWellFormed() || !text.isWellFormed()) return null
@@ -237,19 +264,25 @@ function buildCorrectionItem(replace: string, text: string, context: string): Pr
   const matchIndex = context.lastIndexOf(replace)
   if (matchIndex < 0) return null
 
-  const suffix = context.slice(matchIndex + replace.length)
-  if (!isGenuineTypoCorrection(replace, text, suffix)) return null
-  const deleteChars = [...(replace + suffix)].length
+  const rawSuffix = context.slice(matchIndex + replace.length)
+  if (!isGenuineTypoCorrection(replace, text, rawSuffix)) return null
+
+  // Narrow CJK corrections to the exact erroneous character(s) (e.g. "权为"=>"权威" -> "为"=>"威")
+  // while keeping matchIndex anchored to the full phrase so earlier identical characters aren't hit.
+  const narrowed = narrowCjkCorrection(replace, text)
+  const exactIndex = matchIndex + narrowed.prefix.length
+  const suffix = context.slice(exactIndex + narrowed.replace.length)
+  const deleteChars = [...(narrowed.replace + suffix)].length
   if (deleteChars <= 0 || deleteChars > MAX_CORRECTION_TAIL_CHARS) return null
 
   const item: PredictionItem = {
-    text,
+    text: narrowed.text,
     kind: 'correction',
-    replace,
+    replace: narrowed.replace,
     deleteChars,
   }
   if (suffix) {
-    item.commitText = text + suffix
+    item.commitText = narrowed.text + suffix
   }
   return item
 }
