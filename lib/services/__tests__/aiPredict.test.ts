@@ -173,5 +173,9 @@ describe('parsePrediction', () => {
     expect(parsePrediction('逼\n瓜', '这个人真傻')).toEqual([
       { text: '瓜', kind: 'word' },
     ])
+
+    // Suppressed sentinel (e.g. person-name refusal) returns empty
+    expect(parsePrediction('NONE', '林建国是')).toEqual([])
+    expect(parsePrediction('none\n', '王伟')).toEqual([])
   })
 })

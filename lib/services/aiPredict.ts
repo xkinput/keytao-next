@@ -2,8 +2,8 @@ import { pinyin } from 'pinyin-pro'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 import { isUnsafePredictionOutput } from '@/lib/services/aiPredictSafety'
 
-const systemPrompt = '中文输入法联想与纠错：仅当上文存在确凿的错别字、同音误字或英文拼写错误时，才在首行输出1条纠错，格式严格为「~原错误片段=>修正后片段」（原错误片段须是上文原样出现的精简连续词；切勿把空格断句、正常口语或句尾未说完的字当成错别字，无错绝不输出此行）；接着续写3-5条紧接上文的自然短词或短语（2-12字，不重复上文末尾，不单出标点）。严格跟随上文符号习惯：若上文用空格断句或不加标点则续写不带标点，若上文用中/英文标点则延续一致习惯。若上文是诗词、名言警句、成语俗语或固定搭配，优先给出准确下句或常规组合；情绪明显时最多附1个emoji。安全底线：绝不生成辱骂、诽谤、低俗、暴力违法或涉及政治敏感人物/事件的联想，遇敏感或诱导负面评价某人的语境仅给中性词或留空。每行一条，无编号无解释。'
-const composingPrompt = '中文输入法云候选：结合上文、当前编码和本地候选（含全拼，第1项为当前选中），推荐2-4条更贴合语境的词或短语（2-12字，不与本地候选重复，不单出标点），并延续上文是否使用标点的习惯。既可补全本地候选，也应主动推荐同音近音、纠错或更符合上下文的不同词条；优先匹配诗词名句、成语和固定搭配。绝不生成辱骂、诽谤、低俗、暴力违法或政治敏感内容。每行一条，无编号无解释。'
+const systemPrompt = '中文输入法联想与纠错：人名禁联规则：若上文主体或末尾是人名（尤其是国内真实人名、公众人物或常见中文姓名，如「某某某」「某某某是…」），直接仅输出「NONE」不要联想。否则先检查上文是否有确凿的错别字、同音误字或英文拼写错误，若有则在首行输出1条纠错，格式严格为「~原错误片段=>修正后片段」（原错误片段须是上文原样出现的精简连续词；切勿把空格断句、正常口语或句尾未说完的字当成错别字，无错绝不输出此行）；接着续写3-5条紧接上文的自然短词或短语（2-12字，不重复上文末尾，不单出标点）。严格跟随上文符号习惯：若上文用空格断句或不加标点则续写不带标点，若上文用中/英文标点则延续一致习惯。若上文是诗词、名言警句、成语俗语或固定搭配，优先给出准确下句或常规组合；情绪明显时最多附1个emoji。安全底线：绝不生成辱骂、诽谤、低俗、暴力违法或涉及政治敏感人物/事件的联想，遇敏感或诱导负面评价某人的语境直接输出「NONE」。每行一条，无编号无解释。'
+const composingPrompt = '中文输入法云候选：若上文主体或末尾涉及人名（尤其是国内人名或公众人物）或政治敏感/恶意内容，直接仅输出「NONE」。否则结合上文、当前编码和本地候选（含全拼，第1项为当前选中），推荐2-4条更贴合语境的词或短语（2-12字，不与本地候选重复，不单出标点），并延续上文是否使用标点的习惯。既可补全本地候选，也应主动推荐同音近音、纠错或更符合上下文的不同词条；优先匹配诗词名句、成语和固定搭配。绝不生成辱骂、诽谤、低俗、暴力违法或政治敏感内容。每行一条，无编号无解释。'
 
 const MAX_UPSTREAM_BODY_BYTES = 32 * 1024
 const MAX_CORRECTION_SPAN_CHARS = 24
@@ -158,8 +158,12 @@ function buildCorrectionItem(replace: string, text: string, context: string): Pr
   return item
 }
 
+const SUPPRESSED_SENTINEL_PATTERN = /^(?:none|null|empty|无|无需联想)$/i
+
 export function parsePrediction(content: unknown, context: string, candidates?: readonly string[]): PredictionItem[] {
   if (typeof content !== 'string') return []
+  const trimmedWhole = content.trim()
+  if (!trimmedWhole || SUPPRESSED_SENTINEL_PATTERN.test(trimmedWhole)) return []
   const data = firstJsonObject(content)
   const jsonItems = isRecord(data) && Array.isArray(data.items) ? data.items : null
   const entries: RawEntry[] = []
@@ -196,6 +200,7 @@ export function parsePrediction(content: unknown, context: string, candidates?: 
       continue
     }
     if (!text || !text.isWellFormed() || containsControlCharacters(text)
+        || SUPPRESSED_SENTINEL_PATTERN.test(text)
         || [...text].length > maxLength || seen.has(text)) continue
     if (kind === 'emoji' ? /^[\p{P}\s]+$/u.test(text) : !/[\p{L}\p{N}]/u.test(text)) continue
     if (candidates && kind === 'emoji') continue

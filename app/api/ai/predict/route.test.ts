@@ -512,10 +512,12 @@ describe('POST /api/ai/predict', () => {
     expect(consumeRateLimit).toHaveBeenCalledWith('ai:predict:rpm:7', { limit: 45, windowMs: 60_000 })
   })
 
-  it('short-circuits politically sensitive and prompt-injection contexts with an empty list', async () => {
-    const political = await post(request({ context: '习近平是' }))
-    expect(political.status).toBe(200)
-    expect(await political.json()).toEqual({ items: [] })
+  it('short-circuits politically sensitive, domestic person names, and prompt-injection contexts with an empty list', async () => {
+    for (const blocked of ['习近平是', '马云是', '雷军', '周杰伦', '老王是', '张老师', '欧阳明是']) {
+      const response = await post(request({ context: blocked }))
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ items: [] })
+    }
     expect(upstream).not.toHaveBeenCalled()
     expect(consumeRateLimit).not.toHaveBeenCalled()
 

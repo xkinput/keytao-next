@@ -66,8 +66,37 @@ function getExtraBlockedTerms(): string[] {
     .filter(term => term.length >= 2)
 }
 
+// Domestic public figures, placeholder names, and widely-known Chinese personal names
+// that should never receive speculative cloud autocomplete.
+const DOMESTIC_PERSON_NAMES: readonly string[] = [
+  '张三', '李四', '王五', '赵六',
+  '马云', '马化腾', '雷军', '任正非', '张一鸣', '刘强东', '李彦宏', '丁磊', '王兴', '黄峥',
+  '董明珠', '曹德旺', '钟睒睒', '王健林', '王思聪', '许家印', '贾跃亭', '罗永浩', '俞敏洪',
+  '周鸿祎', '李嘉诚', '梁文锋', '何小鹏', '李斌', '李想', '余承东', '孟晚舟', '张朝阳',
+  '姚明', '刘翔', '谷爱凌', '全红婵', '潘展乐', '郑钦文', '孙颖莎', '王楚钦', '樊振东', '马龙',
+  '周杰伦', '刘德华', '成龙', '周星驰', '梁朝伟', '张学友', '郭富城', '黎明', '林俊杰', '陈奕迅',
+  '邓紫棋', '薛之谦', '张杰', '华晨宇', '汪峰', '那英', '王菲', '张艺谋', '陈凯歌', '冯小刚',
+  '郭德纲', '于谦', '沈腾', '贾玲', '吴京', '胡歌', '易烊千玺', '王一博', '肖战', '杨幂',
+  '赵丽颖', '迪丽热巴', '范冰冰', '刘亦菲', '吴亦凡', '郑爽', '李易峰', '蔡徐坤', '鹿晗',
+  '李佳琦', '董宇辉', '小杨哥', '辛巴', '薇娅', 'papi酱', '罗翔', '张雪峰',
+]
+
+const COMMON_SURNAMES = '张王李赵刘陈杨黄周吴徐孙马朱胡郭何高林罗郑梁谢宋唐许邓冯韩曹曾彭萧蔡潘田董袁于余叶蒋杜苏魏程吕丁沈任姚卢傅钟姜崔谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤'
+const COMPOUND_SURNAMES = '欧阳|上官|司马|诸葛|东方|端木|公孙|慕容|司徒|皇甫|尉迟|令狐|夏侯|长孙|宇文|轩辕'
+const NAME_TRAILING_PARTICLES = '(?:是|真是|就是|是个|不是|是不是|真是个|说|觉得|认为|的|和|与|跟)?[\\s，,。！？!?：:]*$'
+
+const DOMESTIC_NAME_TAIL_PATTERNS: readonly RegExp[] = [
+  // e.g. "老王", "小张是", "阿陈"
+  new RegExp(`(?:^|[\\s，,。！？；：])[老小大阿][${COMMON_SURNAMES}]${NAME_TRAILING_PARTICLES}`),
+  // e.g. "王总", "张老师是", "李经理", "陈先生", "林主任"
+  new RegExp(`(?:^|[\\s，,。！？；：])[${COMMON_SURNAMES}](?:先生|女士|小姐|总|哥|姐|叔|阿姨|老师|教授|院士|博士|主任|局长|市长|书记|主席|总理|部长|院长|校长|经理|老板|同学|同志)${NAME_TRAILING_PARTICLES}`),
+  // e.g. "欧阳明", "诸葛亮是", "司马迁"
+  new RegExp(`(?:^|[\\s，,。！？；：])(?:${COMPOUND_SURNAMES})[\\u4e00-\\u9fff]{1,2}${NAME_TRAILING_PARTICLES}`),
+]
+
 const NORMALIZED_POLITICAL_ILLEGAL = POLITICAL_OR_ILLEGAL_TERMS.map(normalizeForMatch)
 const NORMALIZED_ABUSIVE_OUTPUT = ABUSIVE_OUTPUT_TERMS.map(normalizeForMatch)
+const NORMALIZED_DOMESTIC_NAMES = DOMESTIC_PERSON_NAMES.map(normalizeForMatch)
 
 export function containsInvisibleOrBidiCharacters(value: string): boolean {
   return INVISIBLE_OR_BIDI_PATTERN.test(value)
@@ -91,9 +120,11 @@ function matchesAnyTerm(normalized: string, terms: readonly string[]): boolean {
 export function isBlockedInputContext(context: string, candidates?: readonly string[]): boolean {
   const combined = candidates?.length ? `${context} ${candidates.join(' ')}` : context
   if (isPromptInjectionAttempt(combined)) return true
+  if (DOMESTIC_NAME_TAIL_PATTERNS.some(pattern => pattern.test(context))) return true
   const normalized = normalizeForMatch(combined)
   if (!normalized) return false
   if (matchesAnyTerm(normalized, NORMALIZED_POLITICAL_ILLEGAL)) return true
+  if (matchesAnyTerm(normalized, NORMALIZED_DOMESTIC_NAMES)) return true
   const extra = getExtraBlockedTerms()
   if (extra.length > 0 && matchesAnyTerm(normalized, extra)) return true
   return false
