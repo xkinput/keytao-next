@@ -52,11 +52,14 @@ export async function GET(_request: NextRequest, { params }: Context) {
       where: { id },
       select: {
         status: true,
+        creatorId: true,
         contentVersion: true,
         pullRequests: { select: voteSelect(session?.id) },
       },
     })
-    if (!batch) return NextResponse.json({ error: '批次不存在' }, { status: 404 })
+    if (!batch || (batch.status === 'Draft' && batch.creatorId !== session?.id)) {
+      return NextResponse.json({ error: '批次不存在' }, { status: 404 })
+    }
 
     return NextResponse.json({
       contentVersion: batch.contentVersion,
@@ -97,9 +100,11 @@ export async function POST(request: NextRequest, { params }: Context) {
       await tx.$queryRaw`SELECT "id" FROM "batches" WHERE "id" = ${id} FOR UPDATE`
       const batch = await tx.batch.findUnique({
         where: { id },
-        select: { status: true, contentVersion: true },
+        select: { status: true, creatorId: true, contentVersion: true },
       })
-      if (!batch) return { error: '批次不存在', status: 404 }
+      if (!batch || (batch.status === 'Draft' && batch.creatorId !== session.id)) {
+        return { error: '批次不存在', status: 404 }
+      }
       if (version !== undefined && batch.contentVersion !== version) {
         return { error: '批次内容已变化，请重新查看词条后投票', status: 409 }
       }

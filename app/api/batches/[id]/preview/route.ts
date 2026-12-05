@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { getSession } from '@/lib/auth'
 import { checkAdminPermission } from '@/lib/adminAuth'
 import { prisma } from '@/lib/prisma'
 import type { PhraseType } from '@/lib/constants/phraseTypes'
@@ -176,10 +177,12 @@ export async function GET(
             }
         })
 
-        if (!found) {
+        if (!found || (!reviewing && found.status === 'Draft' && found.creatorId !== (await getSession())?.id)) {
             return NextResponse.json({ error: '批次不存在' }, { status: 404 })
         }
 
+        const privateResponse = found.status === 'Draft'
+            ? { headers: { 'Cache-Control': 'private, no-store' } } : undefined
         const batch = {
             ...found,
             pullRequests: found.itemReviewStarted
@@ -202,7 +205,7 @@ export async function GET(
                     rejected: [],
                     summary: { added: 0, modified: 0, deleted: 0, rejected: 0 }
                 }
-            })
+            }, privateResponse)
         }
 
         const isExecuted = batch.status === 'Approved'
@@ -628,7 +631,7 @@ export async function GET(
                     rejected: rejected.length
                 }
             }
-        })
+        }, privateResponse)
     } catch (error) {
         console.error('Preview batch error:', error)
         return NextResponse.json({ error: '预览失败' }, { status: 500 })

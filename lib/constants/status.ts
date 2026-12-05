@@ -1,12 +1,3 @@
-// Batch status mapping
-export const BATCH_STATUS_MAP: Record<string, string> = {
-  Draft: '草稿',
-  Submitted: '已提交',
-  Approved: '已批准',
-  Rejected: '已拒绝',
-  Published: '已发布'
-}
-
 // Pull request status mapping
 export const PR_STATUS_MAP: Record<string, string> = {
   Pending: '待审核',

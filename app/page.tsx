@@ -18,10 +18,12 @@ import { useUIStore } from '@/lib/store/ui'
 import { useAPI, apiRequest } from '@/lib/hooks/useSWR'
 import { useClientReady } from '@/lib/hooks/useClientReady'
 import { usePageFilterStore } from '@/lib/store/pageFilter'
+import { ADMIN_BATCH_STATUS, normalizePublicBatchFilter } from '@/lib/constants/adminBatchStatus'
+import type { BatchSummaryFields } from '@/app/components/BatchStatusSummary'
 import BatchCard from '@/app/components/BatchCard'
 import BatchCardSkeleton from '@/app/components/BatchCardSkeleton'
 
-interface Batch {
+interface Batch extends BatchSummaryFields {
   id: string
   description: string
   status: 'Draft' | 'Submitted' | 'Approved' | 'Rejected'
@@ -106,7 +108,7 @@ export default function BatchesPage() {
   const isClientReady = useClientReady()
   const isAuthenticatedValue = isClientReady && isAuthenticated()
   const { getFilter, setFilter, getPage, setPage: setStorePage } = usePageFilterStore()
-  const [status, setStatus] = useState<string>(() => getFilter('/', 'all'))
+  const [status, setStatus] = useState<string>(() => normalizePublicBatchFilter(getFilter('/', 'all')))
   const [page, setPage] = useState(() => getPage('/', 1))
   const [onlyMine, setOnlyMine] = useState(false)
   const [search, setSearch] = useState('')
@@ -115,6 +117,10 @@ export default function BatchesPage() {
   const myBatches = onlyMine && isAuthenticatedValue
   const myDrafts = myBatches && status === 'Draft'
   const batchStatus = myDrafts ? 'DraftTodos' : status
+  const listQuery = new URLSearchParams({ status: batchStatus })
+  if (myBatches) listQuery.set('onlyMine', 'true')
+  if (search) listQuery.set('search', search)
+  const navigationQuery = listQuery.toString()
 
   // Handle status change
   const handleStatusChange = useCallback((newStatus: string) => {
@@ -138,8 +144,8 @@ export default function BatchesPage() {
   }, [setStorePage])
 
   const { data, isLoading, mutate } = useAPI<BatchesResponse>(
-    `/api/batches?page=${page}&pageSize=10${batchStatus === 'all' ? '' : `&status=${batchStatus}`}${myBatches ? '&onlyMine=true' : ''}${search ? `&search=${encodeURIComponent(search)}` : ''}`,
-    { withAuth: myBatches, keepPreviousData: false }
+    `/api/batches?page=${page}&pageSize=10&${navigationQuery}`,
+    { keepPreviousData: false }
   )
   const { data: draftTodos, mutate: refreshDraftTodos } = useAPI<DraftTodosResponse>(
     isAuthenticatedValue ? DRAFT_TODOS_URL : null,
@@ -269,9 +275,9 @@ export default function BatchesPage() {
           >
             <Tab key="all" title="全部" />
             <Tab key="Draft" title={<TodoTabTitle label="草稿" count={myBatches ? todoCount : 0} />} />
-            <Tab key="Submitted" title="待审核" />
-            <Tab key="Approved" title="已通过" />
-            <Tab key="Published" title="已发布" />
+            <Tab key="Submitted" title={ADMIN_BATCH_STATUS.Submitted.label} />
+            <Tab key="Reviewed" title={ADMIN_BATCH_STATUS.Reviewed.label} />
+            <Tab key="Published" title={ADMIN_BATCH_STATUS.Published.label} />
           </Tabs>
 
           <div className="flex flex-col sm:flex-row items-center gap-3 w-full lg:w-auto">
@@ -333,7 +339,7 @@ export default function BatchesPage() {
           ) : (
             <>
               {filteredBatches.map((batch) => (
-                <BatchCard key={batch.id} batch={batch} refresh={refreshBatches} />
+                <BatchCard key={batch.id} batch={batch} href={`/batch/${batch.id}?${navigationQuery}`} refresh={refreshBatches} />
               ))}
 
               {filteredBatches.length === 0 && (

@@ -6,15 +6,14 @@ import {
   Card,
   CardBody,
   CardHeader,
-  Chip,
   Divider
 } from '@/lib/heroui-compat'
 import { AlertTriangle, ArrowRight, CalendarClock, CirclePlus, FileEdit, PencilLine, Trash2, User } from 'lucide-react'
 import BatchActionsDropdown from './BatchActionsDropdown'
-import { BATCH_STATUS_MAP, STATUS_COLOR_MAP } from '@/lib/constants/status'
+import BatchStatusSummary, { type BatchSummaryFields } from './BatchStatusSummary'
 
 interface BatchCardProps {
-  batch: {
+  batch: BatchSummaryFields & {
     id: string
     description: string
     status: 'Draft' | 'Submitted' | 'Approved' | 'Rejected'
@@ -53,10 +52,11 @@ interface BatchCardProps {
       pullRequests: number
     }
   }
+  href: string
   refresh: () => void
 }
 
-function BatchCard({ batch, refresh }: BatchCardProps) {
+function BatchCard({ batch, href, refresh }: BatchCardProps) {
 
   const getActionIcon = (action: string) => {
     switch (action) {
@@ -85,7 +85,7 @@ function BatchCard({ batch, refresh }: BatchCardProps) {
   return (
     <Card className="group interactive-lift overflow-hidden border-default-200/80 bg-content1/90 shadow-none hover:border-default-300 hover:bg-content1 hover:shadow-[0_18px_42px_hsl(var(--shadow-color)/0.06)]">
       <CardHeader className="flex flex-col gap-3 p-4 md:flex-row md:items-start md:justify-between md:p-5">
-        <Link href={`/batch/${batch.id}`} className="min-w-0 flex-1 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-primary/30">
+        <Link href={href} className="min-w-0 flex-1 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-primary/30">
           <div className="flex min-w-0 items-center gap-2">
             <h3 className="text-[15px] font-semibold tracking-normal text-foreground group-hover:underline group-hover:decoration-default-400 group-hover:underline-offset-4 max-sm:line-clamp-2 max-sm:wrap-anywhere sm:truncate" title={batch.description || '未命名批次'}>
               {batch.description || '未命名批次'}
@@ -105,14 +105,7 @@ function BatchCard({ batch, refresh }: BatchCardProps) {
 
         <div className="flex w-full shrink-0 items-center justify-between gap-2 md:w-auto md:justify-end">
           <div className="flex flex-wrap items-center gap-2 text-xs text-default-500">
-            <Chip
-              color={STATUS_COLOR_MAP[batch.status] || 'default'}
-              size="sm"
-              variant="flat"
-              className="shrink-0"
-            >
-              {BATCH_STATUS_MAP[batch.status] || batch.status}
-            </Chip>
+            <BatchStatusSummary batch={batch} />
             <div className="flex items-center gap-1 rounded-md bg-content2/75 px-2 py-1" title="修改数量">
               <FileEdit size={14} />
               <span>{batch._count.pullRequests}</span>
@@ -142,7 +135,7 @@ function BatchCard({ batch, refresh }: BatchCardProps) {
 
       <Divider className="opacity-55" />
 
-      <Link href={`/batch/${batch.id}`}>
+      <Link href={href}>
         <CardBody className="cursor-pointer px-4 py-3 md:px-5">
           {batch.pullRequests.length > 0 ? (
             <div className="space-y-1.5">

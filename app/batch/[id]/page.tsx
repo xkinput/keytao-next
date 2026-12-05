@@ -8,7 +8,6 @@ import {
   CardHeader,
   Button,
   Spinner,
-  Chip,
   useDisclosure,
   Input
 } from '@/lib/heroui-compat'
@@ -22,7 +21,8 @@ import BatchItemVote, { useBatchItemVotes } from '@/app/components/BatchItemVote
 import ItemReviewDetail, { type ItemReviewDetailItem } from '@/app/components/ItemReviewDetail'
 import BatchActionsDropdown from '@/app/components/BatchActionsDropdown'
 import { useUIStore } from '@/lib/store/ui'
-import { BATCH_STATUS_MAP, STATUS_COLOR_MAP } from '@/lib/constants/status'
+import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/BatchStatusSummary'
+import { getAdminBatchStatus } from '@/lib/batchPublished'
 import type { PhraseType } from '@/lib/constants/phraseTypes'
 import { formatBatchSubmitWarnings, type BatchSubmitWarning } from '@/lib/services/batchSubmitWarnings'
 import { Edit, AlertTriangle, Lightbulb } from 'lucide-react'
@@ -30,7 +30,7 @@ import type { ChainReorderTarget } from '@/lib/services/suggestedOrderService'
 
 type PullRequest = ItemReviewDetailItem & { appliedAt?: string | null }
 
-interface BatchDetail {
+interface BatchDetail extends BatchSummaryFields {
   id: string
   contentVersion: number
   itemReviewStarted?: boolean
@@ -54,8 +54,12 @@ interface BatchDetail {
   pullRequests: PullRequest[]
 }
 
-export default function BatchDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default function BatchDetailPage({ params, searchParams }: {
+  params: Promise<{ id: string }>
+  searchParams: Promise<Record<string, string | string[] | undefined>>
+}) {
   const resolvedParams = use(params)
+  const filters = use(searchParams)
   const router = useRouter()
   const { user, isAdmin } = useAuthStore()
   const [submitting, setSubmitting] = useState(false)
@@ -76,15 +80,22 @@ export default function BatchDetailPage({ params }: { params: Promise<{ id: stri
   const pullRequestById = useMemo(() => {
     return new Map((batch?.batch.pullRequests ?? []).map(pr => [pr.id, pr]))
   }, [batch?.batch.pullRequests])
-  const isPrivateStatus = batchStatus === 'Draft' || batchStatus === 'Rejected'
-  const { data: batchList } = useAPI<{ batches: Array<{ id: string }> }>(
-    batchStatus ? `/api/batches?status=${batchStatus}&pageSize=500${isPrivateStatus ? '&onlyMine=true' : ''}` : null,
-    isPrivateStatus ? { withAuth: true } : undefined
+  const navigationFilters = new URLSearchParams()
+  if (typeof filters.status === 'string') {
+    navigationFilters.set('status', filters.status)
+    if (filters.onlyMine === 'true') navigationFilters.set('onlyMine', 'true')
+    if (typeof filters.search === 'string') navigationFilters.set('search', filters.search)
+  } else if (batchStatus) {
+    navigationFilters.set('status', batch?.batch.reviewStatus ?? getAdminBatchStatus({ status: batchStatus }))
+    if (batchStatus === 'Draft') navigationFilters.set('onlyMine', 'true')
+  }
+  const navigationQuery = navigationFilters.toString()
+  const { data: navigation } = useAPI<{ prevId: string | null; nextId: string | null; position: number; total: number }>(
+    navigationQuery ? `/api/batches?anchorId=${encodeURIComponent(resolvedParams.id)}&${navigationQuery}` : null,
+    { keepPreviousData: false }
   )
-  const navList = batchList?.batches ?? []
-  const currentIndex = navList.findIndex(b => b.id === resolvedParams.id)
-  const prevId = currentIndex > 0 ? navList[currentIndex - 1].id : null
-  const nextId = currentIndex >= 0 && currentIndex < navList.length - 1 ? navList[currentIndex + 1].id : null
+  const { prevId, nextId } = navigation ?? {}
+  const neighborHref = (id: string) => `/batch/${id}?${navigationQuery}`
 
   // Initialize batch name when data loads
   useEffect(() => {
@@ -347,7 +358,7 @@ export default function BatchDetailPage({ params }: { params: Promise<{ id: stri
     <div className="min-h-screen">
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="mb-6">
-          <div className="flex items-center gap-2 mb-4 max-sm:flex-wrap">
+          <nav aria-label="相邻批次" className="flex items-center gap-2 mb-4 max-sm:flex-wrap">
             <Button
               variant="light"
               onPress={() => router.push('/')}
@@ -358,7 +369,7 @@ export default function BatchDetailPage({ params }: { params: Promise<{ id: stri
               variant="flat"
               size="sm"
               isDisabled={!prevId}
-              onPress={() => prevId && router.push(`/batch/${prevId}`)}
+              onPress={() => prevId && router.push(neighborHref(prevId))}
             >
               ← 上一个
             </Button>
@@ -366,16 +377,16 @@ export default function BatchDetailPage({ params }: { params: Promise<{ id: stri
               variant="flat"
               size="sm"
               isDisabled={!nextId}
-              onPress={() => nextId && router.push(`/batch/${nextId}`)}
+              onPress={() => nextId && router.push(neighborHref(nextId))}
             >
               下一个 →
             </Button>
-            {navList.length > 0 && currentIndex >= 0 && (
+            {navigation && (
               <span className="text-small text-default-400">
-                {currentIndex + 1} / {navList.length}
+                {navigation.position} / {navigation.total}
               </span>
             )}
-          </div>
+          </nav>
 
           <Card>
             <CardHeader>
@@ -425,14 +436,7 @@ export default function BatchDetailPage({ params }: { params: Promise<{ id: stri
                         )}
                       </>
                     )}
-                    <Chip
-                      color={STATUS_COLOR_MAP[batchData.status] || 'default'}
-                      variant="flat"
-                      size="lg"
-                      className={batchData.status === 'Draft' ? 'font-semibold bg-warning-100 text-warning-700 border border-warning-300 shadow-sm' : undefined}
-                    >
-                      {BATCH_STATUS_MAP[batchData.status] || batchData.status}
-                    </Chip>
+                    <BatchStatusSummary batch={batchData} />
                   </div>
                   <div className="text-small text-default-500 space-y-0.5">
                     <p>由 {batchData.creator.nickname || batchData.creator.name} 创建于{' '}
@@ -537,7 +541,7 @@ export default function BatchDetailPage({ params }: { params: Promise<{ id: stri
             hideMiaomiaoReview={hideMiaomiaoReview}
             reviewedFromContentVersion={reviewedFromContentVersion} onNewerReviewPreview={refreshBatchDetails}
             reviewItems={batchData.pullRequests} renderReviewItem={renderItem} renderLineActions={renderVote}
-            onReorder={canEdit && isPrivateStatus ? handleReorder : undefined}
+            onReorder={canEdit && (batchData.status === 'Draft' || batchData.status === 'Rejected') ? handleReorder : undefined}
             canReorderItem={id => {
               const item = pullRequestById.get(id)
               return !!item && !item.appliedAt && item.action !== 'Delete'

@@ -2,11 +2,12 @@
 
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
-import { Card, CardBody, CardHeader, Button, Input, Divider, Chip } from '@/lib/heroui-compat'
+import { Card, CardBody, CardHeader, Button, Input, Divider } from '@/lib/heroui-compat'
 import { useAPI, apiRequest } from '@/lib/hooks/useSWR'
 import { useAuthStore } from '@/lib/store/auth'
 import { BarChart3, FileText, GitPullRequest, Lock, Calendar, Clock, CheckCircle } from 'lucide-react'
-import { BATCH_STATUS_MAP, STATUS_COLOR_MAP } from '@/lib/constants/status'
+import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/BatchStatusSummary'
+import { ADMIN_BATCH_STATUS } from '@/lib/constants/adminBatchStatus'
 import { PlatformBindingCard } from '@/app/components/PlatformBindingCard'
 
 interface BatchStatus {
@@ -23,7 +24,7 @@ interface PRStatus {
   Rejected?: number
 }
 
-interface RecentBatch {
+interface RecentBatch extends BatchSummaryFields {
   id: string
   description: string | null
   status: string
@@ -186,17 +187,6 @@ export default function ProfilePage() {
     }
   }
 
-  const getStatusColor = (status: string) => {
-    const colors: Record<string, "default" | "primary" | "secondary" | "success" | "warning" | "danger"> = {
-      Draft: 'default',
-      Submitted: 'primary',
-      Approved: 'success',
-      Rejected: 'danger',
-      Pending: 'warning'
-    }
-    return colors[status] || 'default'
-  }
-
   if (!user) {
     return (
       <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center">
@@ -337,14 +327,14 @@ export default function ProfilePage() {
                       <p className="text-2xl font-bold text-warning">
                         {stats.batchesByStatus.Submitted || 0}
                       </p>
-                      <p className="text-sm text-default-600">待审核批次</p>
+                      <p className="text-sm text-default-600">{ADMIN_BATCH_STATUS.Submitted.label}批次</p>
                     </div>
                     <div className="text-center p-4 bg-secondary-50 rounded-lg">
                       <CheckCircle className="w-8 h-8 mx-auto mb-2 text-secondary" />
                       <p className="text-2xl font-bold text-secondary">
                         {stats.batchesByStatus.Published || 0}
                       </p>
-                      <p className="text-sm text-default-600">已发布批次</p>
+                      <p className="text-sm text-default-600">{ADMIN_BATCH_STATUS.Published.label}批次</p>
                     </div>
                   </div>
 
@@ -362,7 +352,7 @@ export default function ProfilePage() {
                           <Card
                             key={batch.id}
                             isPressable
-                            onPress={() => router.push(`/batch/${batch.id}`)}
+                            onPress={() => router.push(`/batch/${batch.id}?status=all&onlyMine=true`)}
                             className="hover:bg-default-100"
                           >
                             <CardBody className="py-3">
@@ -375,13 +365,7 @@ export default function ProfilePage() {
                                     {new Date(batch.createAt).toLocaleString('zh-CN')} · {batch._count.pullRequests} 个修改
                                   </p>
                                 </div>
-                                <Chip
-                                  size="sm"
-                                  color={STATUS_COLOR_MAP[batch.status] || 'default'}
-                                  variant="flat"
-                                >
-                                  {BATCH_STATUS_MAP[batch.status] || batch.status}
-                                </Chip>
+                                <BatchStatusSummary batch={batch} />
                               </div>
                             </CardBody>
                           </Card>

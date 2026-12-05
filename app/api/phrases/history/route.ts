@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
-import { PUBLISHED_BATCH_WHERE } from '@/lib/batchPublished'
+import { summarizeBatches } from '@/lib/batchReviewSummary'
 
 const publicUserSelect = { id: true, name: true, nickname: true } as const
 const historySelect = {
@@ -82,22 +82,10 @@ export async function GET(request: NextRequest) {
       }),
     ])
 
-    const entries = [...reviewed, ...unreviewed]
+    const candidates = [...reviewed, ...unreviewed]
       .flatMap(({ user, batch, ...pr }) => {
         if (!batch) return []
-        const { syncTask, reviewNote, ...publicBatch } = batch
-        const published = batch.status === PUBLISHED_BATCH_WHERE.status
-          && syncTask?.status === PUBLISHED_BATCH_WHERE.syncTask.status
-        return [{
-          ...pr,
-          author: user,
-          batch: {
-            ...publicBatch,
-            reviewNote: batch.status === 'Rejected' ? reviewNote : null,
-            published,
-            syncedAt: published ? syncTask?.completedAt ?? null : null,
-          },
-        }]
+        return [{ ...pr, author: user, batch }]
       })
       .sort((a, b) => (
         (b.batch.reviewedAt ?? b.createAt).getTime()
@@ -106,6 +94,21 @@ export async function GET(request: NextRequest) {
       ))
       .slice(0, 200)
 
+    const batches = new Map(candidates.map(entry => [entry.batch.id, entry.batch]))
+    const summaries = new Map((await summarizeBatches([...batches.values()])).map(batch => [batch.id, batch]))
+    const entries = candidates.map(({ batch, ...entry }) => {
+      const summary = summaries.get(batch.id)!
+      const published = summary.reviewStatus === 'Published'
+      return {
+        ...entry,
+        batch: {
+          ...summary,
+          reviewNote: batch.status === 'Rejected' ? batch.reviewNote : null,
+          published,
+          syncedAt: published ? batch.syncTask?.completedAt ?? null : null,
+        },
+      }
+    })
     return NextResponse.json({ entries, current })
   } catch (error) {
     console.error('Get phrase history error:', error)

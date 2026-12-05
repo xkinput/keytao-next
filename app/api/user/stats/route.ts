@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { batchSyncStatusSelect, summarizeBatches } from '@/lib/batchReviewSummary'
 import { PUBLISHED_BATCH_WHERE } from '@/lib/batchPublished'
 
 export async function GET() {
@@ -54,6 +55,7 @@ export async function GET() {
         description: true,
         status: true,
         createAt: true,
+        syncTask: batchSyncStatusSelect,
         _count: {
           select: {
             pullRequests: true
@@ -70,7 +72,7 @@ export async function GET() {
         acc[item.status] = item._count
         return acc
       }, {} as Record<string, number>),
-      recentBatches
+      recentBatches: await summarizeBatches(recentBatches)
     })
   } catch (error) {
     console.error('Get user stats error:', error)

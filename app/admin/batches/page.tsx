@@ -7,13 +7,13 @@ import {
   CardBody,
   CardHeader,
   Button,
-  Chip,
   RadioGroup,
   Radio
 } from '@/lib/heroui-compat'
 import { RefreshCw } from 'lucide-react'
 import { useAPI } from '@/lib/hooks/useSWR'
 import { usePageFilterStore } from '@/lib/store/pageFilter'
+import BatchStatusSummary from '@/app/components/BatchStatusSummary'
 import AdminBatchCardSkeleton from '@/app/components/AdminBatchCardSkeleton'
 import { ADMIN_BATCH_STATUS, normalizeAdminBatchFilter } from '@/lib/constants/adminBatchStatus'
 
@@ -125,14 +125,7 @@ export default function AdminBatchesPage() {
                       <h3 className="min-w-0 wrap-anywhere text-lg font-semibold">
                         {batch.description || '未命名批次'}
                       </h3>
-                      <Chip
-                        color={ADMIN_BATCH_STATUS[batch.reviewStatus].color}
-                        size="sm"
-                        variant="flat"
-                        title={batch.reviewStatus === 'Published' ? '已同步到 GitHub' : undefined}
-                      >
-                        {ADMIN_BATCH_STATUS[batch.reviewStatus].label}
-                      </Chip>
+                      <BatchStatusSummary batch={batch} />
                     </div>
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-small text-default-500">
                       <span className="min-w-0 wrap-anywhere">
@@ -144,11 +137,6 @@ export default function AdminBatchesPage() {
                       <span>
                         创建时间: {new Date(batch.createAt).toLocaleString('zh-CN')}
                       </span>
-                    </div>
-                    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-small">
-                      <span className="text-success">通过 {batch.approvedCount}</span>
-                      <span className="text-danger">拒绝 {batch.rejectedCount}</span>
-                      {batch.pendingCount > 0 && <span className="text-default-500">待审核 {batch.pendingCount}</span>}
                     </div>
                   </div>
                 </CardHeader>

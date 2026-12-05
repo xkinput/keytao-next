@@ -370,16 +370,16 @@ describe('API abuse guards', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('keeps draft batch previews publicly readable', async () => {
+  it('hides draft previews from other viewers', async () => {
     mockPrisma.batch.findUnique.mockResolvedValue({ id: 'batch-1', creatorId: 2, status: 'Draft', pullRequests: [] })
     const { GET } = await import('./batches/[id]/preview/route')
 
     const res = await GET(new NextRequest('http://localhost/api/batches/batch-1/preview'), { params: Promise.resolve({ id: 'batch-1' }) })
 
-    expect(res.status).toBe(200)
+    expect(res.status).toBe(404)
   })
 
-  it('keeps draft batch details publicly readable', async () => {
+  it('hides draft details from guests', async () => {
     mockGetSession.mockResolvedValue(null)
     mockPrisma.batch.findUnique.mockResolvedValue({
       id: 'batch-1',
@@ -391,7 +391,7 @@ describe('API abuse guards', () => {
 
     const res = await GET(new NextRequest('http://localhost/api/batches/batch-1'), { params: Promise.resolve({ id: 'batch-1' }) })
 
-    expect(res.status).toBe(200)
+    expect(res.status).toBe(404)
   })
 
   it('keeps public per-item AI review details without generating the batch summary', async () => {
@@ -403,6 +403,7 @@ describe('API abuse guards', () => {
       pullRequests: [{
         id: 1,
         action: 'Create',
+        status: 'Pending',
         word: '安泊',
         oldWord: null,
         code: 'xfblo',
@@ -430,7 +431,7 @@ describe('API abuse guards', () => {
     expect(mockCheckAdminPermission).not.toHaveBeenCalled()
   })
 
-  it('does not hide draft or rejected batches from the public list', async () => {
+  it('restricts the public batch list to visible batches', async () => {
     mockPrisma.batch.findMany.mockResolvedValue([])
     mockPrisma.batch.count.mockResolvedValue(0)
     const { GET } = await import('./batches/route')
@@ -439,11 +440,11 @@ describe('API abuse guards', () => {
 
     expect(res.status).toBe(200)
     expect(mockPrisma.batch.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { pullRequests: { some: {} } },
+      where: { AND: [{ OR: [{ status: { not: 'Draft' } }, { creatorId: 1 }] }], pullRequests: { some: {} } },
     }))
   })
 
-  it('keeps draft pull request details and batch lists publicly readable', async () => {
+  it('hides draft pull requests in detail and filters them from lists', async () => {
     mockGetSession.mockResolvedValue(null)
     mockPrisma.pullRequest.findUnique.mockResolvedValue({
       id: 1,
@@ -453,7 +454,7 @@ describe('API abuse guards', () => {
     const prDetail = await import('./pull-requests/[id]/route')
 
     const detailRes = await prDetail.GET(new NextRequest('http://localhost/api/pull-requests/1'), { params: Promise.resolve({ id: '1' }) })
-    expect(detailRes.status).toBe(200)
+    expect(detailRes.status).toBe(404)
 
     mockGetSession.mockResolvedValue({ id: 1, name: 'rea' })
     mockPrisma.batch.findUnique.mockResolvedValue({ id: 'batch-1', creatorId: 2, status: 'Draft' })
@@ -461,7 +462,12 @@ describe('API abuse guards', () => {
 
     const listRes = await prList.GET(new NextRequest('http://localhost/api/pull-requests?batchId=batch-1'))
     expect(listRes.status).toBe(200)
-    expect(mockPrisma.pullRequest.findMany).toHaveBeenCalled()
+    expect(mockPrisma.pullRequest.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        batchId: 'batch-1',
+        OR: [{ batch: null }, { batch: { OR: [{ status: { not: 'Draft' } }, { creatorId: 1 }] } }],
+      },
+    }))
   })
 
   it('requires admin for sync task history', async () => {

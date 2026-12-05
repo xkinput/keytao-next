@@ -91,7 +91,7 @@ describe('web votes by batch item', () => {
 
   it.each([
     ['Draft', author],
-    ['Draft', voter],
+    ['Submitted', voter],
     ['Submitted', author],
   ] as const)('lets a signed-in user vote on a pending item in %s for user %s', async (status, userId) => {
     mocks.session.mockResolvedValue({ id: userId })
@@ -107,9 +107,16 @@ describe('web votes by batch item', () => {
     }))
   })
 
-  it('serves read-only counts to guests without another account choice', async () => {
+  it('hides draft vote data and rejects writes from other viewers', async () => {
+    mocks.batch.mockResolvedValue({ status: 'Draft', creatorId: author, pullRequests: [item(null)] })
+    expect((await GET(new NextRequest(url), params)).status).toBe(404)
+    expect((await post('like')).status).toBe(404)
+    expect(mocks.update).not.toHaveBeenCalled()
+  })
+
+  it('serves read-only counts on submitted batches to guests', async () => {
     mocks.session.mockResolvedValue(null)
-    mocks.batch.mockResolvedValue({ status: 'Draft', contentVersion: 7, creatorId: author, pullRequests: [item(null)] })
+    mocks.batch.mockResolvedValue({ status: 'Submitted', contentVersion: 7, creatorId: author, pullRequests: [item(null)] })
 
     const response = await GET(new NextRequest(url), params)
     expect(await response.json()).toEqual({

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
+import { batchSyncStatusSelect, summarizeBatches, visibleBatchWhere } from '@/lib/batchReviewSummary'
 import { prisma } from '@/lib/prisma'
 
 // GET single issue with comments
@@ -18,6 +19,7 @@ export async function GET(
       )
     }
 
+    const session = await getSession()
     const issue = await prisma.issue.findUnique({
       where: { id: issueId },
       include: {
@@ -41,11 +43,13 @@ export async function GET(
           orderBy: { createAt: 'asc' }
         },
         batches: {
+          where: visibleBatchWhere(session?.id),
           select: {
             id: true,
             description: true,
             status: true,
-            createAt: true
+            createAt: true,
+            syncTask: batchSyncStatusSelect
           }
         }
       }
@@ -58,7 +62,8 @@ export async function GET(
       )
     }
 
-    return NextResponse.json({ issue })
+    return NextResponse.json({ issue: { ...issue, batches: await summarizeBatches(issue.batches) } },
+      session ? { headers: { 'Cache-Control': 'private, no-store' } } : undefined)
   } catch (error) {
     console.error('Get issue error:', error)
     return NextResponse.json(

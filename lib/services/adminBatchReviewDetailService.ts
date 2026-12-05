@@ -1,3 +1,5 @@
+import { getAdminBatchStatus } from '@/lib/batchPublished'
+import { batchSyncStatusSelect } from '@/lib/batchReviewSummary'
 import { prisma } from '@/lib/prisma'
 import { buildMiaomiaoItemReviewContext, buildSuggestedOrderChains, computeChainDigest } from '@/lib/services/batchAiReviewService'
 import { computeReviewDigest, requestMiaomiaoItemReview, selectAiReviewFocusContext } from '@/lib/services/batchBotReviewService'
@@ -13,6 +15,7 @@ export async function getBatchReviewDetailSnapshot(id: string, includeVoteCounts
   const batch = await prisma.batch.findUnique({
     where: { id },
     include: {
+      syncTask: batchSyncStatusSelect,
       creator: {
         select: {
           id: true,
@@ -143,8 +146,10 @@ export async function getBatchReviewDetailSnapshot(id: string, includeVoteCounts
   const nullCreateIds = new Set(currentItems.filter(pr => pr.action === 'Create' && pr.weight === null).map(pr => pr.id))
 
   const progress = getItemReviewProgress(batch.pullRequests, conflictResults)
+  const { syncTask, ...batchData } = batch
   const detail = {
-    ...batch,
+    ...batchData,
+    reviewStatus: getAdminBatchStatus({ status: batch.status, syncTask }),
     pullRequests: enrichedPRs.map(pr => {
       const order = reviewsById.get(pr.id)?.suggestedOrder
       if (!order) return pr

@@ -12,6 +12,7 @@ import {
 } from '@/lib/heroui-compat'
 import { useAPI } from '@/lib/hooks/useSWR'
 import Link from 'next/link'
+import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/BatchStatusSummary'
 import { PR_STATUS_MAP, STATUS_COLOR_MAP } from '@/lib/constants/status'
 import { AlertTriangle, Link as LinkIcon } from 'lucide-react'
 
@@ -47,7 +48,7 @@ interface PRDetail {
     name: string
     nickname: string | null
   }
-  batch?: {
+  batch?: BatchSummaryFields & {
     id: string
     description: string
     status: string
@@ -212,9 +213,7 @@ export default function PRDetailPage({ params }: { params: Promise<{ id: string 
               >
                 {pr.batch.description}
               </Link>
-              <p className="text-small text-default-500 mt-1">
-                状态: {pr.batch.status}
-              </p>
+              <div className="mt-1"><BatchStatusSummary batch={pr.batch} /></div>
               {pr.batch.sourceIssue && (
                 <p className="text-small text-default-500">
                   关联讨论: #{pr.batch.sourceIssue.id} {pr.batch.sourceIssue.title}

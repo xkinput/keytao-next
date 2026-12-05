@@ -3,6 +3,7 @@
 import { Suspense, useState, type FormEvent } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
+import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/BatchStatusSummary'
 import { Button, Chip, Input, Skeleton } from '@/lib/heroui-compat'
 import { History, Search } from 'lucide-react'
 import { useAPI } from '@/lib/hooks/useSWR'
@@ -27,7 +28,7 @@ interface HistoryEntry {
   status: 'Pending' | 'Approved' | 'Rejected'
   createAt: string
   author: HistoryUser
-  batch: {
+  batch: BatchSummaryFields & {
     id: string
     description: string | null
     status: 'Submitted' | 'Approved' | 'Rejected'
@@ -151,13 +152,12 @@ function HistoryResults({ word, code }: { word: string; code: string }) {
                       {entry.remark && <p className="whitespace-pre-wrap break-words text-sm text-default-600">{entry.remark}</p>}
                       <div className="flex flex-wrap items-center gap-2">
                         <Chip size="sm" variant="flat" color={STATUS_COLOR_MAP[entry.status]}>{PR_STATUS_MAP[entry.status]}</Chip>
-                        {entry.batch.published && (
-                          <>
-                            <Chip size="sm" variant="flat" color={STATUS_COLOR_MAP.Published}>已发布</Chip>
-                            {entry.batch.syncedAt && (
-                              <time dateTime={entry.batch.syncedAt} className="text-xs text-default-500">{formatDate(entry.batch.syncedAt)}</time>
-                            )}
-                          </>
+                        <BatchStatusSummary batch={{
+                          ...entry.batch,
+                          reviewStatus: entry.batch.published ? 'Published' : entry.batch.reviewStatus,
+                        }} />
+                        {entry.batch.syncedAt && (
+                          <time dateTime={entry.batch.syncedAt} className="text-xs text-default-500">{formatDate(entry.batch.syncedAt)}</time>
                         )}
                       </div>
                       <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-default-500">

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
+import { visibleBatchWhere } from '@/lib/batchReviewSummary'
 import { prisma } from '@/lib/prisma'
 import { conflictDetector } from '@/lib/services/conflictDetector'
 import { Prisma, PullRequestStatus, PullRequestType } from '@prisma/client'
@@ -247,7 +248,10 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get('status')
     const batchId = searchParams.get('batchId')
 
-    const where: Prisma.PullRequestWhereInput = {}
+    const session = await getSession()
+    const where: Prisma.PullRequestWhereInput = {
+      OR: [{ batch: null }, { batch: visibleBatchWhere(session?.id) }],
+    }
     if (status && Object.values(PullRequestStatus).includes(status as PullRequestStatus)) {
       where.status = status as PullRequestStatus
     }
@@ -297,7 +301,7 @@ export async function GET(request: NextRequest) {
         total,
         totalPages: Math.ceil(total / pageSize)
       }
-    })
+    }, session ? { headers: { 'Cache-Control': 'private, no-store' } } : undefined)
   } catch (error) {
     console.error('Get PRs error:', error)
     return NextResponse.json({ error: '获取 PR 列表失败' }, { status: 500 })

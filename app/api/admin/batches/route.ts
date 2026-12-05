@@ -2,20 +2,16 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { checkAdminPermission } from '@/lib/adminAuth'
 import type { Prisma } from '@prisma/client'
-import { getAdminBatchStatus, PUBLISHED_BATCH_WHERE } from '@/lib/batchPublished'
+import { getAdminBatchStatus, PUBLISHED_BATCH_WHERE, REVIEWED_BATCH_WHERE } from '@/lib/batchPublished'
+import { batchSyncStatusSelect, summarizeBatches } from '@/lib/batchReviewSummary'
+import { batchOrder, getBatchNeighbors } from '@/lib/batchNavigation'
 
 function batchFilter(status: string): Prisma.BatchWhereInput {
   switch (status) {
     case 'Published':
       return PUBLISHED_BATCH_WHERE
     case 'Reviewed':
-      return { OR: [
-        { status: 'Rejected' },
-        { status: 'Approved', OR: [
-          { syncTask: null },
-          { syncTask: { status: { not: PUBLISHED_BATCH_WHERE.syncTask.status } } },
-        ] },
-      ] }
+      return REVIEWED_BATCH_WHERE
     case 'Draft':
     case 'Approved':
     case 'Rejected':
@@ -37,26 +33,8 @@ async function batchNavigation(id: string, where: Prisma.BatchWhereInput, ascend
   })
   if (!anchor) return NextResponse.json({ error: '批次不存在' }, { status: 404 })
 
-  const relative = (before: boolean): Prisma.BatchWhereInput => {
-    const comparison = before === ascending ? 'lt' : 'gt'
-    return { AND: [where, { OR: [
-      { createAt: { [comparison]: anchor.createAt } },
-      { createAt: anchor.createAt, id: { [comparison]: id } },
-    ] }] }
-  }
-  const direction = ascending ? 'asc' : 'desc'
-  const reverse = ascending ? 'desc' : 'asc'
-  const [previous, next, before, total] = await Promise.all([
-    prisma.batch.findFirst({ where: relative(true), select: { id: true }, orderBy: [{ createAt: reverse }, { id: reverse }] }),
-    prisma.batch.findFirst({ where: relative(false), select: { id: true }, orderBy: [{ createAt: direction }, { id: direction }] }),
-    prisma.batch.count({ where: relative(true) }),
-    prisma.batch.count({ where }),
-  ])
   return NextResponse.json({
-    prevId: previous?.id ?? null,
-    nextId: next?.id ?? null,
-    position: before + 1,
-    total,
+    ...await getBatchNeighbors(id, anchor.createAt, where, ascending),
     reviewStatus: getAdminBatchStatus(anchor),
   })
 }
@@ -79,8 +57,6 @@ export async function GET(request: NextRequest) {
     const total = await prisma.batch.count({ where })
     const totalPages = Math.ceil(total / pageSize)
     const page = Math.min(positiveInteger(searchParams.get('page'), 1), Math.max(1, totalPages))
-    const direction = ascending ? 'asc' : 'desc'
-
     const batches = await prisma.batch.findMany({
       where,
       skip: (page - 1) * pageSize,
@@ -93,33 +69,16 @@ export async function GET(request: NextRequest) {
             nickname: true
           }
         },
-        syncTask: { select: { status: true } },
+        syncTask: batchSyncStatusSelect,
       },
-      orderBy: [{ createAt: direction }, { id: direction }]
+      orderBy: batchOrder(ascending)
     })
 
-    const counts = batches.length ? await prisma.pullRequest.groupBy({
-      by: ['batchId', 'status'],
-      where: { batchId: { in: batches.map(batch => batch.id) } },
-      _count: { _all: true },
-    }) : []
-    const countsByBatch = new Map(batches.map(batch => [batch.id, { Approved: 0, Rejected: 0, Pending: 0 }]))
-    for (const { batchId, status, _count } of counts) {
-      const batchCounts = batchId === null ? undefined : countsByBatch.get(batchId)
-      if (batchCounts) batchCounts[status] = _count._all
-    }
-
     return NextResponse.json({
-      batches: batches.map(({ syncTask, ...batch }) => {
-        const { Approved: approvedCount, Rejected: rejectedCount, Pending: pendingCount } = countsByBatch.get(batch.id)!
-        const totalCount = approvedCount + rejectedCount + pendingCount
-        return {
-          ...batch,
-          reviewStatus: getAdminBatchStatus({ ...batch, syncTask }),
-          approvedCount, rejectedCount, pendingCount, totalCount,
-          _count: { pullRequests: totalCount },
-        }
-      }),
+      batches: (await summarizeBatches(batches)).map(batch => ({
+        ...batch,
+        _count: { pullRequests: batch.totalCount },
+      })),
       pagination: { page, pageSize, total, totalPages },
     })
   } catch (error) {

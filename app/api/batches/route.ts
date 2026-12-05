@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
-import { PUBLISHED_BATCH_WHERE } from '@/lib/batchPublished'
+import { PUBLISHED_BATCH_WHERE, REVIEWED_BATCH_WHERE } from '@/lib/batchPublished'
+import { batchSyncStatusSelect, summarizeBatches, visibleBatchWhere } from '@/lib/batchReviewSummary'
+import { batchOrder, getBatchNeighbors } from '@/lib/batchNavigation'
 import { DRAFT_TODO_STATUSES } from '@/lib/myDraftTodos'
 import { BatchStatus, Prisma } from '@prisma/client'
 
@@ -25,6 +27,8 @@ export async function GET(request: NextRequest) {
       where.status = { in: DRAFT_TODO_STATUSES }
     } else if (status === 'Published') {
       Object.assign(where, PUBLISHED_BATCH_WHERE)
+    } else if (status === 'Reviewed') {
+      Object.assign(where, REVIEWED_BATCH_WHERE)
     } else if (status && Object.values(BatchStatus).includes(status as BatchStatus)) {
       where.status = status as BatchStatus
     }
@@ -33,6 +37,8 @@ export async function GET(request: NextRequest) {
     }
     if (onlyMine && session) {
       where.creatorId = session.id
+    } else {
+      where.AND = [visibleBatchWhere(session?.id)]
     }
     if (search.length > 50) {
       return NextResponse.json({ error: '搜索参数过长' }, { status: 400 })
@@ -51,11 +57,23 @@ export async function GET(request: NextRequest) {
       where.pullRequests = { some: {} }
     }
 
+    const privateResponse = session ? { headers: { 'Cache-Control': 'private, no-store' } } : undefined
+    const anchorId = searchParams.get('anchorId')
+    if (anchorId) {
+      const anchor = await prisma.batch.findFirst({
+        where: { ...where, id: anchorId },
+        select: { createAt: true },
+      })
+      if (!anchor) return NextResponse.json({ error: '批次不存在' }, { status: 404 })
+      return NextResponse.json(await getBatchNeighbors(anchorId, anchor.createAt, where, false), privateResponse)
+    }
+
     const [batches, total, latestSyncTask] = await Promise.all([
       prisma.batch.findMany({
         where,
         omit: { rejectionRead: !onlyMine },
         include: {
+          syncTask: batchSyncStatusSelect,
           creator: {
             select: {
               id: true,
@@ -88,7 +106,7 @@ export async function GET(request: NextRequest) {
             }
           }
         },
-        orderBy: { createAt: 'desc' },
+        orderBy: batchOrder(false),
         skip: (page - 1) * pageSize,
         take: pageSize
       }),
@@ -102,7 +120,7 @@ export async function GET(request: NextRequest) {
     ])
 
     return NextResponse.json({
-      batches,
+      batches: await summarizeBatches(batches),
       lastSyncedAt: latestSyncTask?.completedAt?.toISOString() ?? null,
       pagination: {
         page,
@@ -110,7 +128,7 @@ export async function GET(request: NextRequest) {
         total,
         totalPages: Math.ceil(total / pageSize)
       }
-    }, onlyMine ? { headers: { 'Cache-Control': 'private, no-store' } } : undefined)
+    }, privateResponse)
   } catch (error) {
     console.error('Get batches error:', error)
     return NextResponse.json({ error: '获取批次失败' }, { status: 500 })

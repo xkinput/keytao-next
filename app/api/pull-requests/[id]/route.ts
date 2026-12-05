@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
+import { batchSyncStatusSelect, summarizeBatches } from '@/lib/batchReviewSummary'
 import { prisma } from '@/lib/prisma'
 import { conflictDetector } from '@/lib/services/conflictDetector'
 import { rebuildBatchDependencies } from '@/lib/services/batchDependencyService'
@@ -41,6 +42,7 @@ export async function GET(
         batch: {
           omit: { rejectionRead: true },
           include: {
+            syncTask: batchSyncStatusSelect,
             sourceIssue: {
               select: {
                 id: true,
@@ -98,11 +100,14 @@ export async function GET(
       }
     })
 
-    if (!pr) {
+    const isDraft = pr?.batch?.status === 'Draft'
+    if (!pr || (isDraft && pr.batch?.creatorId !== (await getSession())?.id)) {
       return NextResponse.json({ error: 'PR 不存在' }, { status: 404 })
     }
 
-    return NextResponse.json({ pullRequest: pr })
+    const batch = pr.batch ? (await summarizeBatches([pr.batch]))[0] : null
+    return NextResponse.json({ pullRequest: { ...pr, batch } },
+      isDraft ? { headers: { 'Cache-Control': 'private, no-store' } } : undefined)
   } catch (error) {
     console.error('Get PR error:', error)
     return NextResponse.json({ error: '获取 PR 失败' }, { status: 500 })

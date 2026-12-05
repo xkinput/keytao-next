@@ -26,7 +26,9 @@ import { useAPI, apiRequest } from '@/lib/hooks/useSWR'
 import { useUIStore } from '@/lib/store/ui'
 import { useAuthStore } from '@/lib/store/auth'
 import { usePageFilterStore } from '@/lib/store/pageFilter'
-import { ADMIN_BATCH_STATUS } from '@/lib/constants/adminBatchStatus'
+import BatchStatusSummary from '@/app/components/BatchStatusSummary'
+import { countBatchItems } from '@/lib/batchPublished'
+import type { BatchDisplayStatus } from '@/lib/constants/adminBatchStatus'
 import type { PhraseType } from '@/lib/constants/phraseTypes'
 import type { BatchAiReviewItem } from '@/lib/types/batchAiReview'
 import type { BatchReviewTier } from '@/lib/services/batchAiReviewService'
@@ -95,6 +97,7 @@ interface BatchDetail {
   id: string
   description: string
   status: 'Draft' | 'Submitted' | 'Approved' | 'Rejected'
+  reviewStatus?: BatchDisplayStatus
   createAt: string
   updateAt: string
   reviewNote: string | null
@@ -129,7 +132,7 @@ type ReviewBatchNavigation = {
   nextId: string | null
   position: number
   total: number
-  reviewStatus: keyof typeof ADMIN_BATCH_STATUS
+  reviewStatus: BatchDisplayStatus
 }
 
 interface BulkReviewTarget {
@@ -804,11 +807,8 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
 
   const batchData = batch.batch
   const canReview = batchData.status === 'Submitted'
-  const reviewStatus = batchNavigation?.reviewStatus ??
-    (batchData.status === 'Approved' || batchData.status === 'Rejected' ? 'Reviewed' : batchData.status)
-  const approvedCount = batchData.pullRequests.filter(item => item.status === 'Approved').length
-  const rejectedCount = batchData.pullRequests.filter(item => item.status === 'Rejected').length
-  const pendingCount = batchData.pullRequests.length - approvedCount - rejectedCount
+  const reviewStatus = batchData.reviewStatus ?? batchNavigation?.reviewStatus
+  const batchCounts = countBatchItems(batchData.pullRequests)
   const pendingReviewCount = batchData.reviewProgress.pendingCount
   const canAskMiao = batchData.status !== 'Approved' && batchData.pullRequests.some(item => !item.appliedAt)
   const hasConflicts = batchData.pullRequests.some(pr => pr.conflictInfo?.hasConflict ?? pr.hasConflict)
@@ -1034,12 +1034,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
                     <h2 className="text-2xl font-bold max-sm:basis-full max-sm:wrap-anywhere">
                       {batchData.description || '未命名批次'}
                     </h2>
-                    <Chip
-                      color={ADMIN_BATCH_STATUS[reviewStatus].color}
-                      variant="flat"
-                    >
-                      {ADMIN_BATCH_STATUS[reviewStatus].label}
-                    </Chip>
+                    <BatchStatusSummary batch={{ status: batchData.status, reviewStatus, ...batchCounts }} />
                     {hasConflicts && (
                       <Chip color="warning" variant="flat" startContent={<AlertTriangle className="w-3 h-3" />}>
                         包含冲突
@@ -1047,11 +1042,6 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
                     )}
                   </div>
                   <div className="space-y-1 text-small text-default-500">
-                    <div className="flex flex-wrap gap-x-4 gap-y-1">
-                      <span className="text-success">通过 {approvedCount}</span>
-                      <span className="text-danger">拒绝 {rejectedCount}</span>
-                      {pendingCount > 0 && <span>待审核 {pendingCount}</span>}
-                    </div>
                     <p>
                       创建者: {batchData.creator.nickname || batchData.creator.name}
                     </p>

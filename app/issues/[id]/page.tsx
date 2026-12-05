@@ -15,7 +15,7 @@ import {
 } from '@/lib/heroui-compat'
 import { useAuthStore } from '@/lib/store/auth'
 import { useAPI, apiRequest } from '@/lib/hooks/useSWR'
-import { BATCH_STATUS_MAP, STATUS_COLOR_MAP } from '@/lib/constants/status'
+import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/BatchStatusSummary'
 
 interface Comment {
   id: number
@@ -28,7 +28,7 @@ interface Comment {
   }
 }
 
-interface Batch {
+interface Batch extends BatchSummaryFields {
   id: string
   description: string | null
   status: string
@@ -74,9 +74,7 @@ const BatchCard = ({ batch }: { batch: Batch }) => {
             创建于 {new Date(batch.createAt).toLocaleString('zh-CN')}
           </p>
         </div>
-        <Chip color={STATUS_COLOR_MAP[batch.status] || 'default'} variant="flat">
-          {BATCH_STATUS_MAP[batch.status] || batch.status}
-        </Chip>
+        <BatchStatusSummary batch={batch} />
       </CardBody>
     </Card>
   )
@@ -137,9 +135,9 @@ export default function IssueDetailPage() {
         body: { status: !data.issue.status }
       })
       mutate()
-    } catch (error: any) {
+    } catch (error) {
       console.error('Toggle status error:', error)
-      alert(error.message || '更新状态失败')
+      alert((error instanceof Error && error.message) || '更新状态失败')
     }
   }
 
@@ -154,9 +152,9 @@ export default function IssueDetailPage() {
       })
       setComment('')
       mutate()
-    } catch (error: any) {
+    } catch (error) {
       console.error('Submit comment error:', error)
-      alert(error.message || '发表评论失败')
+      alert((error instanceof Error && error.message) || '发表评论失败')
     } finally {
       setIsSubmitting(false)
     }

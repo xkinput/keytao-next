@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { countBatchItems, getAdminBatchStatus } from '@/lib/batchPublished'
+import { batchSyncStatusSelect } from '@/lib/batchReviewSummary'
 import { checkIsAdmin } from '@/lib/adminAuth'
 import { buildBatchAiReviewItems } from '@/lib/services/batchAiReviewService'
 import { getItemReviewProgress, reviewNotesInclude } from '@/lib/services/batchItemReview'
@@ -17,6 +19,7 @@ export async function GET(
       where: { id },
       omit: { rejectionRead: true },
       include: {
+        syncTask: batchSyncStatusSelect,
         creator: {
           select: {
             id: true,
@@ -67,7 +70,7 @@ export async function GET(
       }
     })
 
-    if (!batch) {
+    if (!batch || (batch.status === 'Draft' && batch.creatorId !== (await getSession())?.id)) {
       return NextResponse.json({ error: '批次不存在' }, { status: 404 })
     }
 
@@ -144,14 +147,17 @@ export async function GET(
       !batch.itemReviewStarted || await isBotPreapprovedOnlySubmittedBatch(prisma, batch)
     )
 
+    const { syncTask, ...batchData } = batch
     return NextResponse.json({
       batch: {
-        ...batch,
+        ...batchData,
+        reviewStatus: getAdminBatchStatus({ status: batch.status, syncTask }),
+        ...countBatchItems(batch.pullRequests),
         canWithdraw,
         pullRequests: reviewedPRs,
         reviewProgress: getItemReviewProgress(batch.pullRequests, conflictResults),
       }
-    })
+    }, batch.status === 'Draft' ? { headers: { 'Cache-Control': 'private, no-store' } } : undefined)
   } catch (error) {
     console.error('Get batch error:', error)
     return NextResponse.json({ error: '获取批次失败' }, { status: 500 })

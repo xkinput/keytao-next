@@ -1,9 +1,11 @@
 'use client'
 
-import { Card, CardBody, CardHeader, Spinner, Chip } from '@/lib/heroui-compat'
+import { Card, CardBody, CardHeader, Spinner } from '@/lib/heroui-compat'
 import { useAPI } from '@/lib/hooks/useSWR'
 import { getPhraseTypeLabel, type PhraseType } from '@/lib/constants/phraseTypes'
-import { BATCH_STATUS_MAP, STATUS_COLOR_MAP } from '@/lib/constants/status'
+import BatchStatusSummary from '@/app/components/BatchStatusSummary'
+import { summarizeBatchStatuses } from '@/lib/batchPublished'
+import type { BatchDisplayStatus } from '@/lib/constants/adminBatchStatus'
 
 interface Stats {
   totalPhrases: number
@@ -15,6 +17,7 @@ interface Stats {
   syncedBatches: number
   phrasesByType: Record<string, number>
   batchesByStatus: Record<string, number>
+  batchesByReviewStatus?: Record<BatchDisplayStatus, number>
   recentStats: {
     submittedBatches: number
     approvedBatches: number
@@ -104,28 +107,16 @@ export default function DashboardPage() {
 
         {/* 批次状态统计 */}
         <h2 className="text-xl font-semibold mb-4">批次状态分布</h2>
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 mb-8">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
           {stats?.batchesByStatus && (() => {
-            // 定义状态显示顺序
-            const statusOrder = ['Draft', 'Submitted', 'Approved', 'Rejected', 'Published']
-            // 合并数据，确保关键状态始终显示
-            const statusData = statusOrder.map(status => ({
-              status,
-              count: stats.batchesByStatus[status] || 0
-            }))
-
-            return statusData.map(({ status, count }) => (
+            const counts = stats.batchesByReviewStatus ?? summarizeBatchStatuses(stats.batchesByStatus)
+            const statusOrder: BatchDisplayStatus[] = ['Draft', 'Submitted', 'Reviewed', 'Published']
+            return statusOrder.map(status => (
               <Card key={status}>
                 <CardBody className="py-4">
                   <div className="flex flex-col gap-2">
-                    <Chip
-                      color={STATUS_COLOR_MAP[status] || 'default'}
-                      variant="flat"
-                      size="sm"
-                    >
-                      {BATCH_STATUS_MAP[status] || status}
-                    </Chip>
-                    <span className="text-3xl font-bold">{count}</span>
+                    <BatchStatusSummary batch={{ reviewStatus: status }} />
+                    <span className="text-3xl font-bold">{counts[status]}</span>
                   </div>
                 </CardBody>
               </Card>
@@ -168,7 +159,7 @@ export default function DashboardPage() {
               <p className="text-4xl font-bold text-warning">
                 {stats?.pendingSyncBatches || 0}
               </p>
-              <p className="text-sm text-default-500 mt-2">已通过但未同步到GitHub</p>
+              <p className="text-sm text-default-500 mt-2">已通过但未同步到 GitHub</p>
             </CardBody>
           </Card>
 
@@ -180,7 +171,7 @@ export default function DashboardPage() {
               <p className="text-4xl font-bold text-secondary">
                 {stats?.syncedBatches || 0}
               </p>
-              <p className="text-sm text-default-500 mt-2">已成功同步到GitHub的批次</p>
+              <p className="text-sm text-default-500 mt-2">已成功同步到 GitHub 的批次</p>
             </CardBody>
           </Card>
         </div>

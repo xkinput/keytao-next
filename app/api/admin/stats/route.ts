@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { checkAdminPermission } from '@/lib/adminAuth'
-import { PUBLISHED_BATCH_WHERE } from '@/lib/batchPublished'
+import { PUBLISHED_BATCH_WHERE, summarizeBatchStatuses } from '@/lib/batchPublished'
 
 export async function GET() {
   // 验证管理员权限
@@ -22,8 +22,6 @@ export async function GET() {
       totalIssues,
       totalUsers,
       totalPullRequests,
-      pendingSyncBatches,
-      syncedBatches,
       phrasesByType,
       batchesByStatus,
       totalBatches,
@@ -35,18 +33,6 @@ export async function GET() {
       prisma.issue.count(),
       prisma.user.count(),
       prisma.pullRequest.count(),
-      prisma.batch.count({
-        where: {
-          status: 'Approved',
-          syncTaskId: null,
-        },
-      }),
-      // 已同步批次数量
-      prisma.batch.count({
-        where: {
-          syncTaskId: { not: null },
-        },
-      }),
       // 各类型词条数量
       prisma.phrase.groupBy({
         by: ['type'],
@@ -95,10 +81,11 @@ export async function GET() {
       totalUsers,
       totalPullRequests,
       totalBatches,
-      pendingSyncBatches,
-      syncedBatches,
+      pendingSyncBatches: (batchStatusStats.Approved ?? 0) - publishedBatches,
+      syncedBatches: publishedBatches,
       phrasesByType: phraseTypeStats,
       batchesByStatus: batchStatusStats,
+      batchesByReviewStatus: summarizeBatchStatuses(batchStatusStats),
       recentStats: {
         submittedBatches: recentSubmittedBatches,
         approvedBatches: recentApprovedBatches,
