@@ -1,14 +1,14 @@
 'use client'
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, type KeyboardEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   Card,
   CardBody,
   CardHeader,
   Button,
-  RadioGroup,
-  Radio
+  Tabs,
+  Tab
 } from '@/lib/heroui-compat'
 import { RefreshCw } from 'lucide-react'
 import { useAPI } from '@/lib/hooks/useSWR'
@@ -36,6 +36,18 @@ interface Batch {
 interface BatchList {
   batches: Batch[]
   pagination: { page: number; pageSize: number; total: number; totalPages: number }
+}
+
+function handleTabNavigation(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+
+  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+  const currentIndex = tabs.findIndex((tab) => tab === event.target)
+  if (currentIndex === -1) return
+
+  event.preventDefault()
+  const direction = event.key === 'ArrowRight' ? 1 : -1
+  tabs[(currentIndex + direction + tabs.length) % tabs.length]?.focus()
 }
 
 export default function AdminBatchesPage() {
@@ -85,17 +97,25 @@ export default function AdminBatchesPage() {
             </Button>
           </div>
 
-          <RadioGroup
-            label="状态筛选"
-            value={statusFilter}
-            onValueChange={handleStatusChange}
-            orientation="horizontal"
-            className="mb-4 max-sm:flex-wrap max-lg:pointer-coarse:[&_[data-slot=radio]]:relative max-lg:pointer-coarse:[&_[data-slot=radio]]:min-h-11 max-lg:pointer-coarse:[&_[data-slot=radio]]:min-w-11 max-lg:pointer-coarse:[&_[data-slot=radio-content]]:after:absolute max-lg:pointer-coarse:[&_[data-slot=radio-content]]:after:inset-0"
-          >
-            <Radio value="Submitted">{ADMIN_BATCH_STATUS.Submitted.label}</Radio>
-            <Radio value="Reviewed">{ADMIN_BATCH_STATUS.Reviewed.label}</Radio>
-            <Radio value="Published">{ADMIN_BATCH_STATUS.Published.label}</Radio>
-          </RadioGroup>
+          <div role="group" aria-label="批次状态筛选" onKeyDown={handleTabNavigation}>
+            <Tabs
+              selectedKey={statusFilter}
+              onSelectionChange={(key) => handleStatusChange(String(key))}
+              color="primary"
+              variant="underlined"
+              className="w-fit max-w-full overflow-x-auto"
+              classNames={{
+                tabList: "min-w-max gap-0.5 relative rounded-lg p-1 bg-content2/70",
+                cursor: "hidden forced-colors:block forced-colors:border-b-2",
+                tab: "max-w-fit h-9 rounded-md px-3 data-[selected=true]:bg-content1 data-[selected=true]:shadow-[0_1px_1px_hsl(var(--shadow-color)/0.08)] pointer-coarse:min-h-11",
+                tabContent: "text-default-500 group-data-[selected=true]:text-foreground"
+              }}
+            >
+              <Tab key="Submitted" title={ADMIN_BATCH_STATUS.Submitted.label} />
+              <Tab key="Reviewed" title={ADMIN_BATCH_STATUS.Reviewed.label} />
+              <Tab key="Published" title={ADMIN_BATCH_STATUS.Published.label} />
+            </Tabs>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 transition-opacity duration-300 md:grid-cols-2" style={{ opacity: showSkeleton ? 0.6 : 1 }}>
