@@ -44,6 +44,11 @@ function readConfig() {
   const disableThinking = ['1', 'true'].includes(
     (process.env.AI_PREDICT_DISABLE_THINKING ?? '').trim().toLowerCase()
   )
+  const configuredEffort = process.env.AI_PREDICT_EFFORT?.trim().toLowerCase()
+  const effort: 'low' | 'high' | 'max' | undefined =
+    configuredEffort === 'low' || configuredEffort === 'high' || configuredEffort === 'max'
+      ? configuredEffort
+      : undefined
   return {
     baseUrl: `${url.origin}${url.pathname.replace(/\/+$/, '')}`,
     apiKey,
@@ -52,6 +57,7 @@ function readConfig() {
     dailyCap,
     timeoutMs: Number.isFinite(timeout) ? Math.min(10_000, Math.max(500, timeout)) : 2500,
     disableThinking,
+    effort,
   }
 }
 

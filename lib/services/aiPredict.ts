@@ -1,7 +1,8 @@
 import { pinyin } from 'pinyin-pro'
 
-const systemPrompt = '你是中文输入法的联想引擎。用户刚刚输入了一段上文，请预测接下来最可能输入的内容，只输出续写部分，不要重复上文。严格输出 JSON：{"items":[{"t":"文本","k":"w|p|s|e"}]}，共 6–8 项：2–3 个词(w)、2 个短句(p)、1–2 个长句(s)、1–2 个与语境相符的 emoji(e)。不要输出解释。'
-const composingPrompt = '你是中文输入法的云候选引擎。用户正在输入，尚未上屏。给你上文、当前编码、当前方案的候选及其全拼。请结合上文，给出用户最可能想输入的 2–3 项完整内容（词或短句），每项必须以某个候选开头，可以比候选更长，按可能性从高到低排序。严格输出 JSON：{"items":[{"t":"文本","k":"w|p|s"}]}。不要输出解释。'
+const punctuationGuidance = '不要只输出标点；需要自然断句时，把标点和后面的内容一起给出，例如「，怎么了」或「，好的」。'
+const systemPrompt = '你是中文输入法的词语联想引擎。预测紧接上文的 3–5 项自然续写，按可能性排序。只输出新增的词(w)或短语(p)，通常 2–8 个汉字，最多 12 个字；不要重复上文末尾，不要写完整句子。仅在情绪明显且合适时给出至多 1 个表情(e)。' + punctuationGuidance + '严格输出 JSON：{"items":[{"t":"文本","k":"w|p|e"}]}。'
+const composingPrompt = '你是中文输入法的云候选引擎。候选列表第 1 项是当前选中候选，优先以它为起点，结合上文、编码和全拼补全；其余候选仅作次要参考。给出 2–4 个自然的中文词(w)或短语(p)，每项 2–10 个字，必须以列表中的某个候选开头并比它更长。比如选中「开会」时可给出「开会讨论」「开会时间」。' + punctuationGuidance + '按可能性排序，严格输出 JSON：{"items":[{"t":"文本","k":"w|p"}]}。'
 
 export interface PredictionComposition {
   input: string
@@ -73,13 +74,15 @@ export function parsePrediction(content: unknown, context: string, candidates?: 
   if (!isRecord(data) || !Array.isArray(data.items)) return []
 
   const items: PredictionItem[] = []
-  const seen = new Set(candidates ?? [context])
-  const limit = candidates ? 3 : 8
+  const seen = new Set([context, ...(candidates ?? [])])
+  const limit = candidates ? 4 : 5
+  const maxLength = candidates ? 40 : 20
   for (const item of data.items) {
     if (!isRecord(item) || typeof item.t !== 'string' || typeof item.k !== 'string') continue
     const text = item.t.trim()
     const kind = kinds.get(item.k)
-    if (!kind || !text || !text.isWellFormed() || [...text].length > 40 || seen.has(text)) continue
+    if (!kind || !text || !text.isWellFormed() || [...text].length > maxLength || seen.has(text)) continue
+    if (kind === 'emoji' ? /^[\p{P}\s]+$/u.test(text) : !/[\p{L}\p{N}]/u.test(text)) continue
     if (candidates && (kind === 'emoji' || !candidates.some(candidate => text.startsWith(candidate)))) continue
     seen.add(text)
     items.push({ text, kind })
@@ -94,6 +97,7 @@ export async function predictContinuation(context: string, config: {
   model: string
   timeoutMs: number
   disableThinking?: boolean
+  effort?: 'low' | 'high' | 'max'
 }, composing?: PredictionComposition): Promise<PredictionItem[]> {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), config.timeoutMs)
@@ -107,10 +111,12 @@ export async function predictContinuation(context: string, config: {
       body: JSON.stringify({
         model: config.model,
         messages: buildPredictionMessages(context, composing),
-        temperature: 0.4,
-        max_tokens: composing ? 128 : 256,
+        temperature: 0.3,
+        max_tokens: composing ? 72 : 96,
         stream: false,
-        ...(config.disableThinking ? { thinking: { type: 'disabled' } } : {}),
+        ...(config.disableThinking
+          ? { thinking: { type: 'disabled' } }
+          : config.effort ? { effort: config.effort } : {}),
       }),
       redirect: 'error',
       signal: controller.signal,

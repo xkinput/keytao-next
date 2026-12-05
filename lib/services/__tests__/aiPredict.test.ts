@@ -46,26 +46,53 @@ describe('parsePrediction', () => {
     ])
   })
 
-  it('keeps forty-scalar text and caps the result at eight items', () => {
-    const fortyScalars = '𠮷'.repeat(40)
+  it('keeps twenty-scalar post-commit text and caps the result at five items', () => {
+    const twentyScalars = '𠮷'.repeat(20)
     const candidates = Array.from({ length: 9 }, (_, index) => ({ t: '候选' + index, k: 'w' }))
     const content = JSON.stringify({
-      items: [{ t: fortyScalars + '字', k: 'w' }, { t: fortyScalars, k: 'w' }, ...candidates],
+      items: [{ t: twentyScalars + '字', k: 'w' }, { t: twentyScalars, k: 'w' }, ...candidates],
     })
 
     expect(parsePrediction(content, '上文')).toEqual([
-      { text: fortyScalars, kind: 'word' },
-      ...candidates.slice(0, 7).map(candidate => ({ text: candidate.t, kind: 'word' })),
+      { text: twentyScalars, kind: 'word' },
+      ...candidates.slice(0, 4).map(candidate => ({ text: candidate.t, kind: 'word' })),
     ])
   })
 
-  it('allows a composing completion that equals the context and fits forty scalars', () => {
-    const context = '今' + '𠮷'.repeat(39)
+  it('accepts extensions of primary and secondary candidates and removes context and candidate matches', () => {
+    const context = '开会安排'
     const content = JSON.stringify({
-      items: [{ t: context + '字', k: 'w' }, { t: context, k: 'w' }],
+      items: [
+        { t: context, k: 'p' },
+        { t: '开会', k: 'w' },
+        { t: '开会讨论', k: 'p' },
+        { t: '开会时间', k: 'p' },
+        { t: '开学计划', k: 'p' },
+      ],
     })
 
-    expect(parsePrediction(content, context, ['今'])).toEqual([{ text: context, kind: 'word' }])
+    expect(parsePrediction(content, context, ['开会', '开学'])).toEqual([
+      { text: '开会讨论', kind: 'phrase' },
+      { text: '开会时间', kind: 'phrase' },
+      { text: '开学计划', kind: 'phrase' },
+    ])
+  })
+
+  it.each([
+    { mode: 'post-commit', candidates: undefined },
+    { mode: 'composing', candidates: ['，', '？'] },
+  ])('keeps punctuation with meaningful content in $mode mode', ({ candidates }) => {
+    const content = JSON.stringify({ items: [
+      ...[',', '，', '。', '？', '！', '、', '…', '；', '：', '.', '?', '!', '， …', '，＋'].map(t => ({ t, k: 'p' })),
+      { t: '。', k: 'e' },
+      { t: '，怎么了', k: 'p' },
+      { t: '？什么时候', k: 'p' },
+    ] })
+
+    expect(parsePrediction(content, '上文', candidates)).toEqual([
+      { text: '，怎么了', kind: 'phrase' },
+      { text: '？什么时候', kind: 'phrase' },
+    ])
   })
 
   it.each([null, 'no JSON', '{"items": [', '{"items": {}}'])('returns no items for invalid content %j', content => {

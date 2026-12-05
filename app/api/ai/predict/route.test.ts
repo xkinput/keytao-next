@@ -20,6 +20,7 @@ const env = {
   AI_PREDICT_DAILY_CAP: '10',
   AI_PREDICT_TIMEOUT_MS: undefined,
   AI_PREDICT_DISABLE_THINKING: undefined,
+  AI_PREDICT_EFFORT: undefined,
 }
 const context = '这是测试用的私密上文'
 const composing = { input: 'private-code', candidates: ['今天', '金田'] }
@@ -207,16 +208,16 @@ describe('POST /api/ai/predict', () => {
     expect(JSON.parse(String(init?.body))).toEqual({
       model: env.AI_PREDICT_MODEL,
       messages: [
-        { role: 'system', content: expect.any(String) },
+        { role: 'system', content: expect.stringMatching(/3–5 项.*2–8 个汉字.*最多 12 个字.*w\|p\|e/) },
         { role: 'user', content: boundaryContext },
       ],
-      temperature: 0.4,
-      max_tokens: 256,
+      temperature: 0.3,
+      max_tokens: 96,
       stream: false,
     })
   })
 
-  it('sends the composing prompt with no context and returns the first three eligible items', async () => {
+  it('anchors the composing prompt on the first candidate and returns four eligible items', async () => {
     const fortyScalars = '金田' + '𠮷'.repeat(38)
     upstream.mockResolvedValueOnce(completion(JSON.stringify({
       items: [
@@ -233,6 +234,7 @@ describe('POST /api/ai/predict', () => {
         { t: fortyScalars, k: 'p' },
         { t: '今天一起去学校。', k: 's' },
         { t: '今天还要复习', k: 'p' },
+        { t: '今天下午', k: 'p' },
       ],
     })))
 
@@ -243,6 +245,7 @@ describe('POST /api/ai/predict', () => {
       { text: '今天见', kind: 'word' },
       { text: fortyScalars, kind: 'phrase' },
       { text: '今天一起去学校。', kind: 'sentence' },
+      { text: '今天还要复习', kind: 'phrase' },
     ] })
     expect(upstream).toHaveBeenCalledTimes(1)
     expect(JSON.parse(String(upstream.mock.calls[0][1]?.body))).toEqual({
@@ -250,12 +253,12 @@ describe('POST /api/ai/predict', () => {
       messages: [
         {
           role: 'system',
-          content: '你是中文输入法的云候选引擎。用户正在输入，尚未上屏。给你上文、当前编码、当前方案的候选及其全拼。请结合上文，给出用户最可能想输入的 2–3 项完整内容（词或短句），每项必须以某个候选开头，可以比候选更长，按可能性从高到低排序。严格输出 JSON：{"items":[{"t":"文本","k":"w|p|s"}]}。不要输出解释。',
+          content: expect.stringMatching(/第 1 项是当前选中候选.*次要参考.*2–4 个.*2–10 个字/),
         },
         { role: 'user', content: `上文：（无）\n编码：${composing.input}\n候选：1. 今天（jin tian） 2. 金田（jin tian）` },
       ],
-      temperature: 0.4,
-      max_tokens: 128,
+      temperature: 0.3,
+      max_tokens: 72,
       stream: false,
     })
   })
@@ -298,11 +301,33 @@ describe('POST /api/ai/predict', () => {
 
   it.each(['1', 'true', ' TRUE '])('sends thinking disabled when AI_PREDICT_DISABLE_THINKING=%s', async flag => {
     vi.stubEnv('AI_PREDICT_DISABLE_THINKING', flag)
+    vi.stubEnv('AI_PREDICT_EFFORT', 'low')
     const response = await post(request())
     expect(response.status).toBe(200)
-    expect(JSON.parse(String(upstream.mock.calls[0][1]?.body))).toMatchObject({
+    const body = JSON.parse(String(upstream.mock.calls[0][1]?.body))
+    expect(body).toMatchObject({
       thinking: { type: 'disabled' },
     })
+    expect(body).not.toHaveProperty('effort')
+  })
+
+  it.each([
+    [' LOW ', 'low'],
+    ['High', 'high'],
+    ['max', 'max'],
+    ['', undefined],
+    ['medium', undefined],
+  ])('normalizes optional model effort %j to %j', async (configured, effort) => {
+    vi.stubEnv('AI_PREDICT_EFFORT', configured)
+    const response = await post(request())
+    expect(response.status).toBe(200)
+    const body = JSON.parse(String(upstream.mock.calls[0][1]?.body))
+    expect(body).not.toHaveProperty('thinking')
+    if (effort) {
+      expect(body).toHaveProperty('effort', effort)
+    } else {
+      expect(body).not.toHaveProperty('effort')
+    }
   })
 
   it.each([
