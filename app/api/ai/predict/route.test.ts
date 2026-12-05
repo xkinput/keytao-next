@@ -217,24 +217,20 @@ describe('POST /api/ai/predict', () => {
     })
   })
 
-  it('anchors the composing prompt on the first candidate and returns four eligible items', async () => {
+  it('allows contextual composing alternatives and extensions up to four eligible items', async () => {
     const fortyScalars = '金田' + '𠮷'.repeat(38)
     upstream.mockResolvedValueOnce(completion(JSON.stringify({
       items: [
-        { t: '非候选开头', k: 'w' },
         { t: '今天', k: 'w' },
         { t: '金田', k: 'w' },
         { t: '今天见', k: 'e' },
         { t: '明天再来', k: 'p' },
-        { t: '昨天去过', k: 'p' },
-        { t: '前天见过', k: 'p' },
         { t: fortyScalars + '字', k: 'p' },
         { t: '今天见', k: 'w' },
         { t: ' 今天见 ', k: 'p' },
         { t: fortyScalars, k: 'p' },
         { t: '今天一起去学校。', k: 's' },
         { t: '今天还要复习', k: 'p' },
-        { t: '今天下午', k: 'p' },
       ],
     })))
 
@@ -242,10 +238,10 @@ describe('POST /api/ai/predict', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('Server-Timing')).toMatch(timings)
     expect(await response.json()).toEqual({ items: [
+      { text: '明天再来', kind: 'phrase' },
       { text: '今天见', kind: 'word' },
       { text: fortyScalars, kind: 'phrase' },
       { text: '今天一起去学校。', kind: 'sentence' },
-      { text: '今天还要复习', kind: 'phrase' },
     ] })
     expect(upstream).toHaveBeenCalledTimes(1)
     expect(JSON.parse(String(upstream.mock.calls[0][1]?.body))).toEqual({
@@ -253,7 +249,7 @@ describe('POST /api/ai/predict', () => {
       messages: [
         {
           role: 'system',
-          content: expect.stringMatching(/第1候选.*2-4条.*诗词名句.*每行一条/),
+          content: expect.stringMatching(/第1项为当前选中.*不同词条.*诗词名句.*每行一条/),
         },
         { role: 'user', content: `上文:无\n编码:${composing.input}\n候选:1.今天(jin tian) 2.金田(jin tian)` },
       ],

@@ -1,7 +1,7 @@
 import { pinyin } from 'pinyin-pro'
 
 const systemPrompt = '中文输入法联想：续写3-5条紧接上文的自然短词或短语（2-12字，不重复上文末尾，不单出标点）。若上文是诗词、名言警句、成语俗语或固定搭配，优先给出准确下句或常规组合；日常语境优先直接衔接短词（2-8字），仅在必须断句时带标点加内容，情绪明显时最多附1个emoji。每行一条，无编号无解释。'
-const composingPrompt = '中文输入法云候选：以第1候选为主要起点，结合上文和编码补全2-4条更长自然的词或短语（2-12字，必须以列表中某候选开头且更长，不单出标点）。优先匹配诗词名句、成语俗语和固定搭配，其次给出高频日常补全。每行一条，无编号无解释。'
+const composingPrompt = '中文输入法云候选：结合上文、当前编码和本地候选（含全拼，第1项为当前选中），推荐2-4条更贴合语境的词或短语（2-12字，不与本地候选重复，不单出标点）。既可补全本地候选，也应主动推荐同音近音、纠错或更符合上下文的不同词条；优先匹配诗词名句、成语和固定搭配。每行一条，无编号无解释。'
 
 export interface PredictionComposition {
   input: string
@@ -123,7 +123,7 @@ export function parsePrediction(content: unknown, context: string, candidates?: 
   for (const { text, kind } of entries) {
     if (!text || !text.isWellFormed() || [...text].length > maxLength || seen.has(text)) continue
     if (kind === 'emoji' ? /^[\p{P}\s]+$/u.test(text) : !/[\p{L}\p{N}]/u.test(text)) continue
-    if (candidates && (kind === 'emoji' || !candidates.some(candidate => text.startsWith(candidate)))) continue
+    if (candidates && kind === 'emoji') continue
     seen.add(text)
     items.push({ text, kind })
     if (items.length === limit) break

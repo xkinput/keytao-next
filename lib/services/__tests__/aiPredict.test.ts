@@ -59,22 +59,23 @@ describe('parsePrediction', () => {
     ])
   })
 
-  it('accepts extensions of primary and secondary candidates and removes context and candidate matches', () => {
-    const context = '开会安排'
+  it('accepts contextual alternatives and extensions in composing mode while removing context and candidate duplicates', () => {
+    const context = '我想写一个'
     const content = JSON.stringify({
       items: [
         { t: context, k: 'p' },
-        { t: '开会', k: 'w' },
-        { t: '开会讨论', k: 'p' },
-        { t: '开会时间', k: 'p' },
-        { t: '开学计划', k: 'p' },
+        { t: '监控', k: 'w' },
+        { t: '接口', k: 'w' },
+        { t: '接口文档', k: 'p' },
+        { t: '监控系统', k: 'p' },
+        { t: '😊', k: 'e' },
       ],
     })
 
-    expect(parsePrediction(content, context, ['开会', '开学'])).toEqual([
-      { text: '开会讨论', kind: 'phrase' },
-      { text: '开会时间', kind: 'phrase' },
-      { text: '开学计划', kind: 'phrase' },
+    expect(parsePrediction(content, context, ['监控', '进口'])).toEqual([
+      { text: '接口', kind: 'word' },
+      { text: '接口文档', kind: 'phrase' },
+      { text: '监控系统', kind: 'phrase' },
     ])
   })
 
