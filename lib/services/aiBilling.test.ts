@@ -86,9 +86,10 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
     await prisma.aiUsageDaily.create({ data: { userId, dateKey: '2026-12-07', trialPredictCount: 149, predictCount: 149 } })
     expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ allowed: true })
     vi.setSystemTime(new Date(date.getTime() + 2 * day))
-    expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ body: { code: 'MONTHLY_QUOTA_EXCEEDED' } })
+    expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ status: 429, body: { code: 'TRIAL_EXHAUSTED' } })
     vi.setSystemTime(new Date(date.getTime() + 3 * day))
-    expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ status: 403, body: { code: 'SUBSCRIPTION_REQUIRED' } })
+    expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ status: 403, body: { code: 'TRIAL_EXPIRED' } })
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ status: 'EXPIRED', trialExpired: true })
     expect(await claimFreeTrial(userId)).toBe(false)
   })
 
@@ -202,7 +203,11 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
     })
     const responses = await Promise.all([appleVerifyRoute(request()), appleVerifyRoute(request())])
     expect(responses.map(response => response.status)).toEqual([200, 200])
-    expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'lite', expiresAt: new Date(transaction.expiresDate) })
+    expect(await getUserAiEntitlement(userId)).toMatchObject({
+      tier: 'lite',
+      expiresAt: new Date(transaction.expiresDate),
+      storeAccountTokens: storeAccountTokens(userId),
+    })
   })
 
   it('verifies Google Play via Android Publisher and binds the verified account', async () => {

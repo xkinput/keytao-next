@@ -1,6 +1,7 @@
 import type { Prisma, SubscriptionSource, SubscriptionTier } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { billingChannels } from './billingChannels'
+import { storeAccountTokens } from './storeBilling'
 
 const DAY = 86_400_000
 const SHANGHAI_OFFSET = 8 * 3_600_000
@@ -97,6 +98,7 @@ async function snapshot(db: Tx, userId: number, now: Date) {
     expiresAt: subscription?.expiresAt ?? null,
     daysRemaining: subscription?.expiresAt ? Math.max(0, Math.ceil((subscription.expiresAt.getTime() - now.getTime()) / DAY)) : 0,
     canClaimTrial: !isUnlimited && !current && !subscription?.trialClaimedAt,
+    trialExpired: !isUnlimited && !current && subscription?.status === 'TRIAL' && Boolean(subscription.trialClaimedAt),
     trialDays: TRIAL.durationDays, trialPredictTotal: TRIAL.monthlyPredictLimit, trialTransformTotal: TRIAL.monthlyTransformLimit,
     usage: {
       today, month: monthUsage, trialTotal, limits,
@@ -118,7 +120,7 @@ export async function getUserAiEntitlement(userId: number) {
     snapshot(prisma, userId, new Date()),
     prisma.subscriptionPlan.findMany({ where: { enabled: true, tier: { in: ['lite', 'pro', 'max'] } }, orderBy: { sortOrder: 'asc' } }),
   ])
-  return { ...state, plans, channels: billingChannels() }
+  return { ...state, plans, channels: billingChannels(), storeAccountTokens: storeAccountTokens(userId) }
 }
 
 export async function claimFreeTrial(userId: number) {
@@ -144,7 +146,13 @@ type QuotaResult = { allowed: true; dateKey: string } | {
   status: 403 | 429
   body: {
     error: string
-    code: 'TRIAL_AVAILABLE' | 'SUBSCRIPTION_REQUIRED' | 'DAILY_QUOTA_EXCEEDED' | 'MONTHLY_QUOTA_EXCEEDED'
+    code:
+      | 'TRIAL_AVAILABLE'
+      | 'TRIAL_EXHAUSTED'
+      | 'TRIAL_EXPIRED'
+      | 'SUBSCRIPTION_REQUIRED'
+      | 'DAILY_QUOTA_EXCEEDED'
+      | 'MONTHLY_QUOTA_EXCEEDED'
     resetAt?: Date
     canClaimTrial?: boolean
   }
@@ -166,15 +174,22 @@ export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Prom
         const balance = predict ? 'bonusPredictBalance' : 'bonusTransformBalance'
         await tx.userSubscription.update({ where: { userId }, data: { [balance]: { decrement: 1 } } })
       } else if (state.tier === 'free') {
-        return { allowed: false, status: 403, body: {
-          error: state.canClaimTrial ? '请先领取试用' : '需要 AI 订阅',
-          code: state.canClaimTrial ? 'TRIAL_AVAILABLE' : 'SUBSCRIPTION_REQUIRED',
-          canClaimTrial: state.canClaimTrial,
-        } }
+        const code = state.canClaimTrial
+          ? 'TRIAL_AVAILABLE'
+          : state.trialExpired
+            ? 'TRIAL_EXPIRED'
+            : 'SUBSCRIPTION_REQUIRED'
+        const error = state.canClaimTrial
+          ? '请先领取试用'
+          : state.trialExpired
+            ? '3 天免费体验已结束'
+            : '需要 AI 订阅'
+        return { allowed: false, status: 403, body: { error, code, canClaimTrial: state.canClaimTrial } }
       } else {
+        const isTrialTotal = daily > 0 && state.tier === 'trial'
         return { allowed: false, status: 429, body: {
-          error: daily ? '已达到 AI 总额度' : '已达到每日 AI 额度',
-          code: daily ? 'MONTHLY_QUOTA_EXCEEDED' : 'DAILY_QUOTA_EXCEEDED',
+          error: isTrialTotal ? '体验用量已用完' : daily ? '已达到 AI 总额度' : '已达到每日 AI 额度',
+          code: isTrialTotal ? 'TRIAL_EXHAUSTED' : daily ? 'MONTHLY_QUOTA_EXCEEDED' : 'DAILY_QUOTA_EXCEEDED',
           resetAt: daily ? (state.tier === 'trial' ? state.expiresAt ?? period.monthResetAt : period.monthResetAt) : period.resetAt,
         } }
       }

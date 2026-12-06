@@ -69,7 +69,7 @@ type Checkout = Pick<PaymentOrder, 'checkoutUrl' | 'qrCodeUrl'>
 type Provider = { enabled: () => boolean; checkout: (order: PaymentOrder, plan: SubscriptionPlan) => Promise<Partial<Checkout>> }
 function lantuProvider(method: 'wxpay' | 'alipay'): Provider {
   return {
-    enabled: () => billingChannels().lantuWechat,
+    enabled: () => method === 'wxpay' ? billingChannels().lantuWechat : billingChannels().lantuAlipay,
     async checkout(order, plan) {
       const result = await lantuRequest(method, 'native', {
         out_trade_no: order.orderNo, total_fee: (order.amountFen / 100).toFixed(2),
