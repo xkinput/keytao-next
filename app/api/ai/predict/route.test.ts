@@ -208,7 +208,7 @@ describe('POST /api/ai/predict', () => {
     expect(JSON.parse(String(init?.body))).toEqual({
       model: env.AI_PREDICT_MODEL,
       messages: [
-        { role: 'system', content: expect.stringMatching(/3-4条.*标点.*诗词名句.*纠错.*每行一条/) },
+        { role: 'system', content: expect.stringMatching(/表达意图.*3-4条.*标点.*诗词名句.*纠错.*每行一条/) },
         { role: 'user', content: boundaryContext },
       ],
       temperature: 0.3,
@@ -251,7 +251,7 @@ describe('POST /api/ai/predict', () => {
       messages: [
         {
           role: 'system',
-          content: expect.stringMatching(/第1项选中.*补全短语.*替代词.*诗词成语.*每行一条/),
+          content: expect.stringMatching(/表达意图.*第1项选中.*补全短语.*替代词.*诗词成语.*每行一条/),
         },
         { role: 'user', content: '上文:无\n读音:jin tian\n候选:1.今天 2.金田' },
       ],
