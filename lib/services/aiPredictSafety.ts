@@ -161,3 +161,33 @@ export function isUnsafePredictionOutput(text: string, context: string): boolean
 
   return false
 }
+
+/**
+ * Input screening for AI polish/translate requests.
+ * Blocks prompt injection, politically sensitive/illegal terms, and operator-configured
+ * blocked terms while allowing ordinary personal names/titles in user sentences.
+ */
+export function isBlockedTransformInput(text: string): boolean {
+  if (isPromptInjectionAttempt(text)) return true
+  const normalized = normalizeForMatch(text)
+  if (!normalized) return false
+  if (matchesAnyTerm(normalized, NORMALIZED_POLITICAL_ILLEGAL)) return true
+  const extra = getExtraBlockedTerms()
+  if (extra.length > 0 && matchesAnyTerm(normalized, extra)) return true
+  return false
+}
+
+/**
+ * Output screening for AI polish/translate responses.
+ */
+export function isUnsafeTransformOutput(text: string): boolean {
+  if (containsInvisibleOrBidiCharacters(text)) return true
+  if (OUTPUT_ARTIFACT_PATTERNS.some(pattern => pattern.test(text))) return true
+  if (isPromptInjectionAttempt(text)) return true
+  const normalized = normalizeForMatch(text)
+  if (!normalized) return false
+  if (matchesAnyTerm(normalized, NORMALIZED_POLITICAL_ILLEGAL)) return true
+  const extra = getExtraBlockedTerms()
+  if (extra.length > 0 && matchesAnyTerm(normalized, extra)) return true
+  return false
+}
