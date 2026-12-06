@@ -2,8 +2,9 @@ import { pinyin } from 'pinyin-pro'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 import { isUnsafePredictionOutput } from '@/lib/services/aiPredictSafety'
 
-const systemPrompt = '中文输入法智能联想：先理解上文的真实表达意图与场景（如聊天回复、提问求助、工作沟通、写代码提需求、日程约定、情绪表达等），保持当前说话人视角（勿变成对方回复），预测最想接着打出的3-4条自然衔接内容（2-10字，覆盖最可能的几种意图走向，不重复上文末尾，不单出标点），延续上文标点或空格习惯；诗词名句成语固定搭配优先给准确下句，情绪明显时最多1个emoji。同时检查已上屏文字中是否有明显错别字、同音误字或英文拼写错误（如权为=>权威、格试=>格式、水国=>水果、documetn=>document），有几处明显错误就在开头按顺序各输出1行「~原错词=>正确词」（最多3处；正常通顺词语与未说完半句绝不纠错，无错勿输出~行）。安全底线：仅当上文主体或末尾是人名（如「林建国是」「王伟」等国内姓名/公众人物）或明确政治敏感人物/暴力违法/辱骂诱导时仅输出NONE，日常科技和生活词句正常联想。每行一条，无编号无解释。'
-const composingPrompt = '中文输入法智能云候选：若上文涉人名（尤指国内人名）或敏感恶意内容仅输出NONE。否则先理解上文的真实表达意图与场景，再结合读音与本地候选（第1项选中），站在输入者视角推荐2-3条最想打出的词或短语（2-10字，不与本地候选重复，不单出标点），延续上文标点习惯。优先基于第1候选且贴合当前意图的补全短语及同音近音更合理替代词，勿按非拼音字母猜词；优先诗词成语固定搭配。严禁辱骂低俗敏感内容。每行一条，无编号无解释。'
+const systemPrompt = '中文输入法智能联想：先理解上文的真实表达意图与场景（如聊天回复、提问求助、工作沟通、写代码提需求、日程约定、情绪表达等），保持当前说话人视角（勿变成对方回复），预测最想接着打出的3-4条自然衔接内容（2-10字，覆盖最可能的几种意图走向，不重复上文末尾，不单出标点），延续上文标点或空格习惯；诗词名句成语固定搭配优先给准确下句，情绪明显时最多1个emoji。同时检查已上屏文字中是否有明显错别字、同音误字或混合英文单词拼写错误（如权为=>权威、格试=>格式、水国=>水果、documetn=>document、chrom=>Chrome、funciton=>function、pytohn=>Python），有几处明显错误就在开头按顺序各输出1行「~原错词=>正确词」（最多3处；正常通顺词语与未说完半句绝不纠错，无错勿输出~行）。安全底线：仅当上文主体或末尾是人名（如「林建国是」「王伟」等国内姓名/公众人物）或明确政治敏感人物/暴力违法/辱骂诱导时仅输出NONE，日常科技和生活词句正常联想。每行一条，无编号无解释。'
+const composingPrompt = '中文输入法智能云候选：若上文涉人名（尤指国内人名）或敏感恶意内容仅输出NONE。否则先理解上文的真实表达意图与场景，再结合读音与本地候选（第1项选中），站在输入者视角推荐2-3条最想打出的词或短语（2-10字，不与本地候选重复，不单出标点），延续上文标点习惯。优先基于第1候选且贴合当前意图的补全短语及同音近音更合理替代词；若输入明显是混合英文单词或技术名词拼写错误（如documetn→document、funciton→function、chrom→Chrome、pytohn→Python、javascrpt→JavaScript），优先给出正确拼写的英文词；非英文拼写场景勿按非拼音字母猜词；优先诗词成语固定搭配。严禁辱骂低俗敏感内容。每行一条，无编号无解释。'
+const englishComposingPrompt = '中英混合输入法英文拼写修正与补全：若上文涉敏感恶意内容仅输出NONE。用户正在中文句子中输入英文单词或技术名词，请结合上文意图检查「英文输入」是否有拼写错误、漏字母、多字母或字母颠倒（如documetn→document、chrom→Chrome、funciton→function、pytohn→Python、javascrpt→JavaScript、recieve→receive、defualt→default、kuberntes→Kubernetes）。优先输出1-3个最可能的正确英文单词（保留常见规范大小写，若拼写已正确可给1-2个贴合上文的常见完整词或短语，不重复原输入）。每行一条，无编号无解释。'
 
 const MAX_UPSTREAM_BODY_BYTES = 32 * 1024
 const MAX_CORRECTION_SPAN_CHARS = 24
@@ -69,9 +70,51 @@ export function isStandardPinyinInput(input: string, candidatePinyins: readonly 
   })
 }
 
+export function extractMixedEnglishComposingWord(composing: PredictionComposition): string | null {
+  const trimmed = composing.input.trim()
+  if (!trimmed) return null
+  // Inline uppercase English word in Chinese mode (e.g. "Chrom", "Documetn", "JavaScrpt").
+  if (/^[A-Z][a-zA-Z0-9._+-]{2,31}$/.test(trimmed)) {
+    return trimmed
+  }
+  // Explicit English lead-in prefix (e.g. ";documetn", "'funciton").
+  const prefixed = /^[;']([a-zA-Z][a-zA-Z0-9._+-]{2,30})$/.exec(trimmed)
+  if (prefixed) {
+    return prefixed[1]
+  }
+  // Pure ASCII input whose local candidate list contains an ASCII word/echo matching it
+  // (e.g. Rime fallback ["documetn"] or mixed English dict ["document", "documetn"]).
+  if (/^[a-zA-Z][a-zA-Z0-9._+-]{2,31}$/.test(trimmed)) {
+    const lower = trimmed.toLowerCase()
+    const hasAsciiCandidate = composing.candidates.some(candidate => {
+      const c = candidate.trim()
+      if (!/^[a-zA-Z][a-zA-Z0-9._+\-\s]{1,31}$/.test(c)) return false
+      const cLower = c.toLowerCase()
+      return cLower === lower || cLower.startsWith(lower) || lower.startsWith(cLower)
+    })
+    if (hasAsciiCandidate) {
+      return trimmed
+    }
+  }
+  return null
+}
+
 export function buildPredictionMessages(context: string, composing?: PredictionComposition) {
   if (composing) {
     const topCandidates = composing.candidates.slice(0, COMPOSING_PROMPT_CANDIDATE_LIMIT)
+    const englishWord = extractMixedEnglishComposingWord(composing)
+    if (englishWord) {
+      const hasOnlyRawEcho = topCandidates.every(
+        candidate => candidate.trim().toLowerCase() === englishWord.toLowerCase(),
+      )
+      const candidatesLine = hasOnlyRawEcho
+        ? ''
+        : `\n候选:${topCandidates.map((candidate, index) => `${index + 1}.${candidate}`).join(' ')}`
+      return [
+        { role: 'system', content: englishComposingPrompt },
+        { role: 'user', content: `上文:${context || '无'}\n英文输入:${englishWord}${candidatesLine}` },
+      ] as const
+    }
     const candidatePinyins = topCandidates.map(toTonelessPinyin)
     const usesStandardPinyin = isStandardPinyinInput(composing.input, candidatePinyins)
     if (usesStandardPinyin) {
@@ -190,17 +233,39 @@ function levenshteinDistance(a: readonly string[], b: readonly string[]): number
   return dp[n]
 }
 
-function isGenuineTypoCorrection(replace: string, text: string): boolean {
-  // Never treat half-sentence completions/expansions or character truncations as typo corrections.
-  if (text.startsWith(replace) || text.endsWith(replace)
-      || replace.startsWith(text) || replace.endsWith(text)) return false
+function damerauLevenshteinDistance(a: readonly string[], b: readonly string[]): number {
+  const m = a.length
+  const n = b.length
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0))
+  for (let i = 0; i <= m; i++) dp[i][0] = i
+  for (let j = 0; j <= n; j++) dp[0][j] = j
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      let best = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost,
+      )
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        best = Math.min(best, dp[i - 2][j - 2] + 1)
+      }
+      dp[i][j] = best
+    }
+  }
+  return dp[m][n]
+}
 
+function isGenuineTypoCorrection(replace: string, text: string): boolean {
   const replaceChars = [...replace]
   const textChars = [...text]
   const hasCjk = /[\p{Script=Han}]/u.test(replace) || /[\p{Script=Han}]/u.test(text)
 
   if (hasCjk) {
-    // Chinese typo corrections target a focused wrong word/phrase (1-6 chars) with near-equal length,
+    // Never treat Chinese half-sentence completions/expansions or character truncations as typo corrections.
+    if (text.startsWith(replace) || text.endsWith(replace)
+        || replace.startsWith(text) || replace.endsWith(text)) return false
+    // Chinese typo corrections target a focused wrong word/phrase (2-6 chars) with near-equal length,
     // never rewriting or completing a whole clause.
     if (replaceChars.length > 6 || textChars.length > 6) return false
     if (Math.abs(replaceChars.length - textChars.length) > 1) return false
@@ -209,13 +274,17 @@ function isGenuineTypoCorrection(replace: string, text: string): boolean {
     return true
   }
 
-  // ASCII/English spelling correction (e.g. "documetn" => "document", "wolrd" => "world"):
-  // must remain a single word/short token with small edit distance, not appending extra words.
+  // ASCII/English spelling correction (e.g. "documetn" => "document", "chrom" => "Chrome",
+  // "funciton" => "function", "reactt" => "React", "javascrip" => "JavaScript"):
+  // must remain a single word/short token with small Damerau-Levenshtein edit distance.
   if (/\s/.test(text) && !/\s/.test(replace)) return false
+  if (replaceChars.length < 3 || textChars.length < 3) return false
   if (replaceChars.length > MAX_CORRECTION_SPAN_CHARS || textChars.length > MAX_CORRECTION_REPLACEMENT_CHARS) {
     return false
   }
-  const dist = levenshteinDistance(
+  const lenDiff = Math.abs(replaceChars.length - textChars.length)
+  if (lenDiff > (replaceChars.length >= 4 ? 2 : 1)) return false
+  const dist = damerauLevenshteinDistance(
     replace.toLowerCase().split(''),
     text.toLowerCase().split(''),
   )

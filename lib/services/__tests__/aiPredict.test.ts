@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { buildPredictionMessages, isStandardPinyinInput, parsePrediction, toTonelessPinyin } from '../aiPredict'
+import {
+  buildPredictionMessages,
+  extractMixedEnglishComposingWord,
+  isStandardPinyinInput,
+  parsePrediction,
+  toTonelessPinyin,
+} from '../aiPredict'
 
 describe('toTonelessPinyin', () => {
   it.each([
@@ -258,6 +264,41 @@ describe('parsePrediction', () => {
     expect(parsePrediction('试看\n一下', '我去试')).toEqual([
       { text: '试看', kind: 'word' },
       { text: '一下', kind: 'word' },
+    ])
+  })
+
+  it('detects mixed English composing words without misclassifying custom Chinese schema codes', () => {
+    expect(extractMixedEnglishComposingWord({ input: 'Documetn', candidates: ['Documetn'] })).toBe('Documetn')
+    expect(extractMixedEnglishComposingWord({ input: 'Chrom', candidates: ['Chrom'] })).toBe('Chrom')
+    expect(extractMixedEnglishComposingWord({ input: ';funciton', candidates: ['funciton'] })).toBe('funciton')
+    expect(extractMixedEnglishComposingWord({ input: 'documetn', candidates: ['多', 'documetn'] })).toBe('documetn')
+    // Custom 键道/双拼 code with only Chinese candidates must NOT be treated as English.
+    expect(extractMixedEnglishComposingWord({ input: 'feek', candidates: ['今天', '金田'] })).toBeNull()
+
+    const messages = buildPredictionMessages('我用', { input: 'Chrom', candidates: ['Chrom'] })
+    expect(messages[0].content).toContain('英文拼写修正')
+    expect(messages[1].content).toBe('上文:我用\n英文输入:Chrom')
+  })
+
+  it('accepts mixed English boundary-letter and transposition typos while still rejecting CJK expansions', () => {
+    expect(parsePrediction('~chrom=>Chrome\n打开网页', '我用chrom')).toEqual([
+      { text: 'Chrome', kind: 'correction', replace: 'chrom', deleteChars: 5 },
+      { text: '打开网页', kind: 'word' },
+    ])
+    expect(parsePrediction('~reactt=>React\n写页面', '用reactt')).toEqual([
+      { text: 'React', kind: 'correction', replace: 'reactt', deleteChars: 6 },
+      { text: '写页面', kind: 'word' },
+    ])
+    expect(parsePrediction('~funciton=>function\n参数', '改一下funciton')).toEqual([
+      { text: 'function', kind: 'correction', replace: 'funciton', deleteChars: 8 },
+      { text: '参数', kind: 'word' },
+    ])
+    // Still rejects too-short English tokens and Chinese half-sentence completions.
+    expect(parsePrediction('~go=>good\n看看', '我想go')).toEqual([
+      { text: '看看', kind: 'word' },
+    ])
+    expect(parsePrediction('~想吃=>想吃饭\n火锅', '我今天想吃')).toEqual([
+      { text: '火锅', kind: 'word' },
     ])
   })
 })
