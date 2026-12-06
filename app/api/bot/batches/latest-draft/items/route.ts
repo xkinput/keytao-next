@@ -12,10 +12,13 @@ const DRAFT_BATCH_SELECT = {
   description: true,
   createAt: true,
   contentVersion: true,
+  status: true,
+  creatorId: true,
   pullRequests: {
     orderBy: { createAt: 'asc' },
     select: {
       id: true,
+      userId: true,
       action: true,
       word: true,
       oldWord: true,
@@ -50,7 +53,7 @@ type DraftBatchItem = DraftBatchSnapshot['pullRequests'][number]
 export async function GET(request: NextRequest) {
   try {
     const searchParams = request.nextUrl.searchParams
-    const platform = searchParams.get('platform') as 'qq' | 'telegram' | null
+    const platform = searchParams.get('platform')
     const platformId = searchParams.get('platformId')
     const requestedBatchId = searchParams.get('batchId')
 
@@ -120,6 +123,10 @@ export async function GET(request: NextRequest) {
         needsManualReview: hasManualReviewFlag(pr),
         ...(verifiedMoves.has(pr.id) ? { verifiedMoveReview: true } : {}),
         weight: conflictResult?.calculatedWeight ?? pr.weight,
+        persistedWeight: pr.weight,
+        targetPhraseId: pr.targetPhraseId,
+        targetFingerprint: pr.targetFingerprint,
+        userId: pr.userId,
         conflictInfo: conflictResult?.conflict ?? null,
       }
     })
@@ -128,6 +135,8 @@ export async function GET(request: NextRequest) {
       success: true,
       batchId: batch.id,
       contentVersion: batch.contentVersion,
+      batchStatus: batch.status,
+      creatorId: batch.creatorId,
       items: enrichedItems,
       count: enrichedItems.length,
       message: enrichedItems.length > 0
