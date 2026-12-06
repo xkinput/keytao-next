@@ -1,0 +1,244 @@
+import type { Prisma, SubscriptionSource, SubscriptionTier } from '@prisma/client'
+import { prisma } from '@/lib/prisma'
+import { billingChannels } from './billingChannels'
+
+const DAY = 86_400_000
+const SHANGHAI_OFFSET = 8 * 3_600_000
+const TRIAL = { durationDays: 3, dailyPredictLimit: 150, monthlyPredictLimit: 300, dailyTransformLimit: 10, monthlyTransformLimit: 20 }
+const TIERS = [
+  { tier: 'lite', name: 'Lite', monthly: 600, yearly: 4900, dailyPredictLimit: 300, monthlyPredictLimit: 6000, dailyTransformLimit: 20, monthlyTransformLimit: 300 },
+  { tier: 'pro', name: 'Pro', monthly: 1200, yearly: 9900, dailyPredictLimit: 1200, monthlyPredictLimit: 25000, dailyTransformLimit: 80, monthlyTransformLimit: 1200 },
+  { tier: 'max', name: 'Max', monthly: 2500, yearly: 19900, dailyPredictLimit: 3500, monthlyPredictLimit: 80000, dailyTransformLimit: 250, monthlyTransformLimit: 4000 },
+] as const
+
+const defaultPlans: Prisma.SubscriptionPlanCreateManyInput[] = [
+  { slug: 'trial', tier: 'trial', billingCycle: 'trial', name: 'Trial', priceFen: 0, ...TRIAL },
+  ...TIERS.flatMap(({ tier, monthly, yearly, ...limits }, index) =>
+    (['monthly', 'yearly'] as const).map((billingCycle, cycle) => ({
+      ...limits, tier, billingCycle, slug: `${tier}_${billingCycle}`,
+      priceFen: billingCycle === 'monthly' ? monthly : yearly,
+      durationDays: billingCycle === 'monthly' ? 30 : 365,
+      featured: tier === 'pro', sortOrder: 1 + index * 2 + cycle,
+    })),
+  ),
+]
+
+let seeding: Promise<unknown> | undefined
+export function ensureDefaultSubscriptionPlans() {
+  return seeding ??= prisma.subscriptionPlan.createMany({ data: defaultPlans, skipDuplicates: true })
+    .catch(error => { seeding = undefined; throw error })
+}
+
+type Tx = Prisma.TransactionClient
+export type AiKind = 'predict' | 'transform'
+
+export async function lockAiAccount(tx: Tx, userId: number) {
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`
+}
+
+function calendar(now: Date) {
+  const local = new Date(now.getTime() + SHANGHAI_OFFSET)
+  return {
+    dateKey: local.toISOString().slice(0, 10),
+    monthKey: local.toISOString().slice(0, 7),
+    resetAt: new Date(Math.floor(local.getTime() / DAY) * DAY + DAY - SHANGHAI_OFFSET),
+    monthResetAt: new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 1) - SHANGHAI_OFFSET),
+  }
+}
+
+function active(subscription: { status: string; startsAt: Date; expiresAt: Date | null } | null, now: Date) {
+  return subscription && ['TRIAL', 'ACTIVE'].includes(subscription.status)
+    && subscription.startsAt <= now && (!subscription.expiresAt || subscription.expiresAt > now)
+}
+
+async function snapshot(db: Tx, userId: number, now: Date) {
+  const period = calendar(now)
+  const [subscription, root] = await Promise.all([
+    db.userSubscription.findUnique({ where: { userId }, include: { plan: true } }),
+    db.user.count({ where: { id: userId, roles: { some: { value: 'R:ROOT' } } } }),
+  ])
+  const isUnlimited = root > 0 || (process.env.AI_PREDICT_ALLOWED_USER_IDS ?? '').split(',')
+    .some(id => /^\d+$/.test(id.trim()) && Number(id) === userId)
+  const current = active(subscription, now) ? subscription : null
+  const plan = current?.plan
+  const trialKey = subscription?.trialClaimedAt ? calendar(subscription.trialClaimedAt).dateKey : null
+  const [daily, month, trial] = await Promise.all([
+    db.aiUsageDaily.findUnique({ where: { userId_dateKey: { userId, dateKey: period.dateKey } } }),
+    db.aiUsageDaily.aggregate({
+      where: { userId, dateKey: { startsWith: period.monthKey } },
+      _sum: { predictCount: true, transformCount: true },
+    }),
+    trialKey ? db.aiUsageDaily.aggregate({
+      where: { userId, dateKey: { gte: trialKey } },
+      _sum: { trialPredictCount: true, trialTransformCount: true },
+    }) : null,
+  ])
+  const today = { predict: daily?.predictCount ?? 0, transform: daily?.transformCount ?? 0 }
+  const monthUsage = { predict: month._sum.predictCount ?? 0, transform: month._sum.transformCount ?? 0 }
+  const trialTotal = { predict: trial?._sum.trialPredictCount ?? 0, transform: trial?._sum.trialTransformCount ?? 0 }
+  const quotaToday = current?.tier === 'trial'
+    ? { predict: daily?.trialPredictCount ?? 0, transform: daily?.trialTransformCount ?? 0 } : today
+  const quotaTotal = current?.tier === 'trial' ? trialTotal : monthUsage
+  const limits = {
+    dailyPredict: plan?.dailyPredictLimit ?? 0, monthlyPredict: plan?.monthlyPredictLimit ?? 0,
+    dailyTransform: plan?.dailyTransformLimit ?? 0, monthlyTransform: plan?.monthlyTransformLimit ?? 0,
+  }
+  return {
+    isUnlimited,
+    tier: isUnlimited ? 'unlimited' as const : current?.tier ?? 'free' as const,
+    planSlug: plan?.slug ?? null,
+    planName: plan?.name ?? null,
+    status: isUnlimited ? 'UNLIMITED' : current?.status ?? (subscription?.expiresAt ? 'EXPIRED' : 'NONE'),
+    startsAt: subscription?.startsAt ?? null,
+    expiresAt: subscription?.expiresAt ?? null,
+    daysRemaining: subscription?.expiresAt ? Math.max(0, Math.ceil((subscription.expiresAt.getTime() - now.getTime()) / DAY)) : 0,
+    canClaimTrial: !isUnlimited && !current && !subscription?.trialClaimedAt,
+    trialDays: TRIAL.durationDays, trialPredictTotal: TRIAL.monthlyPredictLimit, trialTransformTotal: TRIAL.monthlyTransformLimit,
+    usage: {
+      today, month: monthUsage, trialTotal, limits,
+      remaining: {
+        dailyPredict: Math.max(0, limits.dailyPredict - quotaToday.predict),
+        dailyTransform: Math.max(0, limits.dailyTransform - quotaToday.transform),
+        monthlyPredict: Math.max(0, limits.monthlyPredict - quotaTotal.predict),
+        monthlyTransform: Math.max(0, limits.monthlyTransform - quotaTotal.transform),
+      },
+      bonus: { predict: subscription?.bonusPredictBalance ?? 0, transform: subscription?.bonusTransformBalance ?? 0 },
+      resetAt: period.resetAt,
+    },
+  }
+}
+
+export async function getUserAiEntitlement(userId: number) {
+  await ensureDefaultSubscriptionPlans()
+  const [state, plans] = await Promise.all([
+    snapshot(prisma, userId, new Date()),
+    prisma.subscriptionPlan.findMany({ where: { enabled: true, tier: { in: ['lite', 'pro', 'max'] } }, orderBy: { sortOrder: 'asc' } }),
+  ])
+  return { ...state, plans, channels: billingChannels() }
+}
+
+export async function claimFreeTrial(userId: number) {
+  await ensureDefaultSubscriptionPlans()
+  return prisma.$transaction(async tx => {
+    await lockAiAccount(tx, userId)
+    const now = new Date()
+    const state = await snapshot(tx, userId, now)
+    if (!state.canClaimTrial) return false
+    const plan = await tx.subscriptionPlan.findUniqueOrThrow({ where: { slug: 'trial' } })
+    const data = {
+      planId: plan.id, tier: 'trial' as const, status: 'TRIAL' as const, source: 'TRIAL' as const,
+      trialClaimedAt: now, startsAt: now, expiresAt: new Date(now.getTime() + plan.durationDays * DAY),
+      externalSubId: null,
+    }
+    await tx.userSubscription.upsert({ where: { userId }, create: { userId, ...data }, update: data })
+    return true
+  })
+}
+
+type QuotaResult = { allowed: true; dateKey: string } | {
+  allowed: false
+  status: 403 | 429
+  body: {
+    error: string
+    code: 'TRIAL_AVAILABLE' | 'SUBSCRIPTION_REQUIRED' | 'DAILY_QUOTA_EXCEEDED' | 'MONTHLY_QUOTA_EXCEEDED'
+    resetAt?: Date
+    canClaimTrial?: boolean
+  }
+}
+
+export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Promise<QuotaResult> {
+  return prisma.$transaction(async tx => {
+    await lockAiAccount(tx, userId)
+    const now = new Date()
+    const period = calendar(now)
+    const state = await snapshot(tx, userId, now)
+    const { remaining, bonus } = state.usage
+    const predict = kind === 'predict'
+    const daily = predict ? remaining.dailyPredict : remaining.dailyTransform
+    const monthly = predict ? remaining.monthlyPredict : remaining.monthlyTransform
+    const planQuota = daily > 0 && monthly > 0
+    if (!state.isUnlimited && !planQuota) {
+      if (bonus[kind] > 0) {
+        const balance = predict ? 'bonusPredictBalance' : 'bonusTransformBalance'
+        await tx.userSubscription.update({ where: { userId }, data: { [balance]: { decrement: 1 } } })
+      } else if (state.tier === 'free') {
+        return { allowed: false, status: 403, body: {
+          error: state.canClaimTrial ? '请先领取试用' : '需要 AI 订阅',
+          code: state.canClaimTrial ? 'TRIAL_AVAILABLE' : 'SUBSCRIPTION_REQUIRED',
+          canClaimTrial: state.canClaimTrial,
+        } }
+      } else {
+        return { allowed: false, status: 429, body: {
+          error: daily ? '已达到 AI 总额度' : '已达到每日 AI 额度',
+          code: daily ? 'MONTHLY_QUOTA_EXCEEDED' : 'DAILY_QUOTA_EXCEEDED',
+          resetAt: daily ? (state.tier === 'trial' ? state.expiresAt ?? period.monthResetAt : period.monthResetAt) : period.resetAt,
+        } }
+      }
+    }
+    const count = predict ? 'predictCount' : 'transformCount'
+    const trialCount = predict ? 'trialPredictCount' : 'trialTransformCount'
+    const trial = state.tier === 'trial' && planQuota
+    const { dateKey } = period
+    await tx.aiUsageDaily.upsert({
+      where: { userId_dateKey: { userId, dateKey } },
+      create: { userId, dateKey, [count]: 1, ...(trial && { [trialCount]: 1 }) },
+      update: { [count]: { increment: 1 }, ...(trial && { [trialCount]: { increment: 1 } }) },
+    })
+    return { allowed: true, dateKey }
+  })
+}
+
+export async function recordAiUsageTokens(userId: number, kind: AiKind, promptTokens: unknown, completionTokens: unknown, dateKey = calendar(new Date()).dateKey) {
+  const tokens = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 2_147_483_647 ? value : 0
+  const prompt = tokens(promptTokens)
+  const completion = tokens(completionTokens)
+  if (!prompt && !completion) return
+  await prisma.aiUsageDaily.updateMany({
+    where: { userId, dateKey },
+    data: { [`${kind}PromptTokens`]: { increment: prompt }, [`${kind}CompletionTokens`]: { increment: completion } },
+  }).catch(() => undefined)
+}
+
+type Activation = {
+  userId: number
+  planId?: number | null
+  durationDays?: number
+  source: SubscriptionSource
+  bonusPredict?: number
+  bonusTransform?: number
+  externalSubId?: string
+}
+const tierRank: Record<SubscriptionTier, number> = { free: 0, trial: 1, lite: 2, pro: 3, max: 4 }
+
+export async function activateSubscriptionForUser(input: Activation, tx?: Tx) {
+  if (!tx) return prisma.$transaction(db => activateSubscription(db, input))
+  return activateSubscription(tx, input)
+}
+
+async function activateSubscription(tx: Tx, input: Activation) {
+  const { userId, planId, source, externalSubId, bonusPredict = 0, bonusTransform = 0 } = input
+  await lockAiAccount(tx, userId)
+  const now = new Date()
+  const existing = await tx.userSubscription.findUnique({ where: { userId } })
+  const plan = planId ? await tx.subscriptionPlan.findUniqueOrThrow({ where: { id: planId } }) : null
+  if (plan && tierRank[plan.tier] < tierRank.lite) throw new Error('Invalid paid plan')
+  const current = active(existing, now) ? existing : null
+  const paid = current?.status === 'ACTIVE' ? current : null
+  const keep = plan && paid && tierRank[paid.tier] > tierRank[plan.tier]
+  const days = input.durationDays ?? plan?.durationDays ?? 0
+  if (plan && (!Number.isInteger(days) || days < 1)) throw new Error('Invalid subscription duration')
+  const data = plan ? {
+    tier: keep ? paid.tier : plan.tier,
+    planId: keep ? paid.planId : plan.id,
+    status: 'ACTIVE' as const,
+    source: keep ? paid.source : source,
+    startsAt: paid?.startsAt ?? now,
+    expiresAt: paid && !paid.expiresAt ? null : new Date((paid?.expiresAt?.getTime() ?? now.getTime()) + days * DAY),
+    externalSubId: keep ? paid.externalSubId : externalSubId ?? null,
+  } : {}
+  return tx.userSubscription.upsert({
+    where: { userId },
+    create: { userId, tier: 'free', status: 'EXPIRED', source, startsAt: now, ...data, bonusPredictBalance: bonusPredict, bonusTransformBalance: bonusTransform },
+    update: { ...data, bonusPredictBalance: { increment: bonusPredict }, bonusTransformBalance: { increment: bonusTransform } },
+  })
+}

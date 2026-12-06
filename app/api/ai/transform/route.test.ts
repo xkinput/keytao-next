@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getSession, consumeRateLimit } = vi.hoisted(() => ({
+const { getSession, consumeRateLimit, checkAndConsumeAiQuota, recordAiUsageTokens } = vi.hoisted(() => ({
   getSession: vi.fn(),
+  checkAndConsumeAiQuota: vi.fn(),
+  recordAiUsageTokens: vi.fn(),
   consumeRateLimit: vi.fn<typeof import('@/lib/sharedRateLimit').consumeRateLimit>(),
 }))
 vi.mock('@/lib/auth', async importOriginal => ({
@@ -10,15 +12,13 @@ vi.mock('@/lib/auth', async importOriginal => ({
   getSession,
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: {} }))
+vi.mock('@/lib/services/aiEntitlement', () => ({ checkAndConsumeAiQuota, recordAiUsageTokens }))
 vi.mock('@/lib/sharedRateLimit', () => ({ consumeRateLimit }))
 
 const env = {
   AI_PREDICT_BASE_URL: 'https://model.test/api/v3',
   AI_PREDICT_API_KEY: 'test-model-key',
   AI_PREDICT_MODEL: 'test-model',
-  AI_PREDICT_ALLOWED_USER_IDS: '7,12',
-  AI_PREDICT_DAILY_CAP: '100',
-  AI_TRANSFORM_DAILY_CAP: undefined,
   AI_PREDICT_TIMEOUT_MS: undefined,
   AI_TRANSFORM_TIMEOUT_MS: undefined,
   AI_PREDICT_DISABLE_THINKING: undefined,
@@ -47,6 +47,8 @@ function completion(content: string) {
 
 beforeEach(async () => {
   vi.resetModules()
+  checkAndConsumeAiQuota.mockReset().mockResolvedValue({ allowed: true, dateKey: '2026-12-06' })
+  recordAiUsageTokens.mockReset().mockResolvedValue(undefined)
   getSession.mockReset().mockResolvedValue({ id: 7, name: 'test-user' })
   consumeRateLimit.mockReset().mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
   upstream.mockReset().mockImplementation(async () => completion('LANG:zh\nHello, world!'))
@@ -97,15 +99,29 @@ describe('POST /api/ai/transform', () => {
     })
   })
 
-  it('rejects cross-site, non-JSON, unauthenticated, unauthorized, and invalid payloads', async () => {
+  it.each([
+    [403, 'TRIAL_AVAILABLE'], [403, 'SUBSCRIPTION_REQUIRED'],
+    [429, 'DAILY_QUOTA_EXCEEDED'], [429, 'MONTHLY_QUOTA_EXCEEDED'],
+  ])('returns %s with %s from entitlement', async (status, code) => {
+    const resetAt = new Date(Date.now() + 60_000)
+    checkAndConsumeAiQuota.mockResolvedValueOnce({
+      allowed: false, status, body: { error: '额度受限', code, ...(status === 429 && { resetAt }) },
+    })
+    const response = await post(makeRequest({ mode: 'polish', text: '你好' }))
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual({
+      error: '额度受限', code, ...(status === 429 && { resetAt: resetAt.toISOString() }),
+    })
+    expect(checkAndConsumeAiQuota).toHaveBeenCalledWith(7, 'transform')
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
+  it('rejects cross-site, non-JSON, unauthenticated, and invalid payloads', async () => {
     expect((await post(makeRequest({ mode: 'polish', text: '你好' }, { 'Sec-Fetch-Site': 'cross-site' }))).status).toBe(403)
     expect((await post(makeRequest({ mode: 'polish', text: '你好' }, { 'Content-Type': 'text/plain' }))).status).toBe(415)
 
     getSession.mockResolvedValueOnce(null)
     expect((await post(makeRequest({ mode: 'polish', text: '你好' }))).status).toBe(401)
-
-    getSession.mockResolvedValueOnce({ id: 999, name: 'other' })
-    expect((await post(makeRequest({ mode: 'polish', text: '你好' }))).status).toBe(403)
 
     expect((await post(makeRequest({ mode: 'unknown', text: '你好' }))).status).toBe(400)
     expect((await post(makeRequest({ mode: 'translate', text: '你好', targetLang: 'xx' }))).status).toBe(400)

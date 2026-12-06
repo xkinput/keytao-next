@@ -1,3 +1,4 @@
+import { checkAndConsumeAiQuota, recordAiUsageTokens } from '@/lib/services/aiEntitlement'
 import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import {
@@ -34,14 +35,6 @@ import { containsControlCharacters } from '@/lib/validation/phraseInput'
 export const runtime = 'nodejs'
 export const maxDuration = 20
 
-const shanghaiClock = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Shanghai',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hourCycle: 'h23',
-})
-
 const MAX_AUTH_HEADER_LENGTH = 2048
 const DEFAULT_IP_BURST_MAX = 20
 const DEFAULT_USER_BURST_MAX = 8
@@ -63,12 +56,8 @@ function readConfig() {
   const base = process.env.AI_PREDICT_BASE_URL?.trim()
   const apiKey = process.env.AI_PREDICT_API_KEY?.trim()
   const model = process.env.AI_PREDICT_MODEL?.trim()
-  const allowedUserIds = (process.env.AI_PREDICT_ALLOWED_USER_IDS ?? '')
-    .split(',').map(id => positiveInteger(id.trim()))
-  const predictDailyCap = positiveInteger(process.env.AI_PREDICT_DAILY_CAP?.trim() ?? '')
   if (!base || containsControlCharacters(base) || !apiKey || !/^[!-~]+$/.test(apiKey)
-      || !model || containsControlCharacters(model)
-      || allowedUserIds.includes(0) || !predictDailyCap) return null
+      || !model || containsControlCharacters(model)) return null
 
   let url: URL
   try {
@@ -92,8 +81,6 @@ function readConfig() {
     baseUrl: `${url.origin}${url.pathname.replace(/\/+$/, '')}`,
     apiKey,
     model,
-    allowedUserIds,
-    dailyCap: optionalPositiveInteger(process.env.AI_TRANSFORM_DAILY_CAP, predictDailyCap, 1, 100_000),
     timeoutMs: Number.isFinite(timeout) ? Math.min(15_000, Math.max(1000, timeout)) : 10_000,
     disableThinking,
     effort,
@@ -171,11 +158,6 @@ export async function POST(request: Request) {
 
   const config = readConfig()
   if (!config) return respond({ error: 'not_found' }, 404)
-  if (!config.allowedUserIds.includes(session.id)) {
-    recordAuthFailure(clientIp)
-    return respond({ error: '禁止访问' }, 403)
-  }
-
   let body: unknown
   try {
     body = await readLimitedJson(request, 4 * 1024)
@@ -260,20 +242,14 @@ export async function POST(request: Request) {
       }
     }
 
-    const nowSeconds = Math.floor(Date.now() / 1000)
-    const { hour, minute, second } = Object.fromEntries(
-      shanghaiClock.formatToParts(nowSeconds * 1000).map(({ type, value }) => [type, value])
-    )
-    const secondsSinceMidnight = Number(hour) * 3600 + Number(minute) * 60 + Number(second)
-    const dailyLimit = await consumeRateLimit(`ai:transform:${session.id}`, {
-      limit: config.dailyCap,
-      windowMs: 86_400_000,
-      windowStart: new Date((nowSeconds - secondsSinceMidnight) * 1000),
-    }).catch(() => null)
-    if (!dailyLimit) return respond({ error: 'AI 服务暂不可用' }, 503)
-    if (!dailyLimit.allowed) {
-      return respond({ error: '已达到每日 AI 处理次数上限' }, 429, Math.ceil(dailyLimit.retryAfterMs / 1000))
+    const quota = await checkAndConsumeAiQuota(session.id, 'transform').catch(() => null)
+    if (!quota) return respond({ error: 'AI 服务暂不可用' }, 503)
+    if (!quota.allowed) {
+      const resetAt = quota.body.resetAt
+      return respond(quota.body, quota.status, resetAt ? Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000)) : undefined)
     }
+    const onUsage = (prompt: unknown, completion: unknown) =>
+      recordAiUsageTokens(session.id, 'transform', prompt, completion, quota.dateKey)
 
     stages.modelStarted = performance.now()
     try {
@@ -281,7 +257,7 @@ export async function POST(request: Request) {
         record.mode === 'translate'
           ? { mode: 'translate', text, targetLang: targetLang ?? DEFAULT_TRANSLATE_TARGET }
           : { mode: 'polish', text, style: style ?? DEFAULT_POLISH_STYLE },
-        config,
+        { ...config, onUsage },
       )
       if (!transformed) {
         return respond({ error: 'AI 未返回有效结果，请重试' }, 502)

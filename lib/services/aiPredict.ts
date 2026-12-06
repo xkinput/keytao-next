@@ -518,6 +518,7 @@ export async function predictContinuation(context: string, config: {
   apiKey: string
   model: string
   timeoutMs: number
+  onUsage?: (prompt: unknown, completion: unknown) => Promise<void>
   disableThinking?: boolean
   effort?: 'low' | 'high' | 'max'
 }, composing?: PredictionComposition): Promise<PredictionItem[]> {
@@ -556,6 +557,9 @@ export async function predictContinuation(context: string, config: {
       return []
     }
     if (!isRecord(data) || !Array.isArray(data.choices)) return []
+    if (isRecord(data.usage)) {
+      await config.onUsage?.(data.usage.prompt_tokens, data.usage.completion_tokens)
+    }
     const choice: unknown = data.choices[0]
     const message = isRecord(choice) ? choice.message : null
     return parsePrediction(isRecord(message) ? message.content : null, context, composing?.candidates)

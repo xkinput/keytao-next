@@ -1,0 +1,234 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { generateKeyPair, exportPKCS8 } from 'jose'
+import { prisma } from '@/lib/prisma'
+import { POST as appleVerifyRoute } from '@/app/api/billing/apple/verify/route'
+import { POST as googleVerifyRoute } from '@/app/api/billing/google/verify/route'
+import {
+  activateSubscriptionForUser, checkAndConsumeAiQuota, claimFreeTrial,
+  ensureDefaultSubscriptionPlans, getUserAiEntitlement, recordAiUsageTokens,
+} from './aiEntitlement'
+import { afdianWebhook, lantuWebhook, redeemCode, signLantu, verifyLantu } from './billingProviders'
+import { verifyApple, verifyGoogle, storeAccountTokens } from './storeBilling'
+
+const { appleTransaction, getSession } = vi.hoisted(() => ({ appleTransaction: vi.fn(), getSession: vi.fn() }))
+vi.mock('@/lib/auth', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/auth')>(), getSession,
+}))
+vi.mock('@apple/app-store-server-library', async importOriginal => ({
+  ...await importOriginal<typeof import('@apple/app-store-server-library')>(),
+  SignedDataVerifier: class { verifyAndDecodeTransaction = appleTransaction },
+}))
+
+const date = new Date('2026-12-06T06:30:00Z')
+const day = 86_400_000
+const dateKey = '2026-12-06'
+const userIds: number[] = []
+const codes: string[] = []
+const random = () => randomUUID().replace(/-/g, '').toUpperCase()
+
+function lantuFields(orderNo: string, trade: string) {
+  const fields = { code: '0', timestamp: '1669518774', mch_id: 'test-merchant', order_no: trade,
+    out_trade_no: orderNo, pay_no: 'provider-payment', total_fee: '6.00' }
+  return { ...fields, pay_channel: 'wxpay', sign: signLantu(fields, 'fixture-key') }
+}
+
+it('validates the documented Lantu callback fields and rejects amount tampering', () => {
+  const fields = lantuFields('KT123', 'WX123')
+  expect(fields.sign).toBe('AFE29EEE7BA0853FB4D19500C1B36AE7')
+  expect(verifyLantu(fields, 'fixture-key')).toBe(true)
+  expect(verifyLantu({ ...fields, total_fee: '12.00' }, 'fixture-key')).toBe(false)
+  expect(verifyLantu({ ...fields, sign: '0' }, 'fixture-key')).toBe(false)
+})
+
+describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing on PostgreSQL', () => {
+  beforeAll(async () => { await ensureDefaultSubscriptionPlans() })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  afterAll(async () => {
+    await prisma.paymentOrder.deleteMany({ where: { userId: { in: userIds } } })
+    await prisma.redemptionCode.deleteMany({ where: { codeHash: { in: codes } } })
+    await prisma.subscriptionPlan.updateMany({
+      where: { appleProductId: 'test.apple.lite', googleProductId: 'test.google.lite' },
+      data: { appleProductId: null, googleProductId: null },
+    })
+    await prisma.user.deleteMany({ where: { id: { in: userIds } } })
+    await prisma.$disconnect()
+  })
+
+  async function user() {
+    const { id } = await prisma.user.create({ data: { name: `billing-test-${random()}` } })
+    userIds.push(id)
+    return id
+  }
+
+  const plan = (slug: string) => prisma.subscriptionPlan.findUniqueOrThrow({ where: { slug } })
+
+  it('claims a trial once under concurrency and expires after 72 hours', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(date)
+    const userId = await user()
+    expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ status: 403, body: { code: 'TRIAL_AVAILABLE' } })
+    const claims = await Promise.all([claimFreeTrial(userId), claimFreeTrial(userId)])
+    expect(claims.sort()).toEqual([false, true])
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'trial', daysRemaining: 3,
+      expiresAt: new Date(date.getTime() + 3 * day), canClaimTrial: false })
+    await prisma.aiUsageDaily.create({ data: { userId, dateKey, trialPredictCount: 149, predictCount: 149 } })
+    const attempts = await Promise.all([checkAndConsumeAiQuota(userId, 'predict'), checkAndConsumeAiQuota(userId, 'predict')])
+    expect(attempts.filter(result => result.allowed)).toHaveLength(1)
+    expect(attempts.find(result => !result.allowed)).toMatchObject({ body: { code: 'DAILY_QUOTA_EXCEEDED', resetAt: new Date('2026-12-06T16:00:00Z') } })
+    vi.setSystemTime(new Date(date.getTime() + day))
+    await prisma.aiUsageDaily.create({ data: { userId, dateKey: '2026-12-07', trialPredictCount: 149, predictCount: 149 } })
+    expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ allowed: true })
+    vi.setSystemTime(new Date(date.getTime() + 2 * day))
+    expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ body: { code: 'MONTHLY_QUOTA_EXCEEDED' } })
+    vi.setSystemTime(new Date(date.getTime() + 3 * day))
+    expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ status: 403, body: { code: 'SUBSCRIPTION_REQUIRED' } })
+    expect(await claimFreeTrial(userId)).toBe(false)
+  })
+
+  it.each([['lite', 300, 300], ['pro', 1200, 1200], ['max', 3500, 4000]] as const)(
+    'enforces the %s daily and monthly caps, then uses bonus credits once',
+    async (tier, dailyPredict, monthlyTransform) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(date)
+      const userId = await user()
+      const { id: planId } = await plan(`${tier}_yearly`)
+      await activateSubscriptionForUser({ userId, planId, source: 'ADMIN_GRANT', bonusTransform: 1 })
+      await prisma.aiUsageDaily.createMany({ data: [
+        { userId, dateKey, predictCount: dailyPredict },
+        { userId, dateKey: '2026-12-01', transformCount: monthlyTransform },
+      ] })
+      expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ body: { code: 'DAILY_QUOTA_EXCEEDED' } })
+      expect(await checkAndConsumeAiQuota(userId, 'transform')).toMatchObject({ allowed: true })
+      expect(await checkAndConsumeAiQuota(userId, 'transform')).toMatchObject({ body: {
+        code: 'MONTHLY_QUOTA_EXCEEDED', resetAt: new Date('2026-12-31T16:00:00Z'),
+      } })
+      expect((await getUserAiEntitlement(userId)).usage.bonus.transform).toBe(0)
+    },
+  )
+
+  it('extends renewals and upgrades the tier while preserving the remaining paid days', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(date)
+    const userId = await user()
+    const lite = await plan('lite_monthly')
+    const pro = await plan('pro_monthly')
+    for (const selected of [lite, pro, lite]) {
+      await activateSubscriptionForUser({ userId, planId: selected.id, source: 'ADMIN_GRANT' })
+    }
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'pro', daysRemaining: 90 })
+  })
+
+  it('tracks counts and tokens for unlimited allowlisted accounts', async () => {
+    const userId = await user()
+    vi.stubEnv('AI_PREDICT_ALLOWED_USER_IDS', String(userId))
+    const result = await checkAndConsumeAiQuota(userId, 'predict')
+    expect(result.allowed).toBe(true)
+    if (!result.allowed) throw new Error('Missing quota reservation')
+    await recordAiUsageTokens(userId, 'predict', 5, 2, result.dateKey)
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ isUnlimited: true, tier: 'unlimited', usage: { today: { predict: 1 } } })
+    expect(await prisma.aiUsageDaily.findFirst({ where: { userId } })).toMatchObject({ predictPromptTokens: 5, predictCompletionTokens: 2 })
+  })
+
+  it('redeems a SHA-256 code only once across two accounts', async () => {
+    const [first, second] = await Promise.all([user(), user()])
+    const code = 'KT-' + random()
+    const codeHash = createHash('sha256').update(code).digest('hex')
+    codes.push(codeHash)
+    await prisma.redemptionCode.create({ data: { codeHash, codePreview: code.slice(0, 7) + '-****', durationDays: 0, bonusPredict: 2 } })
+    const result = await Promise.allSettled([redeemCode(first, code), redeemCode(second, code)])
+    expect(result.filter(entry => entry.status === 'fulfilled')).toHaveLength(1)
+    expect(await prisma.userSubscription.count({ where: { userId: { in: [first, second] }, bonusPredictBalance: 2 } })).toBe(1)
+  })
+
+  it('fulfills a signed Lantu payment only once under concurrent delivery', async () => {
+    const userId = await user()
+    const orderNo = random()
+    const { id: planId } = await plan('lite_monthly')
+    await prisma.paymentOrder.create({ data: { userId, orderNo, planId, channel: 'LANTU_WECHAT', amountFen: 600 } })
+    vi.stubEnv('LANTU_MCH_ID', 'test-merchant')
+    vi.stubEnv('LANTU_API_KEY', 'fixture-key')
+    const fields = lantuFields(orderNo, 'WX' + random())
+    await expect(lantuWebhook({ ...fields, total_fee: '0.01' })).rejects.toMatchObject({ status: 403 })
+    await Promise.all([lantuWebhook(fields), lantuWebhook(fields)])
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'lite', daysRemaining: 30 })
+  })
+
+  it('fulfills Afdian only with an independently verified matching receipt', async () => {
+    const userId = await user()
+    const orderNo = random()
+    const trade = random()
+    const { id: planId } = await plan('lite_monthly')
+    await prisma.paymentOrder.create({ data: { userId, orderNo, planId, channel: 'AFDIAN', amountFen: 600 } })
+    vi.stubEnv('AFDIAN_USER_ID', 'merchant')
+    vi.stubEnv('AFDIAN_TOKEN', 'fixture')
+    vi.stubEnv('AFDIAN_PLAN_MAPPING', '{"lite_monthly":"test-plan"}')
+    const event = { data: { type: 'order', order: { out_trade_no: trade, total_amount: '6.00' } } }
+    const fetchMock = vi.fn().mockImplementationOnce(async () => Response.json({ ec: 200, data: { list: [] } }))
+      .mockImplementation(async () => Response.json({ ec: 200, data: { list: [{
+        out_trade_no: trade, status: 2, custom_order_id: orderNo, total_amount: '6.00', plan_id: 'test-plan',
+      }] } }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(afdianWebhook(event)).rejects.toMatchObject({ status: 403 })
+    await Promise.all([afdianWebhook(event), afdianWebhook(event)])
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'lite', daysRemaining: 30 })
+  })
+
+  it('rejects unsigned or foreign Apple transactions and honors the provider expiry', async () => {
+    const userId = await user()
+    vi.stubEnv('BILLING_ACCOUNT_TOKEN_KEY', 'fixture')
+    vi.stubEnv('APPLE_IAP_BUNDLE_ID', 'org.keytao.test')
+    vi.stubEnv('APPLE_IAP_ENVIRONMENT', 'sandbox')
+    vi.stubEnv('APPLE_IAP_ROOT_CERTS', 'dGVzdA==')
+    await prisma.subscriptionPlan.update({ where: { slug: 'lite_monthly' }, data: { appleProductId: 'test.apple.lite' } })
+    const transaction = {
+      transactionId: random(), originalTransactionId: random(), productId: 'test.apple.lite',
+      expiresDate: Date.now() + 5 * day, signedDate: Date.now(), appAccountToken: storeAccountTokens(userId)?.apple,
+    }
+    appleTransaction.mockRejectedValueOnce(new Error('invalid signature'))
+    await expect(verifyApple(userId, 'invalid')).rejects.toMatchObject({ status: 403 })
+    appleTransaction.mockResolvedValue(transaction)
+    await expect(verifyApple(await user(), 'foreign')).rejects.toMatchObject({ status: 403 })
+    getSession.mockResolvedValue({ id: userId })
+    const request = () => new Request('http://localhost/api/billing/apple/verify', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ signedTransactionInfo: 'signed' }),
+    })
+    const responses = await Promise.all([appleVerifyRoute(request()), appleVerifyRoute(request())])
+    expect(responses.map(response => response.status)).toEqual([200, 200])
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'lite', expiresAt: new Date(transaction.expiresDate) })
+  })
+
+  it('verifies Google Play via Android Publisher and binds the verified account', async () => {
+    const userId = await user()
+    vi.stubEnv('BILLING_ACCOUNT_TOKEN_KEY', 'fixture')
+    vi.stubEnv('GOOGLE_PLAY_PACKAGE_NAME', 'org.keytao.test')
+    const { privateKey } = await generateKeyPair('RS256', { extractable: true })
+    vi.stubEnv('GOOGLE_PLAY_SERVICE_ACCOUNT_JSON', JSON.stringify({
+      client_email: 'payments@example.test', private_key: await exportPKCS8(privateKey),
+    }))
+    await prisma.subscriptionPlan.update({ where: { slug: 'lite_monthly' }, data: { googleProductId: 'test.google.lite' } })
+    const expiresAt = new Date(Date.now() + 4 * day)
+    const fetchMock = vi.fn(async (url: string) => url.includes('oauth2.googleapis.com')
+      ? Response.json({ access_token: 'fixture' })
+      : Response.json({ subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE', acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+        externalAccountIdentifiers: { obfuscatedExternalAccountId: storeAccountTokens(userId)?.google },
+        lineItems: [{ productId: 'test.google.lite', expiryTime: expiresAt.toISOString(), latestSuccessfulOrderId: 'GPA.TEST' }],
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(verifyGoogle(await user(), 'purchase-token')).rejects.toMatchObject({ status: 403 })
+    getSession.mockResolvedValue({ id: userId })
+    expect((await googleVerifyRoute(new Request('http://localhost/api/billing/google/verify', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purchaseToken: 'purchase-token' }),
+    }))).status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/purchases/subscriptionsv2/tokens/purchase-token'), expect.anything())
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'lite', expiresAt })
+  })
+})

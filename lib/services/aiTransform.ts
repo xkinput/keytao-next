@@ -60,6 +60,7 @@ export interface AiTransformModelConfig {
   apiKey: string
   model: string
   timeoutMs: number
+  onUsage?: (prompt: unknown, completion: unknown) => Promise<void>
   disableThinking?: boolean
   effort?: 'low' | 'high' | 'max'
 }
@@ -282,6 +283,9 @@ export async function transformText(
       return null
     }
     if (!isRecord(data) || !Array.isArray(data.choices)) return null
+    if (isRecord(data.usage)) {
+      await config.onUsage?.(data.usage.prompt_tokens, data.usage.completion_tokens)
+    }
     const choice: unknown = data.choices[0]
     const message = isRecord(choice) ? choice.message : null
     return parseTransformOutput(isRecord(message) ? message.content : null, input)

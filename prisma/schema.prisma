@@ -140,6 +140,10 @@ model User {
   schemeProfile        SchemeProfile?
   schemePackages       SchemePackage[]
   sponsors             Sponsor[]
+  aiSubscription UserSubscription?
+  aiUsage AiUsageDaily[]
+  paymentOrders PaymentOrder[]
+  redeemedCodes RedemptionCode[]
 
   @@map("users")
 }
@@ -156,6 +160,169 @@ model Role {
   users User[] @relation("UserRoles")
 
   @@map("roles")
+}
+
+enum SubscriptionTier {
+  free
+  trial
+  lite
+  pro
+  max
+}
+
+enum BillingCycle {
+  trial
+  monthly
+  yearly
+}
+
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  EXPIRED
+  CANCELED
+  REVOKED
+}
+
+enum SubscriptionSource {
+  TRIAL
+  LANTU
+  AFDIAN
+  MANUAL_QR
+  REDEEM_CODE
+  APPLE_IAP
+  GOOGLE_PLAY
+  ADMIN_GRANT
+}
+
+enum PaymentChannel {
+  LANTU_WECHAT
+  LANTU_ALIPAY
+  AFDIAN
+  MANUAL_QR
+  REDEEM_CODE
+  APPLE_IAP
+  GOOGLE_PLAY
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  CANCELED
+  REFUNDED
+}
+
+model SubscriptionPlan {
+  id Int @id @default(autoincrement())
+  slug String @unique
+  tier SubscriptionTier
+  name String
+  billingCycle BillingCycle
+  priceFen Int
+  durationDays Int
+  dailyPredictLimit Int
+  monthlyPredictLimit Int
+  dailyTransformLimit Int
+  monthlyTransformLimit Int
+  appleProductId String? @unique
+  googleProductId String? @unique
+  featured Boolean @default(false)
+  enabled Boolean @default(true)
+  sortOrder Int @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  subscriptions UserSubscription[]
+  orders PaymentOrder[]
+  codes RedemptionCode[]
+
+  @@index([enabled, sortOrder])
+}
+
+model UserSubscription {
+  id Int @id @default(autoincrement())
+  userId Int @unique
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  planId Int?
+  plan SubscriptionPlan? @relation(fields: [planId], references: [id])
+  tier SubscriptionTier
+  status SubscriptionStatus
+  source SubscriptionSource
+  trialClaimedAt DateTime?
+  startsAt DateTime
+  expiresAt DateTime?
+  bonusPredictBalance Int @default(0)
+  bonusTransformBalance Int @default(0)
+  externalSubId String?
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  @@index([source, externalSubId])
+  @@index([planId])
+}
+
+model PaymentOrder {
+  id Int @id @default(autoincrement())
+  orderNo String @unique
+  userId Int
+  user User @relation(fields: [userId], references: [id])
+  planId Int
+  plan SubscriptionPlan @relation(fields: [planId], references: [id])
+  channel PaymentChannel
+  amountFen Int
+  status PaymentStatus @default(PENDING)
+  providerTradeNo String? @unique
+  checkoutUrl String?
+  qrCodeUrl String?
+  payerNote String?
+  paidAt DateTime?
+  rawMetadata Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([planId])
+}
+
+model RedemptionCode {
+  id Int @id @default(autoincrement())
+  codeHash String @unique
+  codePreview String
+  planId Int?
+  plan SubscriptionPlan? @relation(fields: [planId], references: [id])
+  durationDays Int
+  bonusPredict Int @default(0)
+  bonusTransform Int @default(0)
+  usedByUserId Int?
+  usedBy User? @relation(fields: [usedByUserId], references: [id])
+  usedAt DateTime?
+  expiresAt DateTime?
+  revokedAt DateTime?
+  note String?
+  createdByUserId Int?
+  createdAt DateTime @default(now())
+
+  @@index([usedByUserId])
+  @@index([planId])
+}
+
+model AiUsageDaily {
+  id Int @id @default(autoincrement())
+  userId Int
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dateKey String
+  predictCount Int @default(0)
+  transformCount Int @default(0)
+  trialPredictCount Int @default(0)
+  trialTransformCount Int @default(0)
+  predictPromptTokens Int @default(0)
+  predictCompletionTokens Int @default(0)
+  transformPromptTokens Int @default(0)
+  transformCompletionTokens Int @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, dateKey])
+  @@index([dateKey])
 }
 
 // Permission model

@@ -6,10 +6,10 @@ export class InvalidJsonBodyError extends Error {
   readonly status = 400
 }
 
-export async function readLimitedJson(
+export async function readLimitedText(
   request: Request,
   maxBytes: number
-): Promise<unknown> {
+): Promise<string> {
   const declaredLength = request.headers.get('content-length')
   if (declaredLength !== null) {
     const parsed = Number(declaredLength)
@@ -38,8 +38,13 @@ export async function readLimitedJson(
     bytes.set(chunk, offset)
     offset += chunk.byteLength
   }
+  return new TextDecoder().decode(bytes)
+}
+
+export async function readLimitedJson(request: Request, maxBytes: number): Promise<unknown> {
+  const text = await readLimitedText(request, maxBytes)
   try {
-    return JSON.parse(new TextDecoder().decode(bytes))
+    return JSON.parse(text)
   } catch {
     throw new InvalidJsonBodyError('请求格式错误')
   }

@@ -1,8 +1,10 @@
 import { inspect } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getSession, consumeRateLimit } = vi.hoisted(() => ({
+const { getSession, consumeRateLimit, checkAndConsumeAiQuota, recordAiUsageTokens } = vi.hoisted(() => ({
   getSession: vi.fn(),
+  checkAndConsumeAiQuota: vi.fn(),
+  recordAiUsageTokens: vi.fn(),
   consumeRateLimit: vi.fn<typeof import('@/lib/sharedRateLimit').consumeRateLimit>(),
 }))
 vi.mock('@/lib/auth', async importOriginal => ({
@@ -10,14 +12,13 @@ vi.mock('@/lib/auth', async importOriginal => ({
   getSession,
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: {} }))
+vi.mock('@/lib/services/aiEntitlement', () => ({ checkAndConsumeAiQuota, recordAiUsageTokens }))
 vi.mock('@/lib/sharedRateLimit', () => ({ consumeRateLimit }))
 
 const env = {
   AI_PREDICT_BASE_URL: 'https://model.test/api/v3',
   AI_PREDICT_API_KEY: 'test-model-key',
   AI_PREDICT_MODEL: 'test-model',
-  AI_PREDICT_ALLOWED_USER_IDS: '7,12',
-  AI_PREDICT_DAILY_CAP: '10',
   AI_PREDICT_TIMEOUT_MS: undefined,
   AI_PREDICT_DISABLE_THINKING: undefined,
   AI_PREDICT_EFFORT: undefined,
@@ -74,6 +75,8 @@ function deferred<T>() {
 
 beforeEach(async () => {
   vi.resetModules()
+  checkAndConsumeAiQuota.mockReset().mockResolvedValue({ allowed: true, dateKey: '2026-12-06' })
+  recordAiUsageTokens.mockReset().mockResolvedValue(undefined)
   getSession.mockReset().mockResolvedValue({ id: 7, name: 'test-user' })
   consumeRateLimit.mockReset().mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
   upstream.mockReset().mockImplementation(async () => completion())
@@ -116,16 +119,6 @@ describe('POST /api/ai/predict', () => {
     ['AI_PREDICT_API_KEY', ' '],
     ['AI_PREDICT_MODEL', undefined],
     ['AI_PREDICT_MODEL', ' '],
-    ['AI_PREDICT_ALLOWED_USER_IDS', undefined],
-    ['AI_PREDICT_ALLOWED_USER_IDS', ''],
-    ['AI_PREDICT_ALLOWED_USER_IDS', '7,0'],
-    ['AI_PREDICT_ALLOWED_USER_IDS', '7,'],
-    ['AI_PREDICT_ALLOWED_USER_IDS', '7,invalid'],
-    ['AI_PREDICT_DAILY_CAP', undefined],
-    ['AI_PREDICT_DAILY_CAP', '0'],
-    ['AI_PREDICT_DAILY_CAP', 'NaN'],
-    ['AI_PREDICT_DAILY_CAP', '-1'],
-    ['AI_PREDICT_DAILY_CAP', '1.5'],
   ])('disables prediction when %s is %s', async (name, value) => {
     vi.stubEnv(name, value)
     const response = await post(request())
@@ -135,11 +128,20 @@ describe('POST /api/ai/predict', () => {
     expect(upstream).not.toHaveBeenCalled()
   })
 
-  it('rejects users outside the allowlist', async () => {
-    getSession.mockResolvedValueOnce({ id: 8, name: 'other-user' })
+  it.each([
+    [403, 'TRIAL_AVAILABLE'], [403, 'SUBSCRIPTION_REQUIRED'],
+    [429, 'DAILY_QUOTA_EXCEEDED'], [429, 'MONTHLY_QUOTA_EXCEEDED'],
+  ])('returns %s with %s from entitlement', async (status, code) => {
+    const resetAt = new Date(Date.now() + 60_000)
+    checkAndConsumeAiQuota.mockResolvedValueOnce({
+      allowed: false, status, body: { error: '额度受限', code, ...(status === 429 && { resetAt }) },
+    })
     const response = await post(request())
-    expect(response.status).toBe(403)
-    expect(response.headers.get('Server-Timing')).toMatch(authTimings)
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual({
+      error: '额度受限', code, ...(status === 429 && { resetAt: resetAt.toISOString() }),
+    })
+    expect(checkAndConsumeAiQuota).toHaveBeenCalledWith(7, 'predict')
     expect(upstream).not.toHaveBeenCalled()
   })
 
@@ -360,73 +362,12 @@ describe('POST /api/ai/predict', () => {
     expect(response.headers.get('Server-Timing')).toMatch(timings)
   })
 
-  it('uses one quota key for both modes and rolls the window at Shanghai midnight', async () => {
-    vi.stubEnv('AI_PREDICT_DAILY_CAP', '2')
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date('2026-12-04T15:59:59.250Z'))
-    const dailyOptions = { limit: 2, windowMs: 86_400_000, windowStart: new Date('2026-12-03T16:00:00Z') }
-    const rpmOptions = { limit: 45, windowMs: 60_000 }
-    const started = deferred<void>()
-    const firstResponse = deferred<Response>()
-    upstream.mockImplementationOnce(() => {
-      started.resolve()
-      return firstResponse.promise
-    })
-
-    const first = post(request({ context: '第一句上文' }))
-    await started.promise
-    expect(consumeRateLimit).toHaveBeenCalledWith('ai:predict:rpm:7', rpmOptions)
-    expect(consumeRateLimit).toHaveBeenCalledWith('ai:predict:7', dailyOptions)
-    const second = await post(request({ context: '第二句上文', composing }))
-    expect(consumeRateLimit).toHaveBeenCalledWith('ai:predict:7', dailyOptions)
-    consumeRateLimit.mockImplementation(async (key) => {
-      if (key === 'ai:predict:7') return { allowed: false, retryAfterMs: 750, count: 3 }
-      return { allowed: true, retryAfterMs: 0, count: 1 }
-    })
-    const third = await post(request({ context: '第三句上文' }))
-    firstResponse.resolve(new Response(null, { status: 500 }))
-    expect((await first).status).toBe(502)
-    expect(second.status).toBe(200)
-    expect(third.status).toBe(429)
-    expect(await third.json()).toEqual({ error: '已达到每日预测次数上限' })
-    expect(third.headers.get('Retry-After')).toBe('1')
-    expect(third.headers.get('Server-Timing')).toMatch(authTimings)
-    expect(upstream).toHaveBeenCalledTimes(2)
-
-    consumeRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
-    getSession.mockResolvedValueOnce({ id: 12, name: 'other-user' })
-    expect((await post(request({ context: '另一用户的上文' }))).status).toBe(200)
-    expect(consumeRateLimit).toHaveBeenCalledWith('ai:predict:12', dailyOptions)
-    vi.setSystemTime(new Date('2026-12-04T16:00:00Z'))
-    expect((await post(request({ context: '跨天后的上文' }))).status).toBe(200)
-    expect(consumeRateLimit).toHaveBeenCalledWith('ai:predict:7', {
-      ...dailyOptions,
-      windowStart: new Date('2026-12-04T16:00:00Z'),
-    })
-    expect(upstream).toHaveBeenCalledTimes(4)
-  })
-
   it('returns 503 when quota storage is unavailable and skips the model call', async () => {
     consumeRateLimit.mockRejectedValueOnce(new Error('Database unavailable'))
     const response = await post(request())
     expect(response.status).toBe(503)
     expect(await response.json()).toEqual({ error: '预测服务暂不可用' })
     expect(response.headers.get('Server-Timing')).toMatch(authTimings)
-    expect(upstream).not.toHaveBeenCalled()
-  })
-
-  it('uses the retry interval of a newer Shanghai window returned by the quota store', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date('2026-12-04T15:59:59.250Z'))
-    consumeRateLimit.mockImplementation(async (key) => {
-      if (key === 'ai:predict:7') return { allowed: false, retryAfterMs: 86_400_750, count: 11 }
-      return { allowed: true, retryAfterMs: 0, count: 1 }
-    })
-
-    const response = await post(request())
-
-    expect(response.status).toBe(429)
-    expect(response.headers.get('Retry-After')).toBe('86401')
     expect(upstream).not.toHaveBeenCalled()
   })
 

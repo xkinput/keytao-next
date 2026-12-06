@@ -32,6 +32,7 @@
     "import:reference-review-data": "node --import tsx scripts/importReferenceReviewData.ts"
   },
   "dependencies": {
+    "@apple/app-store-server-library": "^3.1.0",
     "@gsap/react": "^2.1.2",
     "@heroui/react": "^3.2.1",
     "@heroui/styles": "^3.2.1",
