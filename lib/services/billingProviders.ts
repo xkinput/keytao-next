@@ -196,8 +196,12 @@ export async function afdianWebhook(body: unknown) {
   await fulfillOrder(orderNo, 'AFDIAN', 'AFDIAN', trade, amountFen(paid.total_amount), order.planId)
 }
 
+export function redemptionCodeHash(code: string) {
+  return createHash('sha256').update(code.trim().toUpperCase()).digest('hex')
+}
+
 export async function redeemCode(userId: number, code: string) {
-  const codeHash = createHash('sha256').update(code.trim().toUpperCase()).digest('hex')
+  const codeHash = redemptionCodeHash(code)
   return prisma.$transaction(async tx => {
     await lockAiAccount(tx, userId)
     const now = new Date()
@@ -228,6 +232,10 @@ export async function confirmManualOrder(adminId: number, orderNo: string) {
   if (!await prisma.user.count({ where: { id: adminId, roles: { some: { value: 'R:ROOT' } } } })) {
     throw new BillingError('禁止访问', 403)
   }
+  await settleManualOrder(orderNo)
+}
+
+export async function settleManualOrder(orderNo: string) {
   const order = await prisma.paymentOrder.findUnique({ where: { orderNo } })
   if (!order || order.channel !== 'MANUAL_QR') throw new BillingError('订单不存在', 404)
   await fulfillOrder(orderNo, 'MANUAL_QR', 'MANUAL_QR', orderNo, order.amountFen)

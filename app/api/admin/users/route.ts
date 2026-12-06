@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { checkAdminPermission } from '@/lib/adminAuth'
+import { adminUsageByUser, subscriptionInclude, subscriptionSummary } from '@/lib/services/adminBilling'
+import { billingJson } from '@/lib/services/billingHttp'
 
 const userSummary = { id: true, name: true, nickname: true, qqId: true, telegramId: true } as const
 
@@ -11,19 +13,25 @@ export async function GET() {
   }
 
   try {
-    const users = await prisma.user.findMany({
+    const now = new Date()
+    const [users, usageFor] = await Promise.all([prisma.user.findMany({
       select: {
         ...userSummary,
         email: true,
         status: true,
         createAt: true,
         roles: { select: { id: true, name: true, value: true } },
+        aiSubscription: { include: subscriptionInclude },
         _count: { select: { batches: true, pullRequests: true } },
       },
       orderBy: { createAt: 'desc' },
-    })
+    }), adminUsageByUser(now)])
 
-    return NextResponse.json({ users })
+    return billingJson({ users: users.map(({ aiSubscription, ...user }) => ({
+      ...user,
+      subscription: subscriptionSummary(aiSubscription, user, now),
+      aiUsage: usageFor(user.id),
+    })) })
   } catch (error) {
     console.error('Get users error:', error)
     return NextResponse.json({ error: '获取用户列表失败' }, { status: 500 })

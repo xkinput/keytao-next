@@ -9,11 +9,14 @@ import {
   TableCell,
   Chip,
   Button,
+  Input,
   Spinner,
 } from '@/lib/heroui-compat'
 import { useAPI, apiRequest } from '@/lib/hooks/useSWR'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useAuthStore } from '@/lib/store/auth'
+import { dateText, matchesUser, PlanChip, selectClass, subscriptionTier, tierOptions, userName, type BillingUser } from '../billing/shared'
+import PlanUsageDetails from './PlanUsageDetails'
 
 interface Role {
   id: number
@@ -21,11 +24,7 @@ interface Role {
   value: string
 }
 
-interface User {
-  id: number
-  name: string | null
-  nickname: string | null
-  email: string | null
+interface User extends BillingUser {
   qqId: string | null
   telegramId: string | null
   status: string
@@ -35,10 +34,15 @@ interface User {
 }
 
 export default function UsersPage() {
-  const { data, isLoading, mutate } = useAPI<{ users: User[] }>('/api/admin/users', { keepPreviousData: false })
+  const { data, error, isLoading, mutate } = useAPI<{ users: User[] }>('/api/admin/users', { keepPreviousData: false })
   const { isRootAdmin } = useAuthStore()
   const [togglingId, setTogglingId] = useState<number | null>(null)
-  const users = data?.users || []
+  const [query, setQuery] = useState('')
+  const [tier, setTier] = useState('')
+  const [selected, setSelected] = useState<User | null>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const users = (data?.users ?? []).filter(user => matchesUser(user, query) &&
+    (!tier || (tier === 'unlimited' || tier === 'expired' ? subscriptionTier(user.subscription) : user.subscription.tier) === tier))
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -86,11 +90,20 @@ export default function UsersPage() {
   return (
     <div className="min-h-screen">
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="flex justify-between items-center mb-6">
+        <div className="flex flex-wrap justify-between items-center gap-4 mb-6">
           <h1 className="text-3xl font-bold">用户管理</h1>
-          <p className="text-default-500">共 {users.length} 个用户</p>
+          <p className="text-default-500">显示 {users.length} / {data?.users.length ?? 0} 个用户</p>
         </div>
+        <div className="mb-4 flex flex-wrap items-end gap-3">
+          <Input className="max-w-xs" label="搜索用户" placeholder="用户 ID、姓名、邮箱" value={query} onValueChange={setQuery} />
+          <select aria-label="筛选订阅等级" className={selectClass} value={tier} onChange={event => setTier(event.target.value)}>
+            <option value="">全部订阅等级</option>
+            {Object.entries(tierOptions).map(([key, [label]]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </div>
+        {error && <p role="alert" className="mb-4 text-danger">{error.message}</p>}
 
+        <div className="overflow-x-auto">
         <Table aria-label="用户列表">
           <TableHeader>
             <TableColumn>ID</TableColumn>
@@ -103,9 +116,11 @@ export default function UsersPage() {
             <TableColumn>批次</TableColumn>
             <TableColumn>词条</TableColumn>
             <TableColumn>注册时间</TableColumn>
-            {isRootAdmin ? <TableColumn>操作</TableColumn> : <TableColumn> </TableColumn>}
+            <TableColumn>订阅计划</TableColumn><TableColumn>到期时间</TableColumn>
+            <TableColumn>今日用量（联想 / 润色）</TableColumn><TableColumn>本月用量（联想 / 润色）</TableColumn>
+            <TableColumn>累计消耗（联想 / 润色）</TableColumn><TableColumn>操作</TableColumn>
           </TableHeader>
-          <TableBody>
+          <TableBody emptyContent="没有符合条件的用户">
             {users.map((user) => {
               const isRoot = user.roles.some(r => r.value === 'R:ROOT')
               const isManager = user.roles.some(r => r.value === 'R:MANAGER')
@@ -141,7 +156,19 @@ export default function UsersPage() {
                   <TableCell>
                     {new Date(user.createAt).toLocaleDateString('zh-CN')}
                   </TableCell>
+                  <TableCell><PlanChip subscription={user.subscription} /></TableCell>
+                  <TableCell>{dateText(user.subscription.expiresAt)}</TableCell>
+                  <TableCell>{user.aiUsage.todayPredict} / {user.aiUsage.todayTransform}</TableCell>
+                  <TableCell>{user.aiUsage.monthPredict} / {user.aiUsage.monthTransform}</TableCell>
                   <TableCell>
+                    <div>{user.aiUsage.totalPredict} / {user.aiUsage.totalTransform}</div>
+                    <div className="text-xs text-default-500">{user.aiUsage.totalTokens.toLocaleString('zh-CN')} Token</div>
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    <Button className="mr-2" size="sm" variant="flat" onPress={() => {
+                      setSelected(user)
+                      dialog.current?.showModal()
+                    }}>计划与用量</Button>
                     {isRootAdmin && !isRoot && (
                       <Button
                         size="sm"
@@ -159,6 +186,19 @@ export default function UsersPage() {
             })}
           </TableBody>
         </Table>
+        </div>
+        <dialog
+          ref={dialog}
+          aria-labelledby="plan-usage-title"
+          onClose={() => setSelected(null)}
+          className="m-auto max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-5xl overscroll-contain overflow-y-auto rounded-xl bg-background p-5 text-foreground shadow-xl backdrop:overflow-hidden backdrop:overscroll-contain backdrop:bg-black/50"
+        >
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <h1 id="plan-usage-title" className="text-xl font-semibold">计划与用量{selected && ` · ${userName(selected)} (#${selected.id})`}</h1>
+            <form method="dialog"><button className="rounded-md border border-default-300 px-3 py-1.5 text-sm" autoFocus>关闭</button></form>
+          </div>
+          {selected && <PlanUsageDetails key={selected.id} userId={selected.id} onChange={() => mutate()} />}
+        </dialog>
       </main>
     </div>
   )

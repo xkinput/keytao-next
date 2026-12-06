@@ -36,7 +36,7 @@ export async function lockAiAccount(tx: Tx, userId: number) {
   await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`
 }
 
-function calendar(now: Date) {
+export function aiCalendar(now: Date) {
   const local = new Date(now.getTime() + SHANGHAI_OFFSET)
   return {
     dateKey: local.toISOString().slice(0, 10),
@@ -46,22 +46,26 @@ function calendar(now: Date) {
   }
 }
 
-function active(subscription: { status: string; startsAt: Date; expiresAt: Date | null } | null, now: Date) {
+export function isActiveSubscription(subscription: { status: string; startsAt: Date; expiresAt: Date | null } | null, now: Date) {
   return subscription && ['TRIAL', 'ACTIVE'].includes(subscription.status)
     && subscription.startsAt <= now && (!subscription.expiresAt || subscription.expiresAt > now)
 }
 
+export function hasUnlimitedAi(userId: number, isRoot: boolean) {
+  return isRoot || (process.env.AI_PREDICT_ALLOWED_USER_IDS ?? '').split(',')
+    .some(id => /^\d+$/.test(id.trim()) && Number(id) === userId)
+}
+
 async function snapshot(db: Tx, userId: number, now: Date) {
-  const period = calendar(now)
+  const period = aiCalendar(now)
   const [subscription, root] = await Promise.all([
     db.userSubscription.findUnique({ where: { userId }, include: { plan: true } }),
     db.user.count({ where: { id: userId, roles: { some: { value: 'R:ROOT' } } } }),
   ])
-  const isUnlimited = root > 0 || (process.env.AI_PREDICT_ALLOWED_USER_IDS ?? '').split(',')
-    .some(id => /^\d+$/.test(id.trim()) && Number(id) === userId)
-  const current = active(subscription, now) ? subscription : null
+  const isUnlimited = hasUnlimitedAi(userId, root > 0)
+  const current = isActiveSubscription(subscription, now) ? subscription : null
   const plan = current?.plan
-  const trialKey = subscription?.trialClaimedAt ? calendar(subscription.trialClaimedAt).dateKey : null
+  const trialKey = subscription?.trialClaimedAt ? aiCalendar(subscription.trialClaimedAt).dateKey : null
   const [daily, month, trial] = await Promise.all([
     db.aiUsageDaily.findUnique({ where: { userId_dateKey: { userId, dateKey: period.dateKey } } }),
     db.aiUsageDaily.aggregate({
@@ -150,7 +154,7 @@ export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Prom
   return prisma.$transaction(async tx => {
     await lockAiAccount(tx, userId)
     const now = new Date()
-    const period = calendar(now)
+    const period = aiCalendar(now)
     const state = await snapshot(tx, userId, now)
     const { remaining, bonus } = state.usage
     const predict = kind === 'predict'
@@ -188,7 +192,7 @@ export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Prom
   })
 }
 
-export async function recordAiUsageTokens(userId: number, kind: AiKind, promptTokens: unknown, completionTokens: unknown, dateKey = calendar(new Date()).dateKey) {
+export async function recordAiUsageTokens(userId: number, kind: AiKind, promptTokens: unknown, completionTokens: unknown, dateKey = aiCalendar(new Date()).dateKey) {
   const tokens = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 2_147_483_647 ? value : 0
   const prompt = tokens(promptTokens)
   const completion = tokens(completionTokens)
@@ -222,7 +226,7 @@ async function activateSubscription(tx: Tx, input: Activation) {
   const existing = await tx.userSubscription.findUnique({ where: { userId } })
   const plan = planId ? await tx.subscriptionPlan.findUniqueOrThrow({ where: { id: planId } }) : null
   if (plan && tierRank[plan.tier] < tierRank.lite) throw new Error('Invalid paid plan')
-  const current = active(existing, now) ? existing : null
+  const current = isActiveSubscription(existing, now) ? existing : null
   const paid = current?.status === 'ACTIVE' ? current : null
   const keep = plan && paid && tierRank[paid.tier] > tierRank[plan.tier]
   const days = input.durationDays ?? plan?.durationDays ?? 0

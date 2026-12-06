@@ -6,6 +6,7 @@ import { getPhraseTypeLabel, type PhraseType } from '@/lib/constants/phraseTypes
 import BatchStatusSummary from '@/app/components/BatchStatusSummary'
 import { summarizeBatchStatuses } from '@/lib/batchPublished'
 import type { BatchDisplayStatus } from '@/lib/constants/adminBatchStatus'
+import Link from 'next/link'
 
 interface Stats {
   totalPhrases: number
@@ -39,6 +40,11 @@ export default function DashboardPage() {
     <div className="min-h-screen">
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <h1 className="text-3xl font-bold mb-8">数据概览</h1>
+
+        <Link href="/admin/billing" className="mb-8 block rounded-lg border border-default-200 px-5 py-4 hover:border-primary">
+          <span className="font-semibold text-primary">AI 订阅与用量中心</span>
+          <span className="mt-1 block text-sm text-default-600">查看 AI 用量、核对订单与管理兑换码</span>
+        </Link>
 
         {/* 基础统计 */}
         <h2 className="text-xl font-semibold mb-4">总览</h2>

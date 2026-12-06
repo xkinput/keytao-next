@@ -1,0 +1,240 @@
+import { randomBytes } from 'node:crypto'
+import type { Prisma, SubscriptionTier } from '@prisma/client'
+import { checkAdminPermission } from '@/lib/adminAuth'
+import { prisma } from '@/lib/prisma'
+import { aiCalendar, ensureDefaultSubscriptionPlans, hasUnlimitedAi, isActiveSubscription, lockAiAccount } from './aiEntitlement'
+import { billingJson, billingResponse } from './billingHttp'
+import { BillingError, redemptionCodeHash } from './billingProviders'
+
+const DAY = 86_400_000
+const plans = ['free', 'trial', 'lite_monthly', 'lite_yearly', 'pro_monthly', 'pro_yearly', 'max_monthly', 'max_yearly']
+const planName = { select: { slug: true, name: true } } as const
+export const subscriptionInclude = { plan: planName } as const
+const identity = { select: { id: true, name: true, nickname: true } } as const
+export const orderSelect = {
+  orderNo: true, channel: true, status: true, amountFen: true, payerNote: true,
+  createdAt: true, paidAt: true, user: identity, plan: planName,
+} as const
+
+export function adminBilling(action: (adminId: number) => Promise<unknown>, request?: Request) {
+  return billingResponse(async () => {
+    const auth = await checkAdminPermission()
+    if (!auth.authorized) return auth.response!
+    if (request?.headers.get('sec-fetch-site') === 'cross-site') throw new BillingError('禁止跨站请求', 403)
+    return billingJson(await action(auth.user!.id))
+  })
+}
+
+export function adminUserId(id: string) {
+  if (!/^\d+$/.test(id)) throw new BillingError('无效的 ID')
+  return integer(Number(id), 1, 2_147_483_647)
+}
+
+function integer(value: unknown, min = 0, max = 2_147_483_647) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw new BillingError('整数参数超出允许范围')
+  }
+  return value
+}
+
+type Subscription = Prisma.UserSubscriptionGetPayload<{ include: typeof subscriptionInclude }>
+export function subscriptionSummary(subscription: Subscription | null, user: { id: number; roles: { value: string }[] }, now: Date) {
+  const isUnlimited = hasUnlimitedAi(user.id, user.roles.some(role => role.value === 'R:ROOT'))
+  const expired = subscription?.expiresAt && subscription.expiresAt <= now
+    && ['TRIAL', 'ACTIVE'].includes(subscription.status)
+  return {
+    tier: subscription?.tier ?? 'free',
+    planSlug: subscription?.plan?.slug ?? 'free',
+    planName: subscription?.plan?.name ?? '免费',
+    status: expired ? 'EXPIRED' : subscription?.status ?? 'NONE',
+    source: subscription?.source ?? null,
+    startsAt: subscription?.startsAt ?? null,
+    expiresAt: subscription?.expiresAt ?? null,
+    bonusPredictBalance: subscription?.bonusPredictBalance ?? 0,
+    bonusTransformBalance: subscription?.bonusTransformBalance ?? 0,
+    isUnlimited,
+  }
+}
+
+const counts = { predictCount: true, transformCount: true } as const
+const tokenCounts = {
+  predictPromptTokens: true, predictCompletionTokens: true,
+  transformPromptTokens: true, transformCompletionTokens: true,
+} as const
+type Usage = Partial<Record<keyof typeof counts | keyof typeof tokenCounts, number | null>>
+function usageTotals(row?: Usage | null) {
+  const predictTokens = (row?.predictPromptTokens ?? 0) + (row?.predictCompletionTokens ?? 0)
+  const transformTokens = (row?.transformPromptTokens ?? 0) + (row?.transformCompletionTokens ?? 0)
+  return {
+    predict: row?.predictCount ?? 0, transform: row?.transformCount ?? 0,
+    predictTokens, transformTokens, tokens: predictTokens + transformTokens,
+  }
+}
+
+export async function adminUsageByUser(now: Date) {
+  const { dateKey, monthKey } = aiCalendar(now)
+  const [today, month, total] = await Promise.all([
+    prisma.aiUsageDaily.findMany({ where: { dateKey }, select: { userId: true, ...counts } }),
+    prisma.aiUsageDaily.groupBy({ by: ['userId'], where: { dateKey: { startsWith: monthKey } }, _sum: counts }),
+    prisma.aiUsageDaily.groupBy({ by: ['userId'], _sum: { ...counts, ...tokenCounts } }),
+  ])
+  const daily = new Map(today.map(row => [row.userId, usageTotals(row)]))
+  const monthly = new Map(month.map(row => [row.userId, usageTotals(row._sum)]))
+  const lifetime = new Map(total.map(row => [row.userId, usageTotals(row._sum)]))
+  return (userId: number) => ({
+    todayPredict: daily.get(userId)?.predict ?? 0, todayTransform: daily.get(userId)?.transform ?? 0,
+    monthPredict: monthly.get(userId)?.predict ?? 0, monthTransform: monthly.get(userId)?.transform ?? 0,
+    totalPredict: lifetime.get(userId)?.predict ?? 0, totalTransform: lifetime.get(userId)?.transform ?? 0,
+    totalTokens: lifetime.get(userId)?.tokens ?? 0,
+  })
+}
+
+function recentUsage(now: Date) {
+  return { gte: aiCalendar(new Date(now.getTime() - 29 * DAY)).dateKey, lte: aiCalendar(now).dateKey }
+}
+
+export async function adminUserUsage(userId: number, now = new Date()) {
+  const [user, daily, orders] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, roles: { select: { value: true } }, aiSubscription: { include: subscriptionInclude } },
+    }),
+    prisma.aiUsageDaily.findMany({ where: { userId, dateKey: recentUsage(now) }, orderBy: { dateKey: 'desc' } }),
+    prisma.paymentOrder.findMany({ where: { userId }, select: orderSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
+  ])
+  if (!user) throw new BillingError('用户不存在', 404)
+  return { subscription: subscriptionSummary(user.aiSubscription, user, now), daily, orders }
+}
+
+export async function adminOverview(now = new Date()) {
+  const { dateKey, monthKey } = aiCalendar(now)
+  const monthStart = new Date(`${monthKey}-01T00:00:00+08:00`)
+  const sums = { ...counts, ...tokenCounts }
+  const activeWhere = { startsAt: { lte: now }, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }
+  const [subscribers, activeTrials, today, last30Days, revenue, monthRevenue, recentOrders, usage] = await Promise.all([
+    prisma.userSubscription.groupBy({
+      by: ['tier'], where: { ...activeWhere, status: 'ACTIVE', tier: { in: ['lite', 'pro', 'max'] } }, _count: true,
+    }),
+    prisma.userSubscription.count({ where: { ...activeWhere, status: 'TRIAL', tier: 'trial' } }),
+    prisma.aiUsageDaily.aggregate({ where: { dateKey }, _sum: sums }),
+    prisma.aiUsageDaily.aggregate({ where: { dateKey: recentUsage(now) }, _sum: sums }),
+    prisma.paymentOrder.aggregate({ where: { status: 'PAID' }, _sum: { amountFen: true } }),
+    prisma.paymentOrder.aggregate({ where: { status: 'PAID', paidAt: { gte: monthStart, lte: now } }, _sum: { amountFen: true } }),
+    prisma.paymentOrder.findMany({ select: orderSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 10 }),
+    prisma.aiUsageDaily.groupBy({ by: ['userId'], where: { dateKey: recentUsage(now) }, _sum: sums }),
+  ])
+  const activeByTier = { lite: 0, pro: 0, max: 0 }
+  for (const { tier, _count } of subscribers) {
+    if (tier === 'lite' || tier === 'pro' || tier === 'max') activeByTier[tier] = _count
+  }
+  const top = usage.map(row => ({ userId: row.userId, ...usageTotals(row._sum) }))
+    .sort((a, b) => (b.predict + b.transform) - (a.predict + a.transform) || a.userId - b.userId).slice(0, 10)
+  const names = await prisma.user.findMany({ where: { id: { in: top.map(row => row.userId) } }, ...identity })
+  const users = new Map(names.map(user => [user.id, user]))
+  return {
+    activeByTier, activeSubscribers: activeByTier.lite + activeByTier.pro + activeByTier.max, activeTrials,
+    today: usageTotals(today._sum), last30Days: usageTotals(last30Days._sum),
+    paidRevenueFen: revenue._sum.amountFen ?? 0, monthRevenueFen: monthRevenue._sum.amountFen ?? 0,
+    recentOrders, topUsers: top.map(row => ({ ...row, user: users.get(row.userId) ?? null })),
+  }
+}
+
+async function getPlan(slug: unknown, paidOnly = false) {
+  if (typeof slug !== 'string' || !plans.includes(slug) || (paidOnly && ['free', 'trial'].includes(slug))) {
+    throw new BillingError('无效的订阅计划')
+  }
+  if (slug === 'free') return null
+  await ensureDefaultSubscriptionPlans()
+  const plan = await prisma.subscriptionPlan.findUnique({ where: { slug } })
+  if (!plan?.enabled) throw new BillingError('订阅计划不可用', 409)
+  return plan
+}
+
+export async function updateAdminSubscription(userId: number, body: Record<string, unknown>) {
+  const plan = body.planSlug === undefined ? undefined : await getPlan(body.planSlug)
+  const revoke = body.revoke === true
+  const duration = body.durationDays === undefined ? undefined : integer(body.durationDays, 1, 36_500)
+  const extend = body.extendDays === undefined ? undefined : integer(body.extendDays, 1, 36_500)
+  const expiry = body.expiresAt === undefined ? undefined
+    : new Date(typeof body.expiresAt === 'string' && /^\d{4}-\d\d-\d\dT/.test(body.expiresAt) ? body.expiresAt : NaN)
+  const balance = (key: 'Predict' | 'Transform') => {
+    const set = body[`bonus${key}Balance`]
+    const add = body[`addBonus${key}`]
+    if (set !== undefined && add !== undefined) throw new BillingError('额度不能同时设置和追加')
+    return set !== undefined ? integer(set) : add !== undefined ? { increment: integer(add) } : undefined
+  }
+  const predict = balance('Predict')
+  const transform = balance('Transform')
+  if ((body.revoke !== undefined && body.revoke !== true) ||
+      (duration !== undefined && expiry !== undefined) ||
+      (extend !== undefined && (plan !== undefined || duration !== undefined || expiry !== undefined)) ||
+      (plan === null && (duration !== undefined || expiry !== undefined)) ||
+      (revoke && [plan, duration, extend, expiry, predict, transform].some(value => value !== undefined)) ||
+      (!revoke && [plan, duration, extend, expiry, predict, transform].every(value => value === undefined))) {
+    throw new BillingError('订阅操作参数冲突或为空')
+  }
+  return prisma.$transaction(async tx => {
+    await lockAiAccount(tx, userId)
+    const user = await tx.user.findUnique({ where: { id: userId }, select: { id: true, roles: { select: { value: true } } } })
+    if (!user) throw new BillingError('用户不存在', 404)
+    const existing = await tx.userSubscription.findUnique({ where: { userId } })
+    const now = new Date()
+    if (expiry && !(expiry > now)) throw new BillingError('到期时间必须晚于当前时间')
+    const changeExpiry = duration !== undefined || extend !== undefined || expiry !== undefined
+    const tier: SubscriptionTier = revoke || plan === null ? 'free' : plan?.tier ?? existing?.tier ?? 'free'
+    if (changeExpiry && tier === 'free') throw new BillingError('免费计划没有到期时间', 409)
+    if (extend && isActiveSubscription(existing, now) && !existing?.expiresAt) throw new BillingError('当前订阅没有到期时间', 409)
+    const assign = plan !== undefined || revoke
+    const restart = assign || (changeExpiry && !isActiveSubscription(existing, now))
+    const expiryBase = extend ? Math.max(now.getTime(), existing?.expiresAt?.getTime() ?? 0) : now.getTime()
+    const days = extend ?? duration ?? plan?.durationDays
+    const startsAt = restart ? now : existing?.startsAt ?? now
+    const expiresAt = revoke ? now : expiry ?? (days ? new Date(expiryBase + days * DAY) : assign ? null : existing?.expiresAt ?? null)
+    const status = revoke ? 'REVOKED' : restart ? (tier === 'trial' ? 'TRIAL' : tier === 'free' ? 'EXPIRED' : 'ACTIVE') : existing?.status ?? 'EXPIRED'
+    const nextBalance = (input: typeof predict, current = 0) =>
+      integer(typeof input === 'number' ? input : current + (input?.increment ?? 0))
+    const data = {
+      tier, status, startsAt, expiresAt,
+      planId: assign ? plan?.id ?? null : existing?.planId,
+      source: assign ? 'ADMIN_GRANT' as const : existing?.source ?? 'ADMIN_GRANT' as const,
+      externalSubId: assign ? null : existing?.externalSubId,
+      trialClaimedAt: existing?.trialClaimedAt ?? (tier === 'trial' ? now : null),
+      bonusPredictBalance: revoke ? 0 : nextBalance(predict, existing?.bonusPredictBalance),
+      bonusTransformBalance: revoke ? 0 : nextBalance(transform, existing?.bonusTransformBalance),
+    } satisfies Prisma.UserSubscriptionUncheckedUpdateInput
+    const subscription = await tx.userSubscription.upsert({
+      where: { userId }, create: { userId, ...data }, update: data, include: subscriptionInclude,
+    })
+    return { subscription: subscriptionSummary(subscription, user, now) }
+  })
+}
+
+const codeSelect = {
+  id: true, codePreview: true, plan: planName, durationDays: true, bonusPredict: true, bonusTransform: true,
+  usedAt: true, usedBy: identity, expiresAt: true, revokedAt: true, note: true, createdAt: true,
+} as const
+
+export async function listCodes() {
+  const now = new Date()
+  const codes = await prisma.redemptionCode.findMany({ select: codeSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+  return codes.map(code => ({ ...code, isExpired: code.expiresAt !== null && code.expiresAt <= now }))
+}
+
+export async function generateCodes(adminId: number, body: Record<string, unknown>) {
+  const count = integer(body.count, 1, 50)
+  const plan = body.planSlug == null ? null : await getPlan(body.planSlug, true)
+  const durationDays = body.durationDays === undefined ? plan?.durationDays ?? 0 : integer(body.durationDays, plan ? 1 : 0, plan ? 36_500 : 0)
+  const bonusPredict = integer(body.bonusPredict ?? 0)
+  const bonusTransform = integer(body.bonusTransform ?? 0)
+  if (!plan && !bonusPredict && !bonusTransform) throw new BillingError('请选择计划或填写附加额度')
+  if (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 500)) throw new BillingError('备注不得超过 500 字')
+  const note = typeof body.note === 'string' ? body.note.trim() || null : null
+  const codes = Array.from({ length: count }, () => randomBytes(16).toString('hex').toUpperCase())
+  await prisma.redemptionCode.createMany({
+    data: codes.map(code => ({
+      codeHash: redemptionCodeHash(code), codePreview: `${code.slice(0, 4)}…${code.slice(-4)}`,
+      durationDays, bonusPredict, bonusTransform, planId: plan?.id, note, createdByUserId: adminId,
+    })),
+  })
+  return { codes }
+}
