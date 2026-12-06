@@ -212,7 +212,7 @@ describe('POST /api/ai/predict', () => {
         { role: 'user', content: boundaryContext },
       ],
       temperature: 0.3,
-      max_tokens: 56,
+      max_tokens: 68,
       stream: false,
     })
     expect(response.headers.get('Cache-Control')).toBe('no-store, private')

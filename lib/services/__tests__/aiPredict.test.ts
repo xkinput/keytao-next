@@ -153,6 +153,16 @@ describe('parsePrediction', () => {
       { text: 'document', kind: 'correction', replace: 'documetn', deleteChars: 12, commitText: 'document now' },
       { text: 'tomorrow', kind: 'phrase' },
     ])
+
+    // Multiple typos: synthesizes an all-in-one combined fix first, followed by individual fixes.
+    const multi = ['~我门=>我们', '~吃反=>吃饭', '吧', '去哪里'].join('\n')
+    expect(parsePrediction(multi, '我门明天去吃反')).toEqual([
+      { text: '我们明天去吃饭', kind: 'correction', replace: '我门明天去吃反', deleteChars: 7 },
+      { text: '我们', kind: 'correction', replace: '我门', deleteChars: 7, commitText: '我们明天去吃反' },
+      { text: '吃饭', kind: 'correction', replace: '吃反', deleteChars: 2 },
+      { text: '吧', kind: 'word' },
+      { text: '去哪里', kind: 'word' },
+    ])
   })
 
   it('drops hallucinated, identical, or composing-mode corrections', () => {

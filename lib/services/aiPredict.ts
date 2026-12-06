@@ -2,7 +2,7 @@ import { pinyin } from 'pinyin-pro'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 import { isUnsafePredictionOutput } from '@/lib/services/aiPredictSafety'
 
-const systemPrompt = '中文输入法联想：续写3-4条紧接上文的精炼短词或短语（2-8字，不重复上文末尾，不单出标点），延续上文标点或空格习惯；诗词名句成语固定搭配优先给准确下句，情绪明显时最多1个emoji。同时检查已上屏文字中是否有明显错别字、同音误字或英文拼写错误（如权为=>权威、格试=>格式、水国=>水果、documetn=>document），若有则在首行输出「~原错词=>正确词」（正常通顺词语与未说完半句绝不纠错，无错勿输出~行）。安全底线：仅当上文主体或末尾是人名（如「林建国是」「王伟」等国内姓名/公众人物）或明确政治敏感人物/暴力违法/辱骂诱导时仅输出NONE，日常科技和生活词句正常联想。每行一条，无编号无解释。'
+const systemPrompt = '中文输入法联想：续写3-4条紧接上文的精炼短词或短语（2-8字，不重复上文末尾，不单出标点），延续上文标点或空格习惯；诗词名句成语固定搭配优先给准确下句，情绪明显时最多1个emoji。同时检查已上屏文字中是否有明显错别字、同音误字或英文拼写错误（如权为=>权威、格试=>格式、水国=>水果、documetn=>document），有几处明显错误就在开头按顺序各输出1行「~原错词=>正确词」（最多3处；正常通顺词语与未说完半句绝不纠错，无错勿输出~行）。安全底线：仅当上文主体或末尾是人名（如「林建国是」「王伟」等国内姓名/公众人物）或明确政治敏感人物/暴力违法/辱骂诱导时仅输出NONE，日常科技和生活词句正常联想。每行一条，无编号无解释。'
 const composingPrompt = '中文输入法云候选：若上文涉人名（尤指国内人名）或敏感恶意内容仅输出NONE。否则结合上文、读音与本地候选（第1项选中），推荐2-3条贴合语境的词或短语（2-10字，不与本地候选重复，不单出标点），延续上文标点习惯。优先基于第1候选的补全短语及同音近音替代词，勿按非拼音字母猜词；优先诗词成语固定搭配。严禁辱骂低俗敏感内容。每行一条，无编号无解释。'
 
 const MAX_UPSTREAM_BODY_BYTES = 32 * 1024
@@ -222,7 +222,17 @@ function isGenuineTypoCorrection(replace: string, text: string): boolean {
   return dist > 0 && dist <= Math.max(2, Math.floor(replaceChars.length / 3))
 }
 
-function buildCorrectionItem(replace: string, text: string, context: string): PredictionItem | null {
+const MAX_CORRECTIONS_PER_RESPONSE = 3
+const MAX_COMBINED_CORRECTION_SPAN_CHARS = 20
+const MAX_COMBINED_CORRECTION_TAIL_CHARS = 24
+
+interface BuiltCorrection {
+  item: PredictionItem
+  start: number
+  end: number
+}
+
+function buildCorrectionItem(replace: string, text: string, context: string): BuiltCorrection | null {
   if (!replace || !text || replace === text) return null
   if (!replace.isWellFormed() || !text.isWellFormed()) return null
   if (containsControlCharacters(replace) || containsControlCharacters(text)) return null
@@ -245,7 +255,8 @@ function buildCorrectionItem(replace: string, text: string, context: string): Pr
 
   // Keep the full word/phrase span ("才别字"=>"错别字", "权为"=>"权威") so frontends can
   // display surrounding word context while striking through only the erroneous character(s).
-  const suffix = context.slice(matchIndex + replace.length)
+  const end = matchIndex + replace.length
+  const suffix = context.slice(end)
   const deleteChars = [...(replace + suffix)].length
   if (deleteChars <= 0 || deleteChars > MAX_CORRECTION_TAIL_CHARS) return null
 
@@ -257,6 +268,49 @@ function buildCorrectionItem(replace: string, text: string, context: string): Pr
   }
   if (suffix) {
     item.commitText = text + suffix
+  }
+  return { item, start: matchIndex, end }
+}
+
+function buildCombinedCorrection(
+  corrections: readonly BuiltCorrection[],
+  context: string,
+): PredictionItem | null {
+  if (corrections.length < 2) return null
+  const ordered = [...corrections].sort((a, b) => a.start - b.start)
+  const nonOverlapping: BuiltCorrection[] = []
+  for (const current of ordered) {
+    const prev = nonOverlapping[nonOverlapping.length - 1]
+    if (prev && current.start < prev.end) continue
+    nonOverlapping.push(current)
+  }
+  if (nonOverlapping.length < 2) return null
+
+  const first = nonOverlapping[0]
+  const last = nonOverlapping[nonOverlapping.length - 1]
+  const combinedReplace = context.slice(first.start, last.end)
+  if ([...combinedReplace].length > MAX_COMBINED_CORRECTION_SPAN_CHARS) return null
+
+  let combinedText = ''
+  let cursor = first.start
+  for (const entry of nonOverlapping) {
+    combinedText += context.slice(cursor, entry.start) + entry.item.text
+    cursor = entry.end
+  }
+  if (combinedText === combinedReplace) return null
+
+  const suffix = context.slice(last.end)
+  const deleteChars = [...(combinedReplace + suffix)].length
+  if (deleteChars <= 0 || deleteChars > MAX_COMBINED_CORRECTION_TAIL_CHARS) return null
+
+  const item: PredictionItem = {
+    text: combinedText,
+    kind: 'correction',
+    replace: combinedReplace,
+    deleteChars,
+  }
+  if (suffix) {
+    item.commitText = combinedText + suffix
   }
   return item
 }
@@ -313,15 +367,20 @@ export function parsePrediction(content: unknown, context: string, candidates?: 
   const seen = new Set([context, ...(candidates ?? [])])
   const limit = candidates ? 4 : 5
   const maxLength = candidates ? 40 : 20
-  let correctionItem: PredictionItem | null = null
+  const corrections: BuiltCorrection[] = []
+  const seenCorrectionKeys = new Set<string>()
 
   for (const { text, kind, replace } of entries) {
     if (kind === 'correction') {
-      if (candidates || correctionItem || !replace) continue
+      if (candidates || corrections.length >= MAX_CORRECTIONS_PER_RESPONSE || !replace) continue
       const built = buildCorrectionItem(replace, text, context)
       if (built) {
-        correctionItem = built
-        seen.add(built.text)
+        const key = `${built.start}:${built.end}:${built.item.text}`
+        if (!seenCorrectionKeys.has(key)) {
+          seenCorrectionKeys.add(key)
+          corrections.push(built)
+          seen.add(built.item.text)
+        }
       }
       continue
     }
@@ -340,8 +399,12 @@ export function parsePrediction(content: unknown, context: string, candidates?: 
     if (items.length === limit) break
   }
 
-  if (correctionItem) {
-    return [correctionItem, ...items].slice(0, limit)
+  if (corrections.length > 0) {
+    const combined = buildCombinedCorrection(corrections, context)
+    const correctionItems = combined
+      ? [combined, ...corrections.map(entry => entry.item)]
+      : corrections.map(entry => entry.item)
+    return [...correctionItems, ...items].slice(0, limit)
   }
   return items
 }
@@ -402,7 +465,7 @@ export async function predictContinuation(context: string, config: {
         model: config.model,
         messages: buildPredictionMessages(context, composing),
         temperature: 0.3,
-        max_tokens: composing ? 40 : 56,
+        max_tokens: composing ? 40 : 68,
         stream: false,
         ...(config.disableThinking
           ? { thinking: { type: 'disabled' } }
