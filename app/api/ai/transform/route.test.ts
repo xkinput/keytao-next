@@ -115,6 +115,34 @@ describe('POST /api/ai/transform', () => {
     expect(upstream).not.toHaveBeenCalled()
   })
 
+  it('strips harmless rich-text editor invisible sentinels and allows ZWJ emojis', async () => {
+    upstream.mockResolvedValueOnce(completion('LANG:zh\nGo implement it 👨‍💻'))
+    const response = await post(makeRequest({
+      mode: 'translate',
+      text: '\uFEFF去实现\u200B \uFFFC👨‍💻\u200E',
+      targetLang: 'en',
+    }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      result: 'Go implement it 👨‍💻',
+      mode: 'translate',
+      targetLang: 'en',
+    })
+    const upstreamBody = JSON.parse(String(upstream.mock.calls[0]?.[1]?.body ?? '{}'))
+    expect(upstreamBody.messages[1].content).toContain('去实现 👨‍💻')
+    expect(upstreamBody.messages[1].content).not.toContain('\u200B')
+    expect(upstreamBody.messages[1].content).not.toContain('\uFFFC')
+  })
+
+  it('still blocks unsafe text obfuscated with zero-width characters', async () => {
+    const response = await post(makeRequest({
+      mode: 'polish',
+      text: '习\u200D近\u200B平',
+    }))
+    expect(response.status).toBe(422)
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
   it('blocks prompt injection inputs with 422 before calling upstream', async () => {
     const response = await post(makeRequest({
       mode: 'translate',

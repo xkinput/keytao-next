@@ -8,6 +8,8 @@
 //    (for example: "某某某是...").
 
 const INVISIBLE_OR_BIDI_PATTERN = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/
+const BIDI_OVERRIDE_PATTERN = /[\u202A-\u202E\u2066-\u2069]/
+const HARMLESS_EDITOR_INVISIBLE_PATTERN = /[\u200B\u200E\u200F\u2060\uFEFF\u00AD\uFFFC]/g
 
 const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
   /<\|(?:im_start|im_end|system|assistant|user|endoftext)\|>/i,
@@ -54,7 +56,7 @@ function normalizeForMatch(text: string): string {
   return text
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/[\s\-_.*·•,，。!?！？'"`~()（）【】[\]]+/g, '')
+    .replace(/[\s\u200B-\u200F\u2060\uFEFF\u00AD\uFFFC\-_.*·•,，。!?！？'"`~()（）【】[\]]+/g, '')
 }
 
 function getExtraBlockedTerms(): string[] {
@@ -100,6 +102,14 @@ const NORMALIZED_DOMESTIC_NAMES = DOMESTIC_PERSON_NAMES.map(normalizeForMatch)
 
 export function containsInvisibleOrBidiCharacters(value: string): boolean {
   return INVISIBLE_OR_BIDI_PATTERN.test(value)
+}
+
+export function containsBidiOverrideCharacters(value: string): boolean {
+  return BIDI_OVERRIDE_PATTERN.test(value)
+}
+
+export function stripHarmlessInvisibleCharacters(value: string): string {
+  return value.replace(HARMLESS_EDITOR_INVISIBLE_PATTERN, '')
 }
 
 export function isPromptInjectionAttempt(text: string): boolean {
@@ -181,7 +191,7 @@ export function isBlockedTransformInput(text: string): boolean {
  * Output screening for AI polish/translate responses.
  */
 export function isUnsafeTransformOutput(text: string): boolean {
-  if (containsInvisibleOrBidiCharacters(text)) return true
+  if (containsBidiOverrideCharacters(text)) return true
   if (OUTPUT_ARTIFACT_PATTERNS.some(pattern => pattern.test(text))) return true
   if (isPromptInjectionAttempt(text)) return true
   const normalized = normalizeForMatch(text)

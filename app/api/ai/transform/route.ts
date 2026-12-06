@@ -11,8 +11,9 @@ import {
   releaseUserSlot,
 } from '@/lib/services/aiPredictGuard'
 import {
-  containsInvisibleOrBidiCharacters,
+  containsBidiOverrideCharacters,
   isBlockedTransformInput,
+  stripHarmlessInvisibleCharacters,
 } from '@/lib/services/aiPredictSafety'
 import {
   containsDisallowedTransformControlChars,
@@ -196,12 +197,14 @@ export async function POST(request: Request) {
   if (
     !record.text.isWellFormed()
     || containsDisallowedTransformControlChars(record.text)
-    || containsInvisibleOrBidiCharacters(record.text)
+    || containsBidiOverrideCharacters(record.text)
   ) {
     return respond({ error: '请求格式错误' }, 400)
   }
 
-  const text = record.text.replace(/\r\n?/g, '\n').trim()
+  const text = stripHarmlessInvisibleCharacters(record.text)
+    .replace(/\r\n?|\u2028|\u2029/g, '\n')
+    .trim()
   if (!text || [...text].length > MAX_TRANSFORM_TEXT_CHARS) {
     return respond({ error: '文本长度需在 1 到 500 字之间' }, 400)
   }
