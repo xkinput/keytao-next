@@ -33,7 +33,10 @@ const ipKey = 'login:ip:192.0.2.1'
 const ipLimit = { limit: 30, windowMs: 10 * 60 * 1000 }
 const accountKey = `login:fail:${account.name}`
 const accountLimit = { limit: 10, windowMs: 15 * 60 * 1000 }
-const unavailable = new Error('Limiter database unavailable')
+const unavailable = Object.assign(
+  new Error('Limiter database unavailable for "prod_db_user" postgres://prod_db_user:top_secret_pw@db.internal/keytao'),
+  { name: 'PrismaClientKnownRequestError', code: 'P2010', meta: { code: '42P01' } },
+)
 
 function login(body: unknown = { name: account.name, password: 'abc123' }) {
   return POST(new NextRequest('http://localhost/api/auth/login', {
@@ -185,7 +188,7 @@ describe('login', () => {
       mocks.compare.mockResolvedValue(true)
       mocks.resetRateLimit.mockRejectedValueOnce(unavailable)
     }],
-  ] as const)('fails closed with a clear 503 message and logs context when %s fails', async (_operationLabel, operation, reject) => {
+  ] as const)('fails closed with a clear 503 message and sanitized log metadata when %s fails', async (_operationLabel, operation, reject) => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     mocks.findFirst.mockResolvedValue(account)
     reject()
@@ -197,8 +200,15 @@ describe('login', () => {
       expect(await response.json()).toEqual({ error: '服务暂时不可用，请稍后重试' })
       expect(consoleError).toHaveBeenCalledWith(
         'Login rate limit unavailable:',
-        { route: '/api/auth/login', operation, error: unavailable },
+        {
+          route: '/api/auth/login',
+          operation,
+          error: { name: 'PrismaClientKnownRequestError', code: 'P2010', sqlState: '42P01' },
+        },
       )
+      const logged = JSON.stringify(consoleError.mock.calls)
+      expect(logged).not.toContain('prod_db_user')
+      expect(logged).not.toContain('top_secret_pw')
       expect(mocks.signToken).not.toHaveBeenCalled()
       expect(mocks.getUserLevelAndBadges).not.toHaveBeenCalled()
     } finally {
@@ -206,8 +216,11 @@ describe('login', () => {
     }
   })
 
-  it('returns a clear 500 internal error on unexpected database failure', async () => {
-    const dbError = new Error('database failure')
+  it('returns a clear 500 internal error with sanitized log metadata on unexpected database failure', async () => {
+    const dbError = Object.assign(
+      new Error('database failure for user "sensitive_user" secret_pw_999'),
+      { name: 'DatabaseError', code: '28P01' },
+    )
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     mocks.findFirst.mockRejectedValueOnce(dbError)
 
@@ -218,8 +231,14 @@ describe('login', () => {
       expect(await response.json()).toEqual({ error: '服务内部异常，请稍后重试' })
       expect(consoleError).toHaveBeenCalledWith(
         'Login error:',
-        { route: '/api/auth/login', error: dbError },
+        {
+          route: '/api/auth/login',
+          error: { name: 'DatabaseError', code: '28P01' },
+        },
       )
+      const logged = JSON.stringify(consoleError.mock.calls)
+      expect(logged).not.toContain('sensitive_user')
+      expect(logged).not.toContain('secret_pw_999')
     } finally {
       consoleError.mockRestore()
     }

@@ -142,4 +142,33 @@ describe('absolute session lifetime', () => {
     expect(response.status).toBe(401)
     expect(await response.json()).toEqual({ error: 'reauth_required' })
   })
+
+  it('returns 503 and logs only sanitized error metadata when the database fails during refresh', async () => {
+    const token = await sessionToken({ auth_time: now - day })
+    const dbError = Object.assign(
+      new Error('password authentication failed for user "prod_db_user" postgres://prod_db_user:top_secret_pw@db.internal/keytao'),
+      { name: 'DatabaseError', code: '28P01' },
+    )
+    mocks.findUnique.mockRejectedValueOnce(dbError)
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    try {
+      const response = await refreshToken(token)
+
+      expect(response.status).toBe(503)
+      expect(await response.json()).toEqual({ error: '服务暂时不可用，请稍后重试' })
+      expect(consoleError).toHaveBeenCalledWith(
+        'Refresh token error:',
+        {
+          route: '/api/auth/refresh',
+          error: { name: 'AuthInfrastructureError', code: '28P01' },
+        },
+      )
+      const logged = JSON.stringify(consoleError.mock.calls)
+      expect(logged).not.toContain('prod_db_user')
+      expect(logged).not.toContain('top_secret_pw')
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
 })

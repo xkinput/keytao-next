@@ -4,55 +4,60 @@ import { runVercelBuild, shouldRunProductionMigrations } from '../../scripts/ver
 
 describe('vercel build migration guard', () => {
   const cwd = '/repo'
+  const prismaEntrypoint = path.join(cwd, 'node_modules', 'prisma', 'build', 'index.js')
+  const nextEntrypoint = path.join(cwd, 'node_modules', 'next', 'dist', 'bin', 'next')
 
-  it('enables production migrations only when VERCEL=1 and VERCEL_ENV=production', () => {
-    expect(shouldRunProductionMigrations({ VERCEL: '1', VERCEL_ENV: 'production' })).toBe(true)
-    expect(shouldRunProductionMigrations({ VERCEL: '1', VERCEL_ENV: 'preview' })).toBe(false)
-    expect(shouldRunProductionMigrations({ VERCEL: '1', VERCEL_ENV: 'development' })).toBe(false)
-    expect(shouldRunProductionMigrations({ VERCEL_ENV: 'production' })).toBe(false)
-    expect(shouldRunProductionMigrations({ CI: 'true' })).toBe(false)
+  it('enables production migrations only when VERCEL=1, VERCEL_ENV=production, and CI=1', () => {
+    expect(shouldRunProductionMigrations({ VERCEL: '1', VERCEL_ENV: 'production', CI: '1' })).toBe(true)
+    expect(shouldRunProductionMigrations({ VERCEL: '1', VERCEL_ENV: 'production' })).toBe(false)
+    expect(shouldRunProductionMigrations({ VERCEL: '1', VERCEL_ENV: 'production', CI: 'true' })).toBe(false)
+    expect(shouldRunProductionMigrations({ VERCEL: '1', VERCEL_ENV: 'preview', CI: '1' })).toBe(false)
+    expect(shouldRunProductionMigrations({ VERCEL: '1', VERCEL_ENV: 'development', CI: '1' })).toBe(false)
+    expect(shouldRunProductionMigrations({ VERCEL_ENV: 'production', CI: '1' })).toBe(false)
+    expect(shouldRunProductionMigrations({ CI: '1' })).toBe(false)
     expect(shouldRunProductionMigrations({})).toBe(false)
   })
 
-  it('runs prisma migrate deploy before next build in Vercel production builds', () => {
+  it('runs prisma migrate deploy before next build via process.execPath in Vercel cloud production builds', () => {
     const runCommand = vi.fn(() => 0)
     const logger = { log: vi.fn(), error: vi.fn() }
-    const env = { VERCEL: '1', VERCEL_ENV: 'production', DATABASE_URL: 'postgresql://placeholder' }
+    const env = { VERCEL: '1', VERCEL_ENV: 'production', CI: '1', DATABASE_URL: 'postgresql://placeholder' }
 
-    const exitCode = runVercelBuild({ env, cwd, platform: 'linux', runCommand, logger })
+    const exitCode = runVercelBuild({ env, cwd, runCommand, logger })
 
     expect(exitCode).toBe(0)
     expect(runCommand).toHaveBeenCalledTimes(2)
     expect(runCommand).toHaveBeenNthCalledWith(
       1,
-      path.join(cwd, 'node_modules', '.bin', 'prisma'),
-      ['migrate', 'deploy'],
+      process.execPath,
+      [prismaEntrypoint, 'migrate', 'deploy'],
       { cwd, env, stdio: 'inherit' },
     )
     expect(runCommand).toHaveBeenNthCalledWith(
       2,
-      path.join(cwd, 'node_modules', '.bin', 'next'),
-      ['build', '--webpack'],
+      process.execPath,
+      [nextEntrypoint, 'build', '--webpack'],
       { cwd, env, stdio: 'inherit' },
     )
     expect(logger.error).not.toHaveBeenCalled()
   })
 
   it.each([
-    ['Vercel preview', { VERCEL: '1', VERCEL_ENV: 'preview', DATABASE_URL: 'postgresql://placeholder' }],
+    ['local vercel build --prod without CI=1', { VERCEL: '1', VERCEL_ENV: 'production', DATABASE_URL: 'postgresql://placeholder' }],
+    ['Vercel preview', { VERCEL: '1', VERCEL_ENV: 'preview', CI: '1', DATABASE_URL: 'postgresql://placeholder' }],
     ['local build', {}],
-    ['CI build', { CI: 'true' }],
-  ] as const)('skips migrations and runs next build for %s', (_label, env) => {
+    ['non-Vercel CI build', { CI: '1' }],
+  ] as const)('skips migrations and runs next build via process.execPath for %s', (_label, env) => {
     const runCommand = vi.fn(() => 0)
     const logger = { log: vi.fn(), error: vi.fn() }
 
-    const exitCode = runVercelBuild({ env, cwd, platform: 'linux', runCommand, logger })
+    const exitCode = runVercelBuild({ env, cwd, runCommand, logger })
 
     expect(exitCode).toBe(0)
     expect(runCommand).toHaveBeenCalledTimes(1)
     expect(runCommand).toHaveBeenCalledWith(
-      path.join(cwd, 'node_modules', '.bin', 'next'),
-      ['build', '--webpack'],
+      process.execPath,
+      [nextEntrypoint, 'build', '--webpack'],
       { cwd, env, stdio: 'inherit' },
     )
     expect(logger.error).not.toHaveBeenCalled()
@@ -61,15 +66,15 @@ describe('vercel build migration guard', () => {
   it('fails closed without running next build when prisma migrate deploy fails', () => {
     const runCommand = vi.fn(() => 1)
     const logger = { log: vi.fn(), error: vi.fn() }
-    const env = { VERCEL: '1', VERCEL_ENV: 'production', DATABASE_URL: 'postgresql://placeholder' }
+    const env = { VERCEL: '1', VERCEL_ENV: 'production', CI: '1', DATABASE_URL: 'postgresql://placeholder' }
 
-    const exitCode = runVercelBuild({ env, cwd, platform: 'linux', runCommand, logger })
+    const exitCode = runVercelBuild({ env, cwd, runCommand, logger })
 
     expect(exitCode).toBe(1)
     expect(runCommand).toHaveBeenCalledTimes(1)
     expect(runCommand).toHaveBeenCalledWith(
-      path.join(cwd, 'node_modules', '.bin', 'prisma'),
-      ['migrate', 'deploy'],
+      process.execPath,
+      [prismaEntrypoint, 'migrate', 'deploy'],
       { cwd, env, stdio: 'inherit' },
     )
     expect(logger.error).toHaveBeenCalledWith(
@@ -77,12 +82,12 @@ describe('vercel build migration guard', () => {
     )
   })
 
-  it('fails closed without running commands when DATABASE_URL is missing in Vercel production builds', () => {
+  it('fails closed without running commands when DATABASE_URL is missing in Vercel cloud production builds', () => {
     const runCommand = vi.fn(() => 0)
     const logger = { log: vi.fn(), error: vi.fn() }
-    const env = { VERCEL: '1', VERCEL_ENV: 'production' }
+    const env = { VERCEL: '1', VERCEL_ENV: 'production', CI: '1' }
 
-    const exitCode = runVercelBuild({ env, cwd, platform: 'linux', runCommand, logger })
+    const exitCode = runVercelBuild({ env, cwd, runCommand, logger })
 
     expect(exitCode).toBe(1)
     expect(runCommand).not.toHaveBeenCalled()

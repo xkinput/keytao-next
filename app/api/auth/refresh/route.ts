@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { ReauthRequiredError, verifyToken, signToken } from '@/lib/auth'
 import { AUTH_SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/authErrorMessage'
+import { summarizeServerError } from '@/lib/serverErrorLog'
 import { prisma } from '@/lib/prisma'
 import { checkRateLimit } from '@/lib/rateLimit'
 
@@ -58,7 +59,7 @@ export async function POST(request: NextRequest) {
     if (err instanceof ReauthRequiredError) {
       return NextResponse.json({ error: 'reauth_required' }, { status: 401 })
     }
-    console.error('Refresh token error:', { route: '/api/auth/refresh', error: err })
+    console.error('Refresh token error:', { route: '/api/auth/refresh', error: summarizeServerError(err) })
     return NextResponse.json({ error: AUTH_SERVICE_UNAVAILABLE_MESSAGE }, { status: 503 })
   }
 }

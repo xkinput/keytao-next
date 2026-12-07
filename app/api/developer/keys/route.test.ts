@@ -46,7 +46,7 @@ vi.stubEnv('JWT_SECRET', jwtSecret)
 
 const { prisma } = await import('@/lib/prisma')
 const { headers } = await import('next/headers')
-const { getSession, signToken, verifyToken } = await import('@/lib/auth')
+const { AuthInfrastructureError, getSession, signToken, verifyToken } = await import('@/lib/auth')
 const { hashApiKey, verifyApiKey } = await import('@/lib/apiKeyAuth')
 const { decryptApiKey, encryptApiKey } = await import('@/lib/apiKeySecrets')
 const { checkRateLimit } = await import('@/lib/rateLimit')
@@ -183,9 +183,12 @@ describe('POST /api/auth/step-up', () => {
     expect(mockCompare).not.toHaveBeenCalled()
   })
 
-  it('fails closed with 503 and logs context when shared rate limiting is unavailable', async () => {
+  it('fails closed with 503 and sanitized log metadata when shared rate limiting is unavailable', async () => {
     fakeSession()
-    const limiterError = new Error('Limiter unavailable')
+    const limiterError = Object.assign(
+      new Error('Limiter unavailable for "prod_db_user" postgres://prod_db_user:top_secret_pw@db.internal/keytao'),
+      { name: 'PrismaClientKnownRequestError', code: 'P2010', meta: { code: '42P01' } },
+    )
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     mockConsumeRateLimit.mockRejectedValueOnce(limiterError)
 
@@ -196,19 +199,58 @@ describe('POST /api/auth/step-up', () => {
       expect(await response.json()).toEqual({ error: '服务暂时不可用，请稍后重试' })
       expect(consoleError).toHaveBeenCalledWith(
         'Step-up rate limit unavailable:',
-        { route: '/api/auth/step-up', operation: 'consume_user_limit', error: limiterError },
+        {
+          route: '/api/auth/step-up',
+          operation: 'consume_user_limit',
+          error: { name: 'PrismaClientKnownRequestError', code: 'P2010', sqlState: '42P01' },
+        },
       )
+      const logged = JSON.stringify(consoleError.mock.calls)
+      expect(logged).not.toContain('prod_db_user')
+      expect(logged).not.toContain('top_secret_pw')
       expect(mockCompare).not.toHaveBeenCalled()
     } finally {
       consoleError.mockRestore()
     }
   })
 
-  it('returns a clear 500 internal error when user lookup fails unexpectedly', async () => {
-    fakeSession()
-    const dbError = new Error('database failure')
+  it('returns 503 JSON with sanitized log metadata when session verification hits a DB outage', async () => {
+    const dbCause = Object.assign(
+      new Error('password authentication failed for user "prod_db_user" secret_pw_456'),
+      { name: 'DatabaseError', code: '28P01' },
+    )
+    mockGetSession.mockRejectedValueOnce(new AuthInfrastructureError('Authentication unavailable', { cause: dbCause }))
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
-    mockPrisma.user.findUnique.mockRejectedValueOnce(dbError)
+
+    try {
+      const response = await requestStepUp('current-password')
+
+      expect(response.status).toBe(503)
+      expect(await response.json()).toEqual({ error: '服务暂时不可用，请稍后重试' })
+      expect(consoleError).toHaveBeenCalledWith(
+        'Step-up auth unavailable:',
+        {
+          route: '/api/auth/step-up',
+          operation: 'get_session',
+          error: { name: 'AuthInfrastructureError', code: '28P01' },
+        },
+      )
+      const logged = JSON.stringify(consoleError.mock.calls)
+      expect(logged).not.toContain('prod_db_user')
+      expect(logged).not.toContain('secret_pw_456')
+      expect(mockConsumeRateLimit).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('returns 500 JSON with sanitized log metadata when session lookup throws an unexpected error', async () => {
+    const unexpectedError = Object.assign(
+      new Error('unexpected db error for "secret_user" secret_token_789'),
+      { name: 'Error', code: '08006' },
+    )
+    mockGetSession.mockRejectedValueOnce(unexpectedError)
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
 
     try {
       const response = await requestStepUp('current-password')
@@ -217,8 +259,43 @@ describe('POST /api/auth/step-up', () => {
       expect(await response.json()).toEqual({ error: '服务内部异常，请稍后重试' })
       expect(consoleError).toHaveBeenCalledWith(
         'Step-up error:',
-        { route: '/api/auth/step-up', error: dbError },
+        {
+          route: '/api/auth/step-up',
+          error: { name: 'Error', code: '08006' },
+        },
       )
+      const logged = JSON.stringify(consoleError.mock.calls)
+      expect(logged).not.toContain('secret_user')
+      expect(logged).not.toContain('secret_token_789')
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('returns a clear 500 internal error with sanitized log metadata when user lookup fails unexpectedly', async () => {
+    const fakeErr = Object.assign(
+      new Error('database failure for "sensitive_user" secret_pw_999'),
+      { name: 'PrismaClientKnownRequestError', code: 'P2022' },
+    )
+    fakeSession()
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockPrisma.user.findUnique.mockRejectedValueOnce(fakeErr)
+
+    try {
+      const response = await requestStepUp('current-password')
+
+      expect(response.status).toBe(500)
+      expect(await response.json()).toEqual({ error: '服务内部异常，请稍后重试' })
+      expect(consoleError).toHaveBeenCalledWith(
+        'Step-up error:',
+        {
+          route: '/api/auth/step-up',
+          error: { name: 'PrismaClientKnownRequestError', code: 'P2022' },
+        },
+      )
+      const logged = JSON.stringify(consoleError.mock.calls)
+      expect(logged).not.toContain('sensitive_user')
+      expect(logged).not.toContain('secret_pw_999')
     } finally {
       consoleError.mockRestore()
     }

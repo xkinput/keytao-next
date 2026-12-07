@@ -4,6 +4,7 @@ import { getUserLevelAndBadges } from '@/lib/userBadges'
 import { compare } from 'bcrypt'
 import { signToken } from '@/lib/auth'
 import { AUTH_INTERNAL_ERROR_MESSAGE, AUTH_SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/authErrorMessage'
+import { summarizeServerError } from '@/lib/serverErrorLog'
 import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { checkRateLimit } from '@/lib/rateLimit'
 import { consumeRateLimit, peekRateLimit, resetRateLimit } from '@/lib/sharedRateLimit'
@@ -18,7 +19,11 @@ function clientKey(request: NextRequest) {
 }
 
 function logRateLimitError(operation: string, error: unknown) {
-  console.error('Login rate limit unavailable:', { route: '/api/auth/login', operation, error })
+  console.error('Login rate limit unavailable:', {
+    route: '/api/auth/login',
+    operation,
+    error: summarizeServerError(error),
+  })
 }
 
 function rateLimitUnavailable() {
@@ -128,7 +133,7 @@ export async function POST(request: NextRequest) {
     if (error instanceof InvalidJsonBodyError || error instanceof RequestBodyTooLargeError) {
       return NextResponse.json({ error: error.message }, { status: error.status })
     }
-    console.error('Login error:', { route: '/api/auth/login', error })
+    console.error('Login error:', { route: '/api/auth/login', error: summarizeServerError(error) })
     return NextResponse.json(
       { error: AUTH_INTERNAL_ERROR_MESSAGE },
       { status: 500 }

@@ -59,8 +59,11 @@ it('limits registration to five attempts per IP each hour', async () => {
   expect(mocks.findUser).not.toHaveBeenCalled()
 })
 
-it('fails closed with a clear 503 message and logs context when the shared limiter is unavailable', async () => {
-  const limiterError = new Error('Limiter database unavailable')
+it('fails closed with a clear 503 message and logs sanitized error metadata when the shared limiter is unavailable', async () => {
+  const limiterError = Object.assign(
+    new Error('FATAL: password authentication failed for user "prod_db_user" postgres://prod_db_user:top_secret_pw@db.internal/keytao'),
+    { name: 'PrismaClientKnownRequestError', code: 'P2010', meta: { code: '42P01' } },
+  )
   const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
   mocks.consumeRateLimit.mockRejectedValueOnce(limiterError)
 
@@ -71,16 +74,26 @@ it('fails closed with a clear 503 message and logs context when the shared limit
     expect(await response.json()).toEqual({ error: '服务暂时不可用，请稍后重试' })
     expect(consoleError).toHaveBeenCalledWith(
       'Register rate limit unavailable:',
-      { route: '/api/auth/register', operation: 'consume_ip_limit', error: limiterError },
+      {
+        route: '/api/auth/register',
+        operation: 'consume_ip_limit',
+        error: { name: 'PrismaClientKnownRequestError', code: 'P2010', sqlState: '42P01' },
+      },
     )
+    const logged = JSON.stringify(consoleError.mock.calls)
+    expect(logged).not.toContain('prod_db_user')
+    expect(logged).not.toContain('top_secret_pw')
     expect(mocks.findUser).not.toHaveBeenCalled()
   } finally {
     consoleError.mockRestore()
   }
 })
 
-it('returns a clear 500 internal error when user creation throws unexpectedly', async () => {
-  const dbError = new Error('column does not exist')
+it('returns a clear 500 internal error with sanitized log metadata when user creation throws unexpectedly', async () => {
+  const dbError = Object.assign(
+    new Error('column does not exist for user "sensitive_user" secret_token_123'),
+    { name: 'PrismaClientKnownRequestError', code: 'P2022' },
+  )
   const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
   mocks.createUser.mockRejectedValueOnce(dbError)
 
@@ -91,8 +104,14 @@ it('returns a clear 500 internal error when user creation throws unexpectedly', 
     expect(await response.json()).toEqual({ error: '服务内部异常，请稍后重试' })
     expect(consoleError).toHaveBeenCalledWith(
       'Register error:',
-      { route: '/api/auth/register', error: dbError },
+      {
+        route: '/api/auth/register',
+        error: { name: 'PrismaClientKnownRequestError', code: 'P2022' },
+      },
     )
+    const logged = JSON.stringify(consoleError.mock.calls)
+    expect(logged).not.toContain('sensitive_user')
+    expect(logged).not.toContain('secret_token_123')
   } finally {
     consoleError.mockRestore()
   }

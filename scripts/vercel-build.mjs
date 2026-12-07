@@ -2,27 +2,33 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+const PRISMA_CLI_SEGMENTS = ['node_modules', 'prisma', 'build', 'index.js']
+const NEXT_CLI_SEGMENTS = ['node_modules', 'next', 'dist', 'bin', 'next']
+
 /**
- * Only run production database migrations during Vercel production builds.
- * Local builds, CI builds, and Vercel preview/development deployments must
- * never apply migrations against the production database.
+ * Only run production database migrations during Vercel cloud production builds.
+ * Local builds (including `vercel build --prod`, which does not set CI=1),
+ * non-Vercel CI builds, and Vercel preview/development deployments must never
+ * apply migrations against the production database.
  *
  * @param {Record<string, string | undefined>} [env]
  * @returns {boolean}
  */
 export function shouldRunProductionMigrations(env = process.env) {
-  return env.VERCEL === '1' && env.VERCEL_ENV === 'production'
+  return env.VERCEL === '1' && env.VERCEL_ENV === 'production' && env.CI === '1'
 }
 
 /**
- * @param {string} name
+ * Resolve a local JS CLI entrypoint so we can invoke it directly via
+ * `process.execPath` without `.cmd` wrappers or `shell: true` across
+ * macOS, Linux, and Windows.
+ *
  * @param {string} cwd
- * @param {NodeJS.Platform} platform
+ * @param {string[]} segments
  * @returns {string}
  */
-function resolveLocalBin(name, cwd, platform) {
-  const suffix = platform === 'win32' ? '.cmd' : ''
-  return path.join(cwd, 'node_modules', '.bin', `${name}${suffix}`)
+function resolveCliEntrypoint(cwd, segments) {
+  return path.join(cwd, ...segments)
 }
 
 /**
@@ -33,15 +39,16 @@ function resolveLocalBin(name, cwd, platform) {
  */
 function defaultRunCommand(command, args, options) {
   const result = spawnSync(command, args, options)
+  const label = args[0] ? path.basename(args[0]) : path.basename(command)
   if (result.error) {
-    console.error(`[build] Failed to execute ${path.basename(command)}:`, result.error.message)
+    console.error(`[build] Failed to execute ${label}:`, result.error.message)
     return 1
   }
   if (typeof result.status === 'number') {
     return result.status
   }
   if (result.signal) {
-    console.error(`[build] ${path.basename(command)} terminated by signal ${result.signal}`)
+    console.error(`[build] ${label} terminated by signal ${result.signal}`)
     return 1
   }
   return 1
@@ -51,7 +58,7 @@ function defaultRunCommand(command, args, options) {
  * @param {{
  *   env?: Record<string, string | undefined>
  *   cwd?: string
- *   platform?: NodeJS.Platform
+ *   nodeExecPath?: string
  *   runCommand?: (command: string, args: string[], options: { cwd: string; env: Record<string, string | undefined>; stdio: 'inherit' }) => number
  *   logger?: Pick<Console, 'log' | 'error'>
  * }} [options]
@@ -60,7 +67,7 @@ function defaultRunCommand(command, args, options) {
 export function runVercelBuild({
   env = process.env,
   cwd = process.cwd(),
-  platform = process.platform,
+  nodeExecPath = process.execPath,
   runCommand = defaultRunCommand,
   logger = console,
 } = {}) {
@@ -72,10 +79,10 @@ export function runVercelBuild({
       return 1
     }
 
-    logger.log('[build] Vercel production build detected; running prisma migrate deploy...')
+    logger.log('[build] Vercel cloud production build detected; running prisma migrate deploy...')
     const migrateExitCode = runCommand(
-      resolveLocalBin('prisma', cwd, platform),
-      ['migrate', 'deploy'],
+      nodeExecPath,
+      [resolveCliEntrypoint(cwd, PRISMA_CLI_SEGMENTS), 'migrate', 'deploy'],
       spawnOptions,
     )
     if (migrateExitCode !== 0) {
@@ -83,12 +90,14 @@ export function runVercelBuild({
       return migrateExitCode
     }
   } else {
-    logger.log(`[build] Skipping prisma migrate deploy (VERCEL=${env.VERCEL ?? 'unset'}, VERCEL_ENV=${env.VERCEL_ENV ?? 'unset'}).`)
+    logger.log(
+      `[build] Skipping prisma migrate deploy (VERCEL=${env.VERCEL ?? 'unset'}, VERCEL_ENV=${env.VERCEL_ENV ?? 'unset'}, CI=${env.CI ?? 'unset'}).`,
+    )
   }
 
   return runCommand(
-    resolveLocalBin('next', cwd, platform),
-    ['build', '--webpack'],
+    nodeExecPath,
+    [resolveCliEntrypoint(cwd, NEXT_CLI_SEGMENTS), 'build', '--webpack'],
     spawnOptions,
   )
 }
