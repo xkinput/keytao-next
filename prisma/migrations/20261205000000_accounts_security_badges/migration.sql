@@ -6,7 +6,7 @@ ALTER TABLE "api_keys" ADD COLUMN     "disabledReason" TEXT,
 ADD COLUMN     "enabledAt" TIMESTAMP(3);
 
 -- AlterTable
-ALTER TABLE "sponsors" ADD COLUMN     "userId" INTEGER;
+ALTER TABLE "sponsors" ADD COLUMN IF NOT EXISTS "userId" INTEGER;
 
 -- CreateTable
 CREATE TABLE "rate_limit_buckets" (
@@ -21,7 +21,17 @@ CREATE TABLE "rate_limit_buckets" (
 CREATE INDEX "rate_limit_buckets_windowStart_idx" ON "rate_limit_buckets"("windowStart");
 
 -- CreateIndex
-CREATE INDEX "sponsors_userId_idx" ON "sponsors"("userId");
+CREATE INDEX IF NOT EXISTS "sponsors_userId_idx" ON "sponsors"("userId");
 
 -- AddForeignKey
-ALTER TABLE "sponsors" ADD CONSTRAINT "sponsors_userId_fkey" FOREIGN KEY ("userId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'sponsors_userId_fkey' AND conrelid = '"sponsors"'::regclass
+  ) THEN
+    ALTER TABLE "sponsors" ADD CONSTRAINT "sponsors_userId_fkey"
+      FOREIGN KEY ("userId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+  END IF;
+END;
+$$;
