@@ -177,21 +177,52 @@ describe('login', () => {
   })
 
   it.each([
-    ['IP consumption', () => mocks.consumeRateLimit.mockRejectedValueOnce(unavailable)],
-    ['account peek', () => mocks.peekRateLimit.mockRejectedValueOnce(unavailable)],
-    ['failure consumption', () => mocks.consumeRateLimit.mockResolvedValueOnce({ allowed: true, retryAfterMs: 0, count: 1 })
+    ['IP consumption', 'consume_ip_limit', () => mocks.consumeRateLimit.mockRejectedValueOnce(unavailable)],
+    ['account peek', 'peek_account_limit', () => mocks.peekRateLimit.mockRejectedValueOnce(unavailable)],
+    ['failure consumption', 'consume_account_limit', () => mocks.consumeRateLimit.mockResolvedValueOnce({ allowed: true, retryAfterMs: 0, count: 1 })
       .mockRejectedValueOnce(unavailable)],
-    ['account reset', () => {
+    ['account reset', 'reset_account_limit', () => {
       mocks.compare.mockResolvedValue(true)
       mocks.resetRateLimit.mockRejectedValueOnce(unavailable)
     }],
-  ] as const)('fails closed when %s fails', async (_operation, reject) => {
+  ] as const)('fails closed with a clear 503 message and logs context when %s fails', async (_operationLabel, operation, reject) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     mocks.findFirst.mockResolvedValue(account)
     reject()
 
-    expect((await login()).status).toBe(503)
-    expect(mocks.signToken).not.toHaveBeenCalled()
-    expect(mocks.getUserLevelAndBadges).not.toHaveBeenCalled()
+    try {
+      const response = await login()
+
+      expect(response.status).toBe(503)
+      expect(await response.json()).toEqual({ error: '服务暂时不可用，请稍后重试' })
+      expect(consoleError).toHaveBeenCalledWith(
+        'Login rate limit unavailable:',
+        { route: '/api/auth/login', operation, error: unavailable },
+      )
+      expect(mocks.signToken).not.toHaveBeenCalled()
+      expect(mocks.getUserLevelAndBadges).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('returns a clear 500 internal error on unexpected database failure', async () => {
+    const dbError = new Error('database failure')
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.findFirst.mockRejectedValueOnce(dbError)
+
+    try {
+      const response = await login()
+
+      expect(response.status).toBe(500)
+      expect(await response.json()).toEqual({ error: '服务内部异常，请稍后重试' })
+      expect(consoleError).toHaveBeenCalledWith(
+        'Login error:',
+        { route: '/api/auth/login', error: dbError },
+      )
+    } finally {
+      consoleError.mockRestore()
+    }
   })
 
   it('rejects a JSON body over 4 KiB before looking up a user', async () => {

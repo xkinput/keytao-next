@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { getUserLevelAndBadges } from '@/lib/userBadges'
 import { compare } from 'bcrypt'
 import { signToken } from '@/lib/auth'
+import { AUTH_INTERNAL_ERROR_MESSAGE, AUTH_SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/authErrorMessage'
 import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { checkRateLimit } from '@/lib/rateLimit'
 import { consumeRateLimit, peekRateLimit, resetRateLimit } from '@/lib/sharedRateLimit'
@@ -16,8 +17,12 @@ function clientKey(request: NextRequest) {
   return forwardedFor || request.headers.get('x-real-ip')?.trim() || 'unknown'
 }
 
+function logRateLimitError(operation: string, error: unknown) {
+  console.error('Login rate limit unavailable:', { route: '/api/auth/login', operation, error })
+}
+
 function rateLimitUnavailable() {
-  return NextResponse.json({ error: '登录失败' }, { status: 503 })
+  return NextResponse.json({ error: AUTH_SERVICE_UNAVAILABLE_MESSAGE }, { status: 503 })
 }
 
 function accountRateLimited(retryAfterMs: number) {
@@ -31,7 +36,10 @@ export async function POST(request: NextRequest) {
   try {
     const ip = clientKey(request)
     const burstLimit = checkRateLimit(`auth:login:${ip}`)
-    const ipLimit = await consumeRateLimit(`login:ip:${ip}`, { limit: 30, windowMs: 10 * 60 * 1000 }).catch(() => null)
+    const ipLimit = await consumeRateLimit(`login:ip:${ip}`, { limit: 30, windowMs: 10 * 60 * 1000 }).catch((error: unknown) => {
+      logRateLimitError('consume_ip_limit', error)
+      return null
+    })
     if (!ipLimit) return rateLimitUnavailable()
     if (!burstLimit.allowed || !ipLimit.allowed) {
       const retryAfterMs = Math.max(burstLimit.retryAfterMs, ipLimit.retryAfterMs)
@@ -59,7 +67,10 @@ export async function POST(request: NextRequest) {
 
     const normalizedName = name.trim().normalize('NFKC')
     const accountKey = `login:fail:${normalizedName}`
-    const accountLimit = await peekRateLimit(accountKey, ACCOUNT_LIMIT).catch(() => null)
+    const accountLimit = await peekRateLimit(accountKey, ACCOUNT_LIMIT).catch((error: unknown) => {
+      logRateLimitError('peek_account_limit', error)
+      return null
+    })
     if (!accountLimit) return rateLimitUnavailable()
     if (!accountLimit.allowed) return accountRateLimited(accountLimit.retryAfterMs)
 
@@ -71,7 +82,10 @@ export async function POST(request: NextRequest) {
 
     const valid = await compare(password, user?.password || DUMMY_PASSWORD_HASH)
     if (!user?.password || !valid) {
-      const failureLimit = await consumeRateLimit(accountKey, ACCOUNT_LIMIT).catch(() => null)
+      const failureLimit = await consumeRateLimit(accountKey, ACCOUNT_LIMIT).catch((error: unknown) => {
+        logRateLimitError('consume_account_limit', error)
+        return null
+      })
       if (!failureLimit) return rateLimitUnavailable()
       if (!failureLimit.allowed) return accountRateLimited(failureLimit.retryAfterMs)
       return NextResponse.json(INVALID_CREDENTIALS, { status: 401 })
@@ -84,7 +98,13 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const reset = await resetRateLimit(accountKey).then(() => true, () => false)
+    const reset = await resetRateLimit(accountKey).then(
+      () => true,
+      (error: unknown) => {
+        logRateLimitError('reset_account_limit', error)
+        return false
+      }
+    )
     if (!reset) return rateLimitUnavailable()
 
     const token = await signToken({
@@ -108,9 +128,9 @@ export async function POST(request: NextRequest) {
     if (error instanceof InvalidJsonBodyError || error instanceof RequestBodyTooLargeError) {
       return NextResponse.json({ error: error.message }, { status: error.status })
     }
-    console.error('Login error:', error)
+    console.error('Login error:', { route: '/api/auth/login', error })
     return NextResponse.json(
-      { error: '登录失败' },
+      { error: AUTH_INTERNAL_ERROR_MESSAGE },
       { status: 500 }
     )
   }

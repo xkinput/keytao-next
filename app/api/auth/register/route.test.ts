@@ -59,11 +59,43 @@ it('limits registration to five attempts per IP each hour', async () => {
   expect(mocks.findUser).not.toHaveBeenCalled()
 })
 
-it('fails closed when the shared limiter is unavailable', async () => {
-  mocks.consumeRateLimit.mockRejectedValueOnce(new Error('Limiter database unavailable'))
+it('fails closed with a clear 503 message and logs context when the shared limiter is unavailable', async () => {
+  const limiterError = new Error('Limiter database unavailable')
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+  mocks.consumeRateLimit.mockRejectedValueOnce(limiterError)
 
-  expect((await register()).status).toBe(503)
-  expect(mocks.findUser).not.toHaveBeenCalled()
+  try {
+    const response = await register()
+
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: '服务暂时不可用，请稍后重试' })
+    expect(consoleError).toHaveBeenCalledWith(
+      'Register rate limit unavailable:',
+      { route: '/api/auth/register', operation: 'consume_ip_limit', error: limiterError },
+    )
+    expect(mocks.findUser).not.toHaveBeenCalled()
+  } finally {
+    consoleError.mockRestore()
+  }
+})
+
+it('returns a clear 500 internal error when user creation throws unexpectedly', async () => {
+  const dbError = new Error('column does not exist')
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+  mocks.createUser.mockRejectedValueOnce(dbError)
+
+  try {
+    const response = await register()
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: '服务内部异常，请稍后重试' })
+    expect(consoleError).toHaveBeenCalledWith(
+      'Register error:',
+      { route: '/api/auth/register', error: dbError },
+    )
+  } finally {
+    consoleError.mockRestore()
+  }
 })
 
 it('rejects registration bodies above 4 KiB before the user lookup', async () => {

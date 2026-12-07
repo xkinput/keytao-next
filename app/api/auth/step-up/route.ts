@@ -1,6 +1,7 @@
 import bcrypt from 'bcrypt'
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
+import { AUTH_INTERNAL_ERROR_MESSAGE, AUTH_SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/authErrorMessage'
 import { InvalidJsonBodyError, RequestBodyTooLargeError, readLimitedJson } from '@/lib/limitedJsonBody'
 import { prisma } from '@/lib/prisma'
 import { consumeRateLimit } from '@/lib/sharedRateLimit'
@@ -12,9 +13,12 @@ export async function POST(request: NextRequest) {
   const session = await getSession()
   if (!session) return NextResponse.json({ error: '未登录' }, { status: 401 })
 
-  const rateLimit = await consumeRateLimit(`stepup:${session.id}`, STEP_UP_LIMIT).catch(() => null)
+  const rateLimit = await consumeRateLimit(`stepup:${session.id}`, STEP_UP_LIMIT).catch((error: unknown) => {
+    console.error('Step-up rate limit unavailable:', { route: '/api/auth/step-up', operation: 'consume_user_limit', error })
+    return null
+  })
   if (!rateLimit) {
-    return NextResponse.json({ error: '服务器内部错误' }, { status: 503 })
+    return NextResponse.json({ error: AUTH_SERVICE_UNAVAILABLE_MESSAGE }, { status: 503 })
   }
   const { allowed, retryAfterMs } = rateLimit
   if (!allowed) {
@@ -50,6 +54,7 @@ export async function POST(request: NextRequest) {
     if (error instanceof InvalidJsonBodyError || error instanceof RequestBodyTooLargeError) {
       return NextResponse.json({ error: error.message }, { status: error.status })
     }
-    throw error
+    console.error('Step-up error:', { route: '/api/auth/step-up', error })
+    return NextResponse.json({ error: AUTH_INTERNAL_ERROR_MESSAGE }, { status: 500 })
   }
 }

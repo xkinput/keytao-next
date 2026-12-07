@@ -183,14 +183,45 @@ describe('POST /api/auth/step-up', () => {
     expect(mockCompare).not.toHaveBeenCalled()
   })
 
-  it('fails closed with 503 when shared rate limiting is unavailable', async () => {
+  it('fails closed with 503 and logs context when shared rate limiting is unavailable', async () => {
     fakeSession()
-    mockConsumeRateLimit.mockRejectedValueOnce(new Error('Limiter unavailable'))
+    const limiterError = new Error('Limiter unavailable')
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockConsumeRateLimit.mockRejectedValueOnce(limiterError)
 
-    const response = await requestStepUp('current-password')
+    try {
+      const response = await requestStepUp('current-password')
 
-    expect(response.status).toBe(503)
-    expect(mockCompare).not.toHaveBeenCalled()
+      expect(response.status).toBe(503)
+      expect(await response.json()).toEqual({ error: '服务暂时不可用，请稍后重试' })
+      expect(consoleError).toHaveBeenCalledWith(
+        'Step-up rate limit unavailable:',
+        { route: '/api/auth/step-up', operation: 'consume_user_limit', error: limiterError },
+      )
+      expect(mockCompare).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('returns a clear 500 internal error when user lookup fails unexpectedly', async () => {
+    fakeSession()
+    const dbError = new Error('database failure')
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockPrisma.user.findUnique.mockRejectedValueOnce(dbError)
+
+    try {
+      const response = await requestStepUp('current-password')
+
+      expect(response.status).toBe(500)
+      expect(await response.json()).toEqual({ error: '服务内部异常，请稍后重试' })
+      expect(consoleError).toHaveBeenCalledWith(
+        'Step-up error:',
+        { route: '/api/auth/step-up', error: dbError },
+      )
+    } finally {
+      consoleError.mockRestore()
+    }
   })
 
   it('requires a session and limits the body to 2 KiB', async () => {

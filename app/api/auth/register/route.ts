@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { hashSync, genSaltSync } from 'bcrypt'
 import { hasForbiddenNicknameCharacters, MAX_EMAIL_LENGTH, MAX_NICKNAME_LENGTH, signToken, validatePassword } from '@/lib/auth'
+import { AUTH_INTERNAL_ERROR_MESSAGE, AUTH_SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/authErrorMessage'
 import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { consumeRateLimit } from '@/lib/sharedRateLimit'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
@@ -15,8 +16,11 @@ function clientKey(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const limit = await consumeRateLimit(`register:ip:${clientKey(request)}`, { limit: 5, windowMs: 60 * 60 * 1000 }).catch(() => null)
-    if (!limit) return NextResponse.json({ error: '注册失败' }, { status: 503 })
+    const limit = await consumeRateLimit(`register:ip:${clientKey(request)}`, { limit: 5, windowMs: 60 * 60 * 1000 }).catch((error: unknown) => {
+      console.error('Register rate limit unavailable:', { route: '/api/auth/register', operation: 'consume_ip_limit', error })
+      return null
+    })
+    if (!limit) return NextResponse.json({ error: AUTH_SERVICE_UNAVAILABLE_MESSAGE }, { status: 503 })
     const { allowed, retryAfterMs } = limit
     if (!allowed) {
       return NextResponse.json(
@@ -146,9 +150,9 @@ export async function POST(request: NextRequest) {
     if (error instanceof InvalidJsonBodyError || error instanceof RequestBodyTooLargeError) {
       return NextResponse.json({ error: error.message }, { status: error.status })
     }
-    console.error('Register error:', error)
+    console.error('Register error:', { route: '/api/auth/register', error })
     return NextResponse.json(
-      { error: '注册失败' },
+      { error: AUTH_INTERNAL_ERROR_MESSAGE },
       { status: 500 }
     )
   }

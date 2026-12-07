@@ -7,7 +7,7 @@
     "generate:flykey-practice": "node scripts/generate-keytao-flykey-practice.mjs",
     "dev": "pnpm run prepare:librime-wasm && next dev --webpack",
     "prebuild": "pnpm run prepare:librime-wasm",
-    "build": "next build --webpack",
+    "build": "node scripts/vercel-build.mjs",
     "start": "next start",
     "lint": "eslint",
     "postinstall": "prisma generate",

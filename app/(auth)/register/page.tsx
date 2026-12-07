@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Card, CardHeader, CardBody, CardFooter, Input, Button, Divider } from '@/lib/heroui-compat'
 import { useAuthStore } from '@/lib/store/auth'
+import { formatAuthErrorMessage } from '@/lib/authErrorMessage'
 import { apiRequest } from '@/lib/hooks/useSWR'
 
 interface AdminCheckResponse {
@@ -77,8 +78,7 @@ export default function RegisterPage() {
       router.push('/')
       router.refresh()
     } catch (err: unknown) {
-      const error = err as { info?: { error?: string }; status?: number }
-      setError(error.info?.error || '注册失败')
+      setError(formatAuthErrorMessage(err, '注册失败'))
     } finally {
       setLoading(false)
     }
