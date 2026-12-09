@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
-import { splitBatchDescription } from '@/lib/batchDescription'
+import { creatorText, splitBatchDescription } from '@/lib/batchDescription'
 import { countBatchItems, getAdminBatchStatus } from '@/lib/batchPublished'
 import { batchSyncStatusSelect } from '@/lib/batchReviewSummary'
 import { checkIsAdmin } from '@/lib/adminAuth'
@@ -193,7 +193,7 @@ export async function PATCH(
     const body = await request.json()
     const { description } = body
     // Only the creator's text is renamed and limited; the admin adjustment log stays at the end.
-    const userText = typeof description === 'string' ? splitBatchDescription(description).userText.trim() : ''
+    const userText = typeof description === 'string' ? creatorText(description) : ''
 
     if (userText.length === 0 || userText.length > 200) {
       return NextResponse.json({ error: '批次名称不能为空' }, { status: 400 })

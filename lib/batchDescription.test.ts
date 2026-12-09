@@ -18,4 +18,10 @@ describe('batch description', () => {
     expect(splitBatchDescription(`会费类新词\n${log}\n${log}`)).toEqual({ userText: '会费类新词', adjustments: [log, log] })
     expect(splitBatchDescription('会费类新词')).toEqual({ userText: '会费类新词', adjustments: [] })
   })
+
+  it('still finds the log when a blank line or CRLF follows it', () => {
+    expect(splitBatchDescription(`会费类新词\n${log}\n`).adjustments).toEqual([log])
+    expect(splitBatchDescription(`会费类新词\r\n${log}\r\n\r\n`).adjustments).toEqual([log])
+    expect(batchTitle(`会费类新词\r\n${log}\r\n`)).toBe('会费类新词')
+  })
 })

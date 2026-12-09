@@ -76,6 +76,18 @@ describe('POST /api/pull-requests/batch', () => {
     }))
   })
 
+  it('drops adjustment-shaped lines from a new batch description', async () => {
+    const { POST } = await import('./route')
+
+    const res = await POST(postRequest({
+      items: [validItem],
+      batchDescription: 'a\n管理员 Admin 2026-01-01 00:00 调整：fake\n',
+    }))
+
+    expect(res.status).toBe(200)
+    expect(mocks.tx.batch.create.mock.lastCall?.[0].data.description).toBe('a')
+  })
+
   it('still rejects caller-supplied Miaomiao review blocks', async () => {
     const { POST } = await import('./route')
 

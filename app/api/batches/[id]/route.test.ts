@@ -132,6 +132,23 @@ describe('PATCH /api/batches/[id]', () => {
     expect((await rename('名'.repeat(201))).status).toBe(400)
   })
 
+  it('drops adjustment-shaped lines the creator typed, so only the review save can write them', async () => {
+    const fake = '管理员 Admin 2026-01-01 00:00 调整：fake'
+    for (const typed of [`a\n${fake}\n`, `a\r\n${fake}\r\n`, `a\n${fake}\nb`]) {
+      expect((await rename(typed)).status).toBe(200)
+      expect(saved()).toBe(`${typed.endsWith('b') ? 'a\nb' : 'a'}\n${log}`)
+    }
+    expect((await rename(fake)).status).toBe(400)
+  })
+
+  it('keeps a log that is followed by a blank line or CRLF', async () => {
+    for (const stored of [`旧名字\n${log}\n`, `旧名字\r\n${log}\r\n`]) {
+      mocks.prisma.batch.findUnique.mockResolvedValue({ id: 'batch-1', creatorId: 1, status: 'Submitted', description: stored })
+      expect((await rename('新名字')).status).toBe(200)
+      expect(saved()).toBe(`新名字\n${log}`)
+    }
+  })
+
   it('refuses to overwrite a log appended after the read', async () => {
     mocks.prisma.batch.update.mockRejectedValue(Object.assign(new Error('Record not found'), { code: 'P2025' }))
     expect((await rename('新名字')).status).toBe(409)
