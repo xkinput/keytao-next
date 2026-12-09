@@ -33,8 +33,7 @@ import type { PhraseType } from '@/lib/constants/phraseTypes'
 import type { BatchAiReviewItem } from '@/lib/types/batchAiReview'
 import type { BatchReviewTier } from '@/lib/services/batchAiReviewService'
 import { chunkAiReviewTargets } from '@/lib/services/aiReviewChunks'
-import type { ChainReorderTarget } from '@/lib/services/suggestedOrderService'
-import BatchItemEditor, { type SavedEdits } from './BatchItemEditor'
+import { useBatchItemEdits, type SavedEdits } from './BatchItemEdits'
 
 type ReviewDecision = 'Approved' | 'Rejected'
 
@@ -141,14 +140,11 @@ interface BulkReviewTarget {
   expectedContentVersion: number
 }
 
-type PendingDecision = ReviewDecision | 'BulkApproved' | 'ApplyOrder' | 'Reorder'
+type PendingDecision = ReviewDecision | 'BulkApproved' | 'ApplyOrder'
 type QueuedReview =
   | { itemIds: [number]; decision: ReviewDecision; word: string; reason?: string }
   | { itemIds: number[]; decision: 'Approved'; bulk: true }
   | { itemIds: [number]; order: NonNullable<BatchAiReviewItem['suggestedOrder']> }
-  | { itemIds: [number]; order: { code: string; type: string }; reorder: {
-      target: ChainReorderTarget; resolve: (saved: SavedOrder) => void; reject: (error: unknown) => void
-    } }
 
 type SavedItemReview = Pick<PullRequest, 'id' | 'status' | 'reviewNotes'> &
   Partial<Pick<PullRequest, 'weight' | 'remark' | 'reviewFresh' | '_count'>>
@@ -302,7 +298,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
   const [finalizationError, setFinalizationError] = useState<{ key: string; message: string } | null>(null)
   const [finalizing, setFinalizing] = useState(false)
   const [checkingTarget, setCheckingTarget] = useState<number | { current: number; total: number; stopping?: boolean } | null>(null)
-  const [editing, setEditing] = useState(false)
+  const [previewKey, setPreviewKey] = useState(0)
   const stopMiaoReview = useRef(false)
   const { openAlert } = useUIStore()
 
@@ -316,7 +312,11 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
   if (batchDataForReview && !reviewSnapshot) {
     setReviewSnapshot(new Map(batchDataForReview.pullRequests.map(item => [item.id, { item }])))
   }
-  const reviewBusy = savingReviews || finalizing || checkingTarget !== null || editing
+  const edits = useBatchItemEdits({
+    batchId: resolvedParams.id, contentVersion: batchDataForReview?.contentVersion ?? 0,
+    rows: batchDataForReview?.pullRequests, enabled: batchDataForReview?.status === 'Submitted',
+  })
+  const reviewBusy = savingReviews || finalizing || checkingTarget !== null || edits.dirty || edits.busy
   const miaoProgress = typeof checkingTarget === 'object' ? checkingTarget : null
   const activeReview = reviewTarget && reviewTarget.batchId === resolvedParams.id ? reviewTarget : null
   const contentVersion = batchDataForReview?.contentVersion
@@ -396,12 +396,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
           const expectedContentVersion = queue.nextVersion
           const endpoint = `/api/admin/batches/${queue.batchId}/items`
           let saved
-          if ('reorder' in entry) {
-            saved = await apiRequest<SavedOrder>(`/api/batches/${queue.batchId}/reorder`, {
-              method: 'POST',
-              body: { ...entry.order, movedPrId: itemIds[0], ...entry.reorder.target, expectedContentVersion },
-            })
-          } else if ('order' in entry) {
+          if ('order' in entry) {
             saved = await apiRequest<SavedOrder>(
               `${endpoint}/${itemIds[0]}/apply-order`,
               { method: 'POST', body: { chainDigest: entry.order.chainDigest, expectedContentVersion } },
@@ -436,15 +431,10 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
               if (!('order' in entry)) return { ...item, status: reviewed.status, reviewNotes: reviewed.reviewNotes }
               const order = item.aiReview?.suggestedOrder
               const clearOrder = order?.code === entry.order.code && order.type === entry.order.type
-              const staleReview = 'reorder' in entry && reviewed.reviewFresh === false
               return {
                 ...item, ...reviewed,
                 ...(clearOrder ? { suggestedOrderApplicable: false } : {}),
-                ...(item.aiReview && (clearOrder || staleReview) ? { aiReview: {
-                  ...item.aiReview,
-                  ...(clearOrder ? { suggestedOrder: undefined } : {}),
-                  ...(staleReview ? { reviewDigestMatches: false } : {}),
-                } } : {}),
+                ...(item.aiReview && clearOrder ? { aiReview: { ...item.aiReview, suggestedOrder: undefined } } : {}),
               }
             })
             const batch = {
@@ -487,7 +477,6 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
             delete next[itemIds[0]]
             return next
           })
-          if ('reorder' in entry && 'items' in saved) entry.reorder.resolve(saved)
         }
         await syncReviewDetails(queue.reviewerId)
       } while (queue.entries.length)
@@ -511,12 +500,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
           ? ineligibleIds ? `${ineligibleIds.length} 条词条不满足批量放行条件` : message
           : `「${failed.word}」${message}`
         toast.error(`${label}${remaining.length ? `，另有 ${remaining.length} 条未保存` : ''}`)
-        const failedReorders = queue.entries.filter(entry => 'reorder' in entry)
-        await Promise.all([
-          syncReviewDetails(queue.reviewerId).catch(() => setReviewSyncError(true)),
-          failedReorders.length ? refreshPreview() : undefined,
-        ])
-        for (const entry of failedReorders) entry.reorder.reject(err)
+        await syncReviewDetails(queue.reviewerId).catch(() => setReviewSyncError(true))
       } else {
         setReviewSyncError(true)
       }
@@ -528,6 +512,8 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
   }
 
   const enqueueReviews = (batchId: string, expectedContentVersion: number, entry: QueuedReview) => {
+    // A decision bumps the batch version and would make the staged edits unsavable.
+    if (edits.dirty || edits.busy) return '请先保存或放弃修改'
     const reviewerId = useAuthStore.getState().user?.id
     const currentQueue = reviewQueue.current
     if (!reviewerId || batchId !== batchDataForReview?.id ||
@@ -543,10 +529,6 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
       queued.order.code === entry.order.code && queued.order.type === entry.order.type)) {
       return '有词条的审核结果正在保存'
     }
-    if (!('order' in entry) && currentQueue?.entries.some(queued => 'reorder' in queued && entry.itemIds.some(id => {
-      const item = pullRequestById.get(id)
-      return item && (item.code ?? item.phrase?.code) === queued.order.code && (item.type ?? 'Phrase') === queued.order.type
-    }))) return '有词条的排序正在保存'
 
     const queue: ItemReviewQueue = currentQueue ?? {
       reviewerId, batchId, nextVersion: batchDataForReview.contentVersion, entries: [],
@@ -555,7 +537,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
     setPendingDecisions(current => {
       const next = { ...current }
       for (const id of entry.itemIds) {
-        next[id] = 'reorder' in entry ? 'Reorder' : 'order' in entry ? 'ApplyOrder' : 'bulk' in entry ? 'BulkApproved' : entry.decision
+        next[id] = 'order' in entry ? 'ApplyOrder' : 'bulk' in entry ? 'BulkApproved' : entry.decision
       }
       return next
     })
@@ -784,11 +766,11 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
     const savedKey = `${resolvedParams.id}:${saved.contentVersion}`
     attemptedFinalization.current = savedKey
     setFinalizationError(current => current && { ...current, key: savedKey })
-    // Refetch before closing the editor: the review diff pins the layout it first renders.
     const [latest] = await Promise.all([mutate().catch(() => undefined), refreshPreview()])
     if (latest) setReviewSnapshot(snapshot => snapshot && withReviewSnapshotItems(snapshot, latest.batch, ids))
     else setReviewSyncError(true)
-    setEditing(false)
+    // The review diff pins the layout it first renders; remount it to show the saved codes.
+    setPreviewKey(key => key + 1)
     toast.success(`已保存 ${ids.size} 条修改`)
   }
 
@@ -835,23 +817,6 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
     const snapshot = reviewSnapshot.get(item.id)?.item
     return !!snapshot && changedReviewContent(snapshot, item)
   }
-  const canReorderItem = (id: number) => {
-    const item = pullRequestById.get(id)
-    return !!item && !item.appliedAt && item.action !== 'Delete' && !isStaleItem(item)
-  }
-  const handleReorder = (code: string, type: string, movedPrId: number, target: ChainReorderTarget) =>
-    new Promise<SavedOrder>((resolve, reject) => {
-      const failure = error || reviewSyncError || activeReview || bulkReviewTarget || !canReorderItem(movedPrId) ||
-        (typeof target.beforePrId === 'number' && !canReorderItem(target.beforePrId))
-        ? '批次正在同步或状态已变化，请重试'
-        : enqueueReviews(batchData.id, batchData.contentVersion, {
-          itemIds: [movedPrId], order: { code, type }, reorder: { target, resolve, reject },
-        })
-      if (failure) {
-        toast.error(failure)
-        reject(new Error(failure))
-      }
-    })
   const bulkItemIds = showBulkReview ? batchData.pullRequests.filter(item => {
     return item.status === 'Pending' && !item.appliedAt && item.aiReview?.tier === 'safe' &&
       item.aiReview.reviewDigestMatches && !pendingDecisions[item.id] &&
@@ -859,7 +824,8 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
       !rejectedGroupIds.has(item.id) && !isStaleItem(item)
   }).slice(0, 500).map(pr => pr.id) : []
   const queuedBulkCount = Object.values(pendingDecisions).filter(decision => decision === 'BulkApproved').length
-  const canQueueBulkReview = !error && !reviewSyncError && !finalizing && checkingTarget === null && !activeReview && !queuedBulkCount
+  const canQueueBulkReview = !error && !reviewSyncError && !finalizing && checkingTarget === null && !activeReview && !queuedBulkCount &&
+    !edits.dirty && !edits.busy
   const bulkReviewOutdated = bulkReviewTarget && (
     !canQueueBulkReview ||
     bulkReviewTarget.expectedContentVersion < (batch.reviewedFromContentVersion ?? batchData.contentVersion) ||
@@ -900,7 +866,8 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
     const itemId = item.id
     const word = item.word ?? item.phrase?.word ?? '词条'
     const pendingDecision = pendingDecisions[itemId]
-    const busyWithoutStale = finalizing || checkingTarget !== null || !!activeReview || !!pendingDecision || !!error || reviewSyncError
+    const busyWithoutStale = finalizing || checkingTarget !== null || !!activeReview || !!pendingDecision || !!error || reviewSyncError ||
+      edits.dirty || edits.busy
     const busy = stale || busyWithoutStale
     const selectedItem = selectedItemId === itemId && (tierFilter === 'all' || tierFilter === (item.aiReview?.tier ?? 'look'))
     const order = item.suggestedOrderApplicable ? item.aiReview?.suggestedOrder : undefined
@@ -992,7 +959,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
     const actionable = canReview && !item.appliedAt
     const selected = actionable && selectedItemId === itemId && (tierFilter === 'all' || tierFilter === tier)
     return (
-      <div role="group" aria-label={`审核词条「${item.word ?? item.phrase?.word ?? '词条'}」`}
+      <div role="group" aria-label={`审核词条「${item.word ?? item.phrase?.word ?? '词条'}」`} {...edits.dropProps(itemId)}
         tabIndex={actionable ? -1 : undefined}
         data-review-item={itemId}
         data-review-pending={actionable && awaitingReview(item) && !pendingDecisions[itemId] && !stale}
@@ -1002,7 +969,13 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
         className={`rounded-md ${selected ? 'ring-2 ring-inset ring-primary' : ''}`}>
         <ItemReviewDetail item={item} reviewing={canReview} rejectedReason={rejectedReason}
           waitingOnDependencies={item.status === 'Approved' && !item.appliedAt && dependencyPendingIds.has(itemId)}
-          actions={renderReviewActions(item, stale, rejectWhileStale)} />
+          actions={(
+            <div className="flex items-center gap-0.5 max-sm:flex-wrap">
+              {latest && edits.handles(itemId, latest.word ?? latest.phrase?.word ?? '词条')}
+              {renderReviewActions(item, stale, rejectWhileStale)}
+            </div>
+          )} />
+        {latest && edits.fields(latest)}
       </div>
     )
   }
@@ -1102,16 +1075,6 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
                       停止复审
                     </Button>
                   )}
-                  {canReview && (
-                    <Button
-                      variant="flat"
-                      size="sm"
-                      isDisabled={reviewBusy || !!activeReview || !!bulkReviewTarget || !!error || reviewSyncError}
-                      onPress={() => setEditing(true)}
-                    >
-                      编辑词条
-                    </Button>
-                  )}
                   <Button
                     variant="flat"
                     size="sm"
@@ -1126,25 +1089,25 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
           </Card>
         </div>
 
-        {editing && canReview ? (
-          <div className="mb-6">
-            <BatchItemEditor key={batchData.contentVersion} batchId={batchData.id} contentVersion={batchData.contentVersion}
-              rows={batchData.pullRequests} onSaved={handleEditsSaved} onCancel={() => setEditing(false)}
-              onRefresh={async () => { await mutate().catch(() => setReviewSyncError(true)) }} />
-          </div>
-        ) : <>
         {canReview && (
-          <div className="sticky top-16 z-20 mb-4 rounded-lg border border-default-200 bg-background px-3 py-2 max-sm:flex max-sm:px-1.5 max-sm:py-0">
+          <div className="sticky top-16 z-20 mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default-200 bg-background px-3 py-2 max-sm:px-1.5 max-sm:py-0">
             <Button size="sm" variant="flat" color="primary" className="max-sm:h-[22px] max-sm:min-h-0 max-sm:px-2 max-sm:text-xs" aria-keyshortcuts="Alt+J"
               title="Alt+J / Alt+K" startContent={<IconArrowDown className="size-4" aria-hidden="true" />}
               onPress={() => jumpToReviewItem(1)}
               isDisabled={!hasVisibleReviewItem}>
               下一个待审词条
             </Button>
+            {edits.toolbar({
+              onSaved: handleEditsSaved,
+              onRefresh: async () => {
+                await Promise.all([mutate().catch(() => setReviewSyncError(true)), refreshPreview()])
+                setPreviewKey(key => key + 1)
+              },
+            })}
           </div>
         )}
         <div ref={reviewPanel} className="space-y-6 mb-6">
-          <BatchPreview batchId={resolvedParams.id}
+          <BatchPreview key={previewKey} batchId={resolvedParams.id}
             reviewing expectedContentVersion={batchData.contentVersion}
             reviewedFromContentVersion={canReview ? batch.reviewedFromContentVersion : undefined}
             reviewCounts={canReview ? {
@@ -1153,7 +1116,6 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
             } : undefined}
             onNewerReviewPreview={refreshReviewDetails}
             reviewItems={reviewItems} renderReviewItem={renderReviewItem}
-            onReorder={canReview ? handleReorder : undefined} canReorderItem={canReorderItem}
             getReviewWeight={id => reviewSnapshot.get(id)?.orderedWeight}
             renderReviewControls={outdated => canReview && (
               <div className="flex min-h-8 flex-wrap items-center gap-2">
@@ -1193,7 +1155,6 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
             </div>
           )}
         </div>
-        </>}
 
         {canReview && (
           <Card>
@@ -1247,7 +1208,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
               <ModalHeader id="bulk-review-dialog-title">确认通过这 {bulkReviewTarget.itemIds.length} 条词条？</ModalHeader>
               {pendingReviewCount === bulkReviewTarget.itemIds.length +
                 batchData.pullRequests.filter(pr => !pr.appliedAt && pr.status === 'Pending' &&
-                  pendingDecisions[pr.id] && !['ApplyOrder', 'Reorder'].includes(pendingDecisions[pr.id])).length && (
+                  pendingDecisions[pr.id] && pendingDecisions[pr.id] !== 'ApplyOrder').length && (
                 <ModalBody>将自动提交审核结果并进入下一批</ModalBody>
               )}
               <ModalFooter>
