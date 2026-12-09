@@ -15,6 +15,7 @@ import Link from 'next/link'
 import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/BatchStatusSummary'
 import { PR_STATUS_MAP, STATUS_COLOR_MAP } from '@/lib/constants/status'
 import { IconAlertTriangle, IconLink } from '@tabler/icons-react'
+import { batchTitle } from '@/lib/batchDescription'
 
 interface PRDetail {
   id: number
@@ -211,7 +212,7 @@ export default function PRDetailPage({ params }: { params: Promise<{ id: string 
                 href={`/batch/${pr.batch.id}`}
                 className="text-primary hover:underline"
               >
-                {pr.batch.description}
+                {batchTitle(pr.batch.description)}
               </Link>
               <div className="mt-1"><BatchStatusSummary batch={pr.batch} /></div>
               {pr.batch.sourceIssue && (

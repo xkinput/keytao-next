@@ -17,6 +17,7 @@ import { useAPI } from '@/lib/hooks/useSWR'
 import { usePageFilterStore } from '@/lib/store/pageFilter'
 import PullRequestCardSkeleton from '@/app/components/PullRequestCardSkeleton'
 import { PR_STATUS_MAP, STATUS_COLOR_MAP } from '@/lib/constants/status'
+import { batchTitle } from '@/lib/batchDescription'
 
 interface PullRequest {
   id: number
@@ -176,7 +177,7 @@ export default function PullRequestsPage() {
                       </span>
                       {pr.batch && (
                         <span className="text-primary">
-                          批次: {pr.batch.description}
+                          批次: {batchTitle(pr.batch.description)}
                         </span>
                       )}
                       {(pr._count.dependencies > 0 || pr._count.dependedBy > 0) && (

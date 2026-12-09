@@ -34,6 +34,7 @@ import type { BatchAiReviewItem } from '@/lib/types/batchAiReview'
 import type { BatchReviewTier } from '@/lib/services/batchAiReviewService'
 import { chunkAiReviewTargets } from '@/lib/services/aiReviewChunks'
 import { useBatchItemEdits, type SavedEdits } from './BatchItemEdits'
+import { batchTitle } from '@/lib/batchDescription'
 
 type ReviewDecision = 'Approved' | 'Rejected'
 
@@ -1021,7 +1022,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
                 <div className="min-w-0 flex-1 basis-60">
                   <div className="flex items-center gap-2 mb-2 max-sm:flex-wrap">
                     <h2 className="text-2xl font-bold max-sm:basis-full max-sm:wrap-anywhere">
-                      {batchData.description || '未命名批次'}
+                      {batchTitle(batchData.description) || '未命名批次'}
                     </h2>
                     <BatchStatusSummary batch={{ status: batchData.status, reviewStatus, ...batchCounts }} />
                     {hasConflicts && (

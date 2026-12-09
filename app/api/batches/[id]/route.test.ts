@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   prisma: {
     batch: {
       findUnique: vi.fn(),
+      update: vi.fn(),
       deleteMany: vi.fn(),
     },
   },
@@ -28,6 +29,7 @@ beforeEach(() => {
     status: 'Draft',
     contentVersion: 9,
   })
+  mocks.prisma.batch.update.mockResolvedValue({ id: 'batch-1' })
   mocks.prisma.batch.deleteMany.mockResolvedValue({ count: 1 })
 })
 
@@ -95,5 +97,43 @@ describe('DELETE /api/batches/[id]', () => {
     })
 
     expect(response.status).toBe(409)
+  })
+})
+
+describe('PATCH /api/batches/[id]', () => {
+  const log = '管理员 审核员甲 2026-12-10 00:30 调整：会员费 hyfio→hyf'
+  const rename = async (description: string) => {
+    const { PATCH } = await import('./route')
+    return PATCH(
+      new NextRequest('http://localhost/api/batches/batch-1', { method: 'PATCH', body: JSON.stringify({ description }) }),
+      { params: Promise.resolve({ id: 'batch-1' }) },
+    )
+  }
+  const saved = () => mocks.prisma.batch.update.mock.lastCall?.[0].data.description
+
+  beforeEach(() => {
+    mocks.prisma.batch.findUnique.mockResolvedValue({ id: 'batch-1', creatorId: 1, status: 'Submitted', description: `旧名字\n${log}` })
+  })
+
+  it('replaces only the creator text and keeps the adjustment log at the end', async () => {
+    expect((await rename('  新名字  ')).status).toBe(200)
+    expect(mocks.prisma.batch.update).toHaveBeenCalledWith({
+      where: { id: 'batch-1', description: `旧名字\n${log}` },
+      data: { description: `新名字\n${log}` },
+    })
+  })
+
+  it('counts only the creator text against the 200-character limit', async () => {
+    expect((await rename('名'.repeat(200))).status).toBe(200)
+    expect(saved()).toBe(`${'名'.repeat(200)}\n${log}`)
+    // A form still holding the whole description saves without doubling the log.
+    expect((await rename(`${'名'.repeat(190)}\n${log}`)).status).toBe(200)
+    expect(saved()).toBe(`${'名'.repeat(190)}\n${log}`)
+    expect((await rename('名'.repeat(201))).status).toBe(400)
+  })
+
+  it('refuses to overwrite a log appended after the read', async () => {
+    mocks.prisma.batch.update.mockRejectedValue(Object.assign(new Error('Record not found'), { code: 'P2025' }))
+    expect((await rename('新名字')).status).toBe(409)
   })
 })

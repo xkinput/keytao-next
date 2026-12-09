@@ -16,6 +16,7 @@ import { stripMiaomiaoReviewRemark } from './miaomiaoReviewRemark'
 import { PhraseTargetBindingError, resolvePhraseTargetBinding } from './phraseTargetBinding'
 import { resetVotesForProposalEdit } from './pullRequestVotes'
 import { assignChainCodes, type ChainCandidate } from './reviewChainCodes'
+import { adjustmentLine } from '@/lib/batchDescription'
 
 type StoredRow = Pick<PullRequest, 'id' | 'action' | 'code' | 'appliedAt'>
 
@@ -241,7 +242,7 @@ export async function saveAdminBatchEdits(input: {
 
     // The claim above holds the batch row lock, so this read-append cannot race another writer.
     const { description } = await tx.batch.findUniqueOrThrow({ where: { id: batchId }, select: { description: true } })
-    const line = `管理员 ${editorName} ${beijingTime(now)} 调整：${[...changes.values()].map(change => change.summary).join('；')}`
+    const line = adjustmentLine(editorName, beijingTime(now), [...changes.values()].map(change => change.summary).join('；'))
     await tx.batch.update({ where: { id: batchId }, data: { description: description ? `${description}\n${line}` : line } })
 
     for (const [id, { data, remark }] of changes) {
