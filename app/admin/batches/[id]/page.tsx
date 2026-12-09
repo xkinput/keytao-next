@@ -34,6 +34,7 @@ import type { BatchAiReviewItem } from '@/lib/types/batchAiReview'
 import type { BatchReviewTier } from '@/lib/services/batchAiReviewService'
 import { chunkAiReviewTargets } from '@/lib/services/aiReviewChunks'
 import type { ChainReorderTarget } from '@/lib/services/suggestedOrderService'
+import BatchItemEditor, { type SavedEdits } from './BatchItemEditor'
 
 type ReviewDecision = 'Approved' | 'Rejected'
 
@@ -301,6 +302,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
   const [finalizationError, setFinalizationError] = useState<{ key: string; message: string } | null>(null)
   const [finalizing, setFinalizing] = useState(false)
   const [checkingTarget, setCheckingTarget] = useState<number | { current: number; total: number; stopping?: boolean } | null>(null)
+  const [editing, setEditing] = useState(false)
   const stopMiaoReview = useRef(false)
   const { openAlert } = useUIStore()
 
@@ -314,7 +316,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
   if (batchDataForReview && !reviewSnapshot) {
     setReviewSnapshot(new Map(batchDataForReview.pullRequests.map(item => [item.id, { item }])))
   }
-  const reviewBusy = savingReviews || finalizing || checkingTarget !== null
+  const reviewBusy = savingReviews || finalizing || checkingTarget !== null || editing
   const miaoProgress = typeof checkingTarget === 'object' ? checkingTarget : null
   const activeReview = reviewTarget && reviewTarget.batchId === resolvedParams.id ? reviewTarget : null
   const contentVersion = batchDataForReview?.contentVersion
@@ -776,6 +778,20 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
   }
 
 
+  const handleEditsSaved = async (saved: SavedEdits) => {
+    const ids = new Set(saved.items.map(item => item.id))
+    // The auto-finalize effect keys on contentVersion; an edit save must never submit the review by itself.
+    const savedKey = `${resolvedParams.id}:${saved.contentVersion}`
+    attemptedFinalization.current = savedKey
+    setFinalizationError(current => current && { ...current, key: savedKey })
+    // Refetch before closing the editor: the review diff pins the layout it first renders.
+    const [latest] = await Promise.all([mutate().catch(() => undefined), refreshPreview()])
+    if (latest) setReviewSnapshot(snapshot => snapshot && withReviewSnapshotItems(snapshot, latest.batch, ids))
+    else setReviewSyncError(true)
+    setEditing(false)
+    toast.success(`已保存 ${ids.size} 条修改`)
+  }
+
   if (isLoading && !batch) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -1086,6 +1102,16 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
                       停止复审
                     </Button>
                   )}
+                  {canReview && (
+                    <Button
+                      variant="flat"
+                      size="sm"
+                      isDisabled={reviewBusy || !!activeReview || !!bulkReviewTarget || !!error || reviewSyncError}
+                      onPress={() => setEditing(true)}
+                    >
+                      编辑词条
+                    </Button>
+                  )}
                   <Button
                     variant="flat"
                     size="sm"
@@ -1100,6 +1126,13 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
           </Card>
         </div>
 
+        {editing && canReview ? (
+          <div className="mb-6">
+            <BatchItemEditor key={batchData.contentVersion} batchId={batchData.id} contentVersion={batchData.contentVersion}
+              rows={batchData.pullRequests} onSaved={handleEditsSaved} onCancel={() => setEditing(false)}
+              onRefresh={async () => { await mutate().catch(() => setReviewSyncError(true)) }} />
+          </div>
+        ) : <>
         {canReview && (
           <div className="sticky top-16 z-20 mb-4 rounded-lg border border-default-200 bg-background px-3 py-2 max-sm:flex max-sm:px-1.5 max-sm:py-0">
             <Button size="sm" variant="flat" color="primary" className="max-sm:h-[22px] max-sm:min-h-0 max-sm:px-2 max-sm:text-xs" aria-keyshortcuts="Alt+J"
@@ -1160,6 +1193,7 @@ function AdminBatchReview({ resolvedParams }: { resolvedParams: { id: string } }
             </div>
           )}
         </div>
+        </>}
 
         {canReview && (
           <Card>
