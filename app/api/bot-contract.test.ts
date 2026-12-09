@@ -43,6 +43,7 @@
  *   GET    /api/phrases/infer                        skills/keytao-draft/tools.py:1352, skills/keytao-lookup/tools.py:814
  *   GET    /api/phrases/by-word                      utils/completed_draft_undo.py:413, utils/phrase_history.py:154
  *   GET    /api/phrases/context                      utils/phrase_history.py:155
+ *   GET    /api/phrases/by-code                      deletion fill rule (prefix count of longer codes; bot caller pending)
  *   GET    /api/phrases/history                      utils/phrase_history.py:157
  *   GET    /api/install/latest-release               utils/dictionary_status.py:145
  *   GET    /api/sync-to-github/tasks                 utils/dictionary_status.py:147
@@ -51,7 +52,7 @@
  */
 import { createHash } from 'node:crypto'
 import { NextRequest } from 'next/server'
-import { SyncTaskStatus } from '@prisma/client'
+import { PhraseType, SyncTaskStatus } from '@prisma/client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
@@ -853,5 +854,67 @@ describe('draft writes and transitions (X-Bot-Token + bound platform user)', () 
     const limited = await json(POST(req('POST', '/api/bot/batches/batch-draft/auto-review', { prIds: [31] }), params({ id: 'batch-draft' })))
     expect(limited.status).toBe(429)
     expect(limited.body).toMatchObject({ rateLimited: true })
+  })
+})
+
+describe('GET /api/phrases/by-code (deletion fill rule: prefix count, no session)', () => {
+  type Row = { id: number; word: string; code: string; type: string; status: string; weight: number; remark: null; user: null }
+  // Evaluates the Prisma `where` the route sends, so the filter semantics (not
+  // just the call shape) are under test. Unknown operators throw: fail closed.
+  function matches(row: Row, where: Record<string, unknown>): boolean {
+    return Object.entries(where).every(([key, condition]) => {
+      const value = row[key as keyof Row]
+      if (condition === null || typeof condition !== 'object') return value === condition
+      return Object.entries(condition).every(([op, arg]) => {
+        if (op === 'startsWith') return typeof value === 'string' && value.startsWith(arg as string)
+        if (op === 'equals') return value === arg
+        if (op === 'not') return value !== arg
+        if (op === 'in') return (arg as unknown[]).includes(value)
+        throw new Error(`unsupported filter ${key}.${op}`)
+      })
+    })
+  }
+  const types = Object.values(PhraseType)
+  const rows: Row[] = [
+    // One Finish row per dictionary type; the Single row sits exactly on the queried code.
+    ...types.map((type, index) => ({ id: index + 1, word: `w${index}`, code: index === 0 ? 'jd' : `jd${'abcdefghijk'[index]}`, type, status: 'Finish', weight: index, remark: null, user: null })),
+    { id: 90, word: 'draft', code: 'jdz', type: 'Phrase', status: 'Draft', weight: 0, remark: null, user: null },
+    { id: 91, word: 'reject', code: 'jdy', type: 'Phrase', status: 'Reject', weight: 0, remark: null, user: null },
+    { id: 92, word: 'other', code: 'jx', type: 'Phrase', status: 'Finish', weight: 0, remark: null, user: null },
+    { id: 93, word: 'infix', code: 'xjd', type: 'Phrase', status: 'Finish', weight: 0, remark: null, user: null },
+  ]
+
+  beforeEach(() => {
+    db.fn('phrase.findMany').mockImplementation(async ({ where, skip = 0, take = Infinity }: { where: Record<string, unknown>; skip?: number; take?: number }) =>
+      rows.filter(row => matches(row, where)).sort((a, b) => a.weight - b.weight || a.id - b.id).slice(skip, skip + take))
+    db.fn('phrase.count').mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+      rows.filter(row => matches(row, where)).length)
+  })
+
+  async function page(code: string, number: number) {
+    const { GET } = await import('./phrases/by-code/route')
+    return json(GET(req('GET', `/api/phrases/by-code?code=${code}&page=${number}`)))
+  }
+
+  it('counts every Finish phrase whose code starts with the prefix, across all types, including the exact code', async () => {
+    const first = await page('jd', 1)
+    expect(first.status).toBe(200)
+    expect(first.body.phrases).toBeInstanceOf(Array)
+    expect(first.body.pagination).toMatchObject({ total: int })
+    // Actual behaviour: `startsWith` also matches the queried code itself.
+    expect(first.body.pagination.total).toBe(types.length)
+
+    const second = await page('jd', 2)
+    const listed = [...first.body.phrases, ...second.body.phrases] as Array<{ code: string; type: string }>
+    expect(listed.map(phrase => phrase.code).sort()).toEqual(rows.filter(row => row.id <= types.length).map(row => row.code).sort())
+    expect(new Set(listed.map(phrase => phrase.type))).toEqual(new Set(types))
+    expect(listed.map(phrase => phrase.code)).toContain('jd')
+  })
+
+  it('reports total 0 and no phrases when nothing matches', async () => {
+    const { status, body } = await page('qq', 1)
+    expect(status).toBe(200)
+    expect(body.phrases).toEqual([])
+    expect(body.pagination.total).toBe(0)
   })
 })
