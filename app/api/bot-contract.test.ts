@@ -19,7 +19,7 @@
  *   POST   /api/bot/batches/{id}/auto-review         plugins/auto_review_scheduler.py:109, skills/keytao-draft/tools.py:2191
  *   POST   /api/bot/sync-to-github/auto              plugins/github_sync_scheduler.py:87
  *   GET    /api/bot/drafts/idle                      plugins/openai_chat.py:3644
- *   GET    /api/bot/batches/{id}                     plugins/chat_commands.py:8134 (submit authorship check)
+ *   GET    /api/bot/batches/{id}                     plugins/chat_commands.py:8135 (submit authorship check)
  *   GET    /api/bot/batches/latest-draft             skills/keytao-draft/tools.py:1281, utils/word_discovery.py:1809
  *   GET    /api/bot/batches/latest-draft/items       skills/keytao-draft/tools.py:3448, skills/keytao-review/tools.py:273,
  *                                                    utils/word_discovery.py:1601, utils/completed_draft_undo.py:130
@@ -489,6 +489,11 @@ describe('draft reads (X-Bot-Token + bound platform user, no session)', () => {
       pullRequests: [{ id: int, userId: int, action: 'Change', word: '键道', code: 'jdao', type: 'Phrase', oldWord: '键盘', remark: null }],
     })
     expect(body.batch.creatorId).toBeGreaterThan(0)
+
+    db.fn('batch.findUnique').mockResolvedValueOnce({ ...(await db.fn('batch.findUnique')()), status: 'Rejected' })
+    const rejected = await json(GET(req('GET', url), params({ id: 'batch-draft' })))
+    expect(rejected.status).toBe(200)
+    expect(rejected.body.batch.status).toBe('Rejected')
 
     state.boundUser = { id: 7, name: 'other', nickname: null }
     expect((await GET(req('GET', url), params({ id: 'batch-draft' }))).status).toBe(404)
