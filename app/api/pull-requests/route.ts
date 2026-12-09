@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
 import { visibleBatchWhere } from '@/lib/batchReviewSummary'
 import { prisma } from '@/lib/prisma'
+import { describeBatch } from '@/lib/batchDescription'
 import { conflictDetector } from '@/lib/services/conflictDetector'
 import { Prisma, PullRequestStatus, PullRequestType } from '@prisma/client'
 import { getPhraseWeightValidationError, isValidPhraseType, type PhraseType } from '@/lib/constants/phraseTypes'
@@ -158,7 +159,7 @@ export async function POST(request: NextRequest) {
     } else {
       const batch = await prisma.batch.create({
         data: {
-          description: `修改词条: ${word.trim()}`,
+          description: describeBatch([`修改词条: ${word.trim()}`], '修改词条'),
           creatorId: session.id,
           status: 'Draft'
         }

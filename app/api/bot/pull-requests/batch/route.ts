@@ -8,7 +8,8 @@ import { PullRequestType } from '@prisma/client'
 import { getPhraseWeightValidationError, isValidPhraseType, PhraseType } from '@/lib/constants/phraseTypes'
 import type { BotCreatePRRequest, BotCreatePRResponse, BotConflictInfo, BotWarningInfo, BotDeleteNoteInfo } from '@/lib/types/bot'
 import { assertNoBotDraftBatch, assertNoOtherBotDraftWithContent, BatchContentLockedError, claimBatchContentMutation, lockBotDraftUser } from '@/lib/services/batchContentGuard'
-import { findCurrentBotDraftBatch, NEW_BOT_DRAFT_BATCH_IDENTITY } from '@/lib/services/botDraftBatch'
+import { BOT_DRAFT_BATCH_DESCRIPTION, findCurrentBotDraftBatch, NEW_BOT_DRAFT_BATCH_IDENTITY } from '@/lib/services/botDraftBatch'
+import { describeBatch } from '@/lib/batchDescription'
 import {
   buildBotWarningDigest,
   lockPhraseTableForWarningSnapshot,
@@ -459,9 +460,9 @@ export async function POST(request: NextRequest) {
         batch = await tx.batch.create({
           data: {
             id: targetBatchId,
-            description: items.length === 1
-              ? `键道助手添加: ${items[0].word}`
-              : `键道助手批量添加 ${items.length} 个词条`,
+            description: describeBatch([
+              items.length === 1 ? `键道助手添加: ${items[0].word}` : `键道助手批量添加 ${items.length} 个词条`,
+            ], BOT_DRAFT_BATCH_DESCRIPTION),
             creatorId: user.id,
             status: 'Draft'
           }

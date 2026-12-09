@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
-import { creatorText } from '@/lib/batchDescription'
+import { describeBatch } from '@/lib/batchDescription'
 import { checkBatchConflictsWithWeight } from '@/lib/services/batchConflictService'
 import { buildDependencies } from '@/lib/services/batchDependencyService'
 import { PullRequestType } from '@prisma/client'
@@ -135,9 +135,10 @@ export async function POST(request: NextRequest) {
       } else {
         batch = await tx.batch.create({
           data: {
-            description: (typeof batchDescription === 'string' && creatorText(batchDescription)) || (prItems.length === 1
-              ? `修改词条: ${prItems[0].word}`
-              : `批量修改 ${prItems.length} 个词条`),
+            description: describeBatch([
+              typeof batchDescription === 'string' ? batchDescription : '',
+              prItems.length === 1 ? `修改词条: ${prItems[0].word}` : `批量修改 ${prItems.length} 个词条`,
+            ], '修改词条'),
             creatorId: session.id,
             issueId: issueId || undefined,
             status: 'Draft'

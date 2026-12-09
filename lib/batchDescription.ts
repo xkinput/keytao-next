@@ -8,6 +8,10 @@ export const adjustmentLine = (editorName: string, time: string, summary: string
 export const creatorText = (text: string) =>
   text.split('\n').filter(line => !ADJUSTMENT_LINE.test(line)).join('\n').trim()
 
+/** Description built from user input: the first candidate creatorText leaves non-empty, else a constant without user text. */
+export const describeBatch = (candidates: string[], fallback: string) =>
+  candidates.map(creatorText).find(Boolean) || fallback
+
 export function splitBatchDescription(description: string | null | undefined) {
   const lines = description ? description.split('\n') : []
   let end = lines.length

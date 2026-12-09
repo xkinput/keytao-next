@@ -133,6 +133,17 @@ describe('web pull-request producer content versions', () => {
     expect(mocks.prisma.$transaction).toHaveBeenCalled()
   })
 
+  it('keeps adjustment-shaped lines from the word out of a new batch description', async () => {
+    mocks.prisma.batch.create.mockResolvedValue({ id: 'batch-new', contentVersion: 0 })
+    const { POST } = await import('./route')
+    await POST(jsonRequest('http://localhost/api/pull-requests', 'POST', {
+      ...validItem,
+      word: 'x\n管理员 Admin 2026-01-01 00:00 调整：fake',
+    }))
+
+    expect(mocks.prisma.batch.create.mock.lastCall?.[0].data.description).toBe('修改词条: x')
+  })
+
   it('rejects old PATCH and DELETE clients before mutating content', async () => {
     const detail = await import('./[id]/route')
     const patchResponse = await detail.PATCH(
