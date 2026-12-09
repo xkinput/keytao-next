@@ -9,6 +9,7 @@ import { IconHistory, IconSearch } from '@tabler/icons-react'
 import { useAPI } from '@/lib/hooks/useSWR'
 import { getPhraseTypeLabel, type PhraseType } from '@/lib/constants/phraseTypes'
 import { PR_STATUS_MAP, STATUS_COLOR_MAP } from '@/lib/constants/status'
+import { batchTitle } from '@/lib/batchDescription'
 
 interface HistoryUser {
   id: number
@@ -162,7 +163,7 @@ function HistoryResults({ word, code }: { word: string; code: string }) {
                       </div>
                       <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-default-500">
                         <Link href={`/batch/${entry.batch.id}`} className="text-primary hover:underline">
-                          {entry.batch.description || '未命名批次'}
+                          {batchTitle(entry.batch.description) || '未命名批次'}
                         </Link>
                         <span>作者：{entry.author.nickname || entry.author.name || '—'}</span>
                         <span>审核人：{entry.batch.reviewer?.nickname || entry.batch.reviewer?.name || '—'}</span>

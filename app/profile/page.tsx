@@ -10,6 +10,7 @@ import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/Ba
 import { ADMIN_BATCH_STATUS } from '@/lib/constants/adminBatchStatus'
 import { PlatformBindingCard } from '@/app/components/PlatformBindingCard'
 import { UserBadges } from '@/app/components/UserBadges'
+import { batchTitle } from '@/lib/batchDescription'
 
 interface BatchStatus {
   Draft?: number
@@ -364,7 +365,7 @@ export default function ProfilePage() {
                               <div className="flex items-center justify-between">
                                 <div className="flex-1">
                                   <p className="font-medium">
-                                    {batch.description || '无描述'}
+                                    {batchTitle(batch.description) || '无描述'}
                                   </p>
                                   <p className="text-xs text-default-500 mt-1">
                                     {new Date(batch.createAt).toLocaleString('zh-CN')} · {batch._count.pullRequests} 个修改

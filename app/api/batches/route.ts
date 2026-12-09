@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { creatorText } from '@/lib/batchDescription'
 import { PUBLISHED_BATCH_WHERE, REVIEWED_BATCH_WHERE } from '@/lib/batchPublished'
 import { batchSyncStatusSelect, summarizeBatches, visibleBatchWhere } from '@/lib/batchReviewSummary'
 import { batchOrder, getBatchNeighbors } from '@/lib/batchNavigation'
@@ -145,7 +146,7 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json()
     const { description, issueId } = body
-    const normalizedDescription = typeof description === 'string' ? description.trim() : ''
+    const normalizedDescription = typeof description === 'string' ? creatorText(description) : ''
 
     if (normalizedDescription.length > 200) {
       return NextResponse.json({ error: '批次描述过长' }, { status: 400 })

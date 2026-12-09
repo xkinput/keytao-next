@@ -16,6 +16,7 @@ import {
 import { useAuthStore } from '@/lib/store/auth'
 import { useAPI, apiRequest } from '@/lib/hooks/useSWR'
 import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/BatchStatusSummary'
+import { batchTitle } from '@/lib/batchDescription'
 
 interface Comment {
   id: number
@@ -68,7 +69,7 @@ const BatchCard = ({ batch }: { batch: Batch }) => {
         <div className="flex-1">
           <p className="font-semibold">批次 #{batch.id.slice(0, 8)}</p>
           <p className="text-small text-default-500">
-            {batch.description || '无描述'}
+            {batchTitle(batch.description) || '无描述'}
           </p>
           <p className="text-tiny text-default-400">
             创建于 {new Date(batch.createAt).toLocaleString('zh-CN')}

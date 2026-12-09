@@ -11,6 +11,7 @@ import {
 import { IconAlertTriangle, IconArrowRight, IconCalendarClock, IconCirclePlus, IconFilePencil, IconPencil, IconTrash, IconUser } from '@tabler/icons-react'
 import BatchActionsDropdown from './BatchActionsDropdown'
 import BatchStatusSummary, { type BatchSummaryFields } from './BatchStatusSummary'
+import { batchTitle } from '@/lib/batchDescription'
 
 interface BatchCardProps {
   batch: BatchSummaryFields & {
@@ -87,8 +88,8 @@ function BatchCard({ batch, href, refresh }: BatchCardProps) {
       <CardHeader className="flex flex-col gap-3 p-4 md:flex-row md:items-start md:justify-between md:p-5">
         <Link href={href} className="min-w-0 flex-1 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-primary/30">
           <div className="flex min-w-0 items-center gap-2">
-            <h3 className="text-[15px] font-semibold tracking-normal text-foreground group-hover:underline group-hover:decoration-default-400 group-hover:underline-offset-4 max-sm:line-clamp-2 max-sm:wrap-anywhere sm:truncate" title={batch.description || '未命名批次'}>
-              {batch.description || '未命名批次'}
+            <h3 className="text-[15px] font-semibold tracking-normal text-foreground group-hover:underline group-hover:decoration-default-400 group-hover:underline-offset-4 max-sm:line-clamp-2 max-sm:wrap-anywhere sm:truncate" title={batchTitle(batch.description) || '未命名批次'}>
+              {batchTitle(batch.description) || '未命名批次'}
             </h3>
             {hasConflicts && (
               <span title="存在冲突" role="img" aria-label="存在冲突" className="shrink-0 rounded-md bg-warning-50 p-1 text-warning">

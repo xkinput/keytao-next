@@ -30,6 +30,7 @@ import { useAuthStore } from '@/lib/store/auth'
 import { format } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
 import { SyncProgressModal } from '@/app/components/SyncProgressModal'
+import { batchTitle } from '@/lib/batchDescription'
 
 interface SyncTask {
   id: string
@@ -444,7 +445,7 @@ export default function SyncPage() {
                       <div className="mt-2 space-y-2">
                         {runningTask.batches.map((batch) => (
                           <div key={batch.id} className="flex items-center gap-2">
-                            <span className="text-sm">• {batch.description}</span>
+                            <span className="text-sm">• {batchTitle(batch.description)}</span>
                             {batch.stats && batch.totalPullRequests > 0 && (
                               <div className="flex gap-1">
                                 {batch.stats.add > 0 && (
@@ -663,7 +664,7 @@ export default function SyncPage() {
                                 </span>
                               </div>
                               <p className="text-sm font-medium text-default-700 mb-2">
-                                {batch.description || '无描述'}
+                                {batchTitle(batch.description) || '无描述'}
                               </p>
                               {batch.stats && batch.totalPullRequests > 0 && (
                                 <div className="flex flex-wrap gap-2 text-xs">

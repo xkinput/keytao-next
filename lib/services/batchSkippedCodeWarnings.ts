@@ -41,7 +41,7 @@ function uniqueCodes(codes: string[]): string[] {
   return result
 }
 
-function candidateSeriesForTarget(
+export function candidateSeriesForTarget(
   targetCode: string,
   seriesList: string[][]
 ): string[] {

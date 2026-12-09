@@ -16,6 +16,7 @@ import { usePageFilterStore } from '@/lib/store/pageFilter'
 import BatchStatusSummary from '@/app/components/BatchStatusSummary'
 import AdminBatchCardSkeleton from '@/app/components/AdminBatchCardSkeleton'
 import { ADMIN_BATCH_STATUS, normalizeAdminBatchFilter } from '@/lib/constants/adminBatchStatus'
+import { batchTitle } from '@/lib/batchDescription'
 
 interface Batch {
   id: string
@@ -143,7 +144,7 @@ export default function AdminBatchesPage() {
                   <div className="min-w-0 flex-1">
                     <div className="mb-2 flex flex-wrap items-center gap-2">
                       <h3 className="min-w-0 wrap-anywhere text-lg font-semibold">
-                        {batch.description || '未命名批次'}
+                        {batchTitle(batch.description) || '未命名批次'}
                       </h3>
                       <BatchStatusSummary batch={batch} />
                     </div>

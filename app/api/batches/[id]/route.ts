@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { creatorText, splitBatchDescription } from '@/lib/batchDescription'
 import { countBatchItems, getAdminBatchStatus } from '@/lib/batchPublished'
 import { batchSyncStatusSelect } from '@/lib/batchReviewSummary'
 import { checkIsAdmin } from '@/lib/adminAuth'
@@ -191,15 +192,24 @@ export async function PATCH(
 
     const body = await request.json()
     const { description } = body
+    // Only the creator's text is renamed and limited; the admin adjustment log stays at the end.
+    const userText = typeof description === 'string' ? creatorText(description) : ''
 
-    if (!description || typeof description !== 'string' || description.trim().length === 0 || description.trim().length > 200) {
+    if (userText.length === 0 || userText.length > 200) {
       return NextResponse.json({ error: '批次名称不能为空' }, { status: 400 })
     }
 
+    // Matching the read description turns a log appended meanwhile into a 409 instead of dropping it.
     const updated = await prisma.batch.update({
-      where: { id },
-      data: { description: description.trim() }
+      where: { id, description: batch.description },
+      data: { description: [userText, ...splitBatchDescription(batch.description).adjustments].join('\n') }
+    }).catch(error => {
+      if (error?.code === 'P2025') return null
+      throw error
     })
+    if (!updated) {
+      return NextResponse.json({ error: '批次已被修改，请刷新后重试' }, { status: 409 })
+    }
 
     return NextResponse.json({ batch: updated })
   } catch (error) {

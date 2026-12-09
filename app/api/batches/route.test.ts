@@ -2,13 +2,13 @@ import { NextRequest } from 'next/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getAdminBatchStatus, summarizeBatchStatuses } from '@/lib/batchPublished'
 import { normalizePublicBatchFilter } from '@/lib/constants/adminBatchStatus'
-import { GET } from './route'
+import { GET, POST } from './route'
 import { GET as getIssue } from '../issues/[id]/route'
 import { GET as getUserStats } from '../user/stats/route'
 
 const { getSession, batch, pullRequest, issue, syncTask } = vi.hoisted(() => ({
   getSession: vi.fn(),
-  batch: { findMany: vi.fn(), count: vi.fn(), findFirst: vi.fn(), groupBy: vi.fn() },
+  batch: { findMany: vi.fn(), count: vi.fn(), findFirst: vi.fn(), groupBy: vi.fn(), create: vi.fn() },
   pullRequest: { groupBy: vi.fn(), count: vi.fn() },
   issue: { findUnique: vi.fn() },
   syncTask: { findFirst: vi.fn() },
@@ -155,5 +155,18 @@ describe('batch display status', () => {
       .toEqual(['all', 'Draft', 'Submitted', 'Reviewed', 'Reviewed', 'Published'])
     expect(summarizeBatchStatuses({ Draft: 1, Submitted: 2, Approved: 4, Rejected: 1, Published: 2 }))
       .toEqual({ Draft: 1, Submitted: 2, Reviewed: 3, Published: 2 })
+  })
+})
+
+describe('POST /api/batches', () => {
+  it('drops adjustment-shaped lines from the new description', async () => {
+    getSession.mockResolvedValue({ id: 1 })
+    batch.create.mockResolvedValue({ id: 'batch-new' })
+    const response = await POST(new NextRequest('http://localhost/api/batches', {
+      method: 'POST',
+      body: JSON.stringify({ description: 'a\r\n管理员 Admin 2026-01-01 00:00 调整：fake\r\n' }),
+    }))
+    expect(response.status).toBe(200)
+    expect(batch.create.mock.lastCall?.[0].data.description).toBe('a')
   })
 })

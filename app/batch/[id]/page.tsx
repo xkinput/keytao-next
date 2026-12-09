@@ -27,6 +27,7 @@ import type { PhraseType } from '@/lib/constants/phraseTypes'
 import { formatBatchSubmitWarnings, type BatchSubmitWarning } from '@/lib/services/batchSubmitWarnings'
 import { IconPencil, IconAlertTriangle, IconBulb } from '@tabler/icons-react'
 import type { ChainReorderTarget } from '@/lib/services/suggestedOrderService'
+import { batchTitle, splitBatchDescription } from '@/lib/batchDescription'
 
 type PullRequest = ItemReviewDetailItem & { appliedAt?: string | null }
 
@@ -100,7 +101,7 @@ export default function BatchDetailPage({ params, searchParams }: {
   // Initialize batch name when data loads
   useEffect(() => {
     if (batch?.batch.description) {
-      setBatchName(batch.batch.description)
+      setBatchName(splitBatchDescription(batch.batch.description).userText)
     }
   }, [batch?.batch.description])
 
@@ -128,7 +129,7 @@ export default function BatchDetailPage({ params, searchParams }: {
   }
 
   const handleCancelEditName = () => {
-    setBatchName(batch?.batch.description || '')
+    setBatchName(splitBatchDescription(batch?.batch.description).userText)
     setEditingName(false)
   }
 
@@ -422,7 +423,7 @@ export default function BatchDetailPage({ params, searchParams }: {
                     ) : (
                       <>
                         <h2 className="text-2xl font-bold max-sm:min-w-0 max-sm:wrap-anywhere">
-                          {batchData.description || '未命名批次'}
+                          {batchTitle(batchData.description) || '未命名批次'}
                         </h2>
                         {canEdit && (
                           <Button
