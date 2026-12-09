@@ -36,8 +36,6 @@ export function groupCodeChains<T extends ChainRow>(rows: readonly T[]): T[][] {
 
 export interface ChainCandidate {
   id: number
-  /** Current code; kept when no candidate is free. */
-  code: string
   /** The row's own progressive candidate codes, shortest first. */
   series: readonly string[]
 }
@@ -46,17 +44,18 @@ export interface ChainCandidate {
  * KeyTao hands the shortest free candidate to the higher-priority word. Walk
  * the chain in its new order and give each row the shortest code from its own
  * series that is neither occupied outside the chain nor taken by an earlier
- * row. Codes never come from another word's series.
+ * row. Codes never come from another word's series, and a row whose series is
+ * full gets null: it needs a code typed by the admin, never a shared one.
  */
 export function assignChainCodes(
   rows: readonly ChainCandidate[],
   occupied: (code: string) => boolean,
-): Map<number, string> {
+): Map<number, string | null> {
   const taken = new Set<string>()
-  const codes = new Map<number, string>()
+  const codes = new Map<number, string | null>()
   for (const row of rows) {
-    const code = row.series.find(candidate => !taken.has(candidate) && !occupied(candidate)) ?? row.code
-    taken.add(code)
+    const code = row.series.find(candidate => !taken.has(candidate) && !occupied(candidate)) ?? null
+    if (code) taken.add(code)
     codes.set(row.id, code)
   }
   return codes

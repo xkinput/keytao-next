@@ -1,4 +1,4 @@
-import type { PullRequest } from '@prisma/client'
+import type { Prisma, PullRequest } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { getPhraseWeightValidationError, type PhraseType } from '@/lib/constants/phraseTypes'
 import { validatePhraseInput } from '@/lib/validation/phraseInput'
@@ -9,55 +9,75 @@ import { ItemReviewError } from './batchItemReview'
 import { mergeMiaomiaoReviewRemark } from './batchBotReviewService'
 import { candidateSeriesForTarget } from './batchSkippedCodeWarnings'
 import {
-  adjustCrossTypeCodeOccupancyCount, buildCrossTypeCodeOccupancyCounts, isCodeOccupiedAcrossTypes,
+  adjustCrossTypeCodeOccupancyCount, buildCrossTypeCodeOccupancyCounts, isCodeOccupiedAcrossTypes, normalizeCrossTypeCode,
 } from './codeOccupancy'
 import { encodePhrase } from './keytaoEncoder'
 import { stripMiaomiaoReviewRemark } from './miaomiaoReviewRemark'
 import { PhraseTargetBindingError, resolvePhraseTargetBinding } from './phraseTargetBinding'
 import { resetVotesForProposalEdit } from './pullRequestVotes'
-import { assignChainCodes } from './reviewChainCodes'
+import { assignChainCodes, type ChainCandidate } from './reviewChainCodes'
+
+type StoredRow = Pick<PullRequest, 'id' | 'action' | 'code' | 'appliedAt'>
+
+/** The row's own candidate series, picked by its stored code; only that code when the word cannot be encoded. */
+async function ownSeries(word: string, storedCode: string): Promise<string[]> {
+  try {
+    const encoding = await encodePhrase(word)
+    const own = candidateSeriesForTarget(storedCode, [encoding.codes, ...encoding.flyKeyVariants.map(variant => variant.codes)])
+    return own.length ? own : [storedCode]
+  } catch {
+    return [storedCode]
+  }
+}
+
+async function liveCounts(db: Pick<Prisma.TransactionClient, 'phrase'>, codes: string[]) {
+  return buildCrossTypeCodeOccupancyCounts(await db.phrase.findMany({
+    where: { code: { in: [...new Set(codes.map(normalizeCrossTypeCode))] } },
+    select: { code: true },
+  }))
+}
+
+/** A drag may only reorder unapplied new words that have a code. */
+function chainRow(byId: ReadonlyMap<number, StoredRow>, id: number) {
+  const row = byId.get(id)
+  if (!row || row.appliedAt || row.action !== 'Create' || !row.code) {
+    throw new ItemReviewError(`#${id} 不是本批次未应用的新增词条，不能调整顺序`, 400)
+  }
+  return row.code
+}
+
+/**
+ * Plan one chain against the stored batch: other unapplied new words hold their
+ * stored codes and unapplied deletes free theirs. The page's code-plan request
+ * and the save re-check both come through here, so they agree.
+ */
+function planChain(chain: ChainCandidate[], batchRows: readonly StoredRow[], live: ReadonlyMap<string, number>) {
+  const counts = new Map(live)
+  const ids = new Set(chain.map(row => row.id))
+  for (const row of batchRows) {
+    if (ids.has(row.id) || !row.code || row.appliedAt) continue
+    if (row.action === 'Create') adjustCrossTypeCodeOccupancyCount(counts, row.code, 1)
+    if (row.action === 'Delete') adjustCrossTypeCodeOccupancyCount(counts, row.code, -1)
+  }
+  return assignChainCodes(chain, code => isCodeOccupiedAcrossTypes(counts, code))
+}
 
 export interface AdminChainPlanRow {
   id: number
   word: string
-  code: string
 }
 
-/** Codes for one dragged chain, in its new order. Read-only. */
+/** Codes for one dragged chain in its new order; null where the row has no free code. Read-only. */
 export async function planAdminChainCodes(batchId: string, rows: AdminChainPlanRow[]) {
   const batchRows = await prisma.pullRequest.findMany({
-    where: { batchId, appliedAt: null },
-    select: { id: true, action: true, code: true },
+    where: { batchId },
+    select: { id: true, action: true, code: true, appliedAt: true },
   })
-  const creates = new Set(batchRows.filter(row => row.action === 'Create').map(row => row.id))
-  if (rows.some(row => !creates.has(row.id))) throw new ItemReviewError('只能调整本批次未应用的新增词条', 400)
-
-  const series = await Promise.all(rows.map(async ({ word, code }) => {
-    try {
-      const encoding = await encodePhrase(word)
-      const own = candidateSeriesForTarget(code, [encoding.codes, ...encoding.flyKeyVariants.map(variant => variant.codes)])
-      return own.length ? own : [code]
-    } catch {
-      return [code]
-    }
-  }))
-
-  const counts = buildCrossTypeCodeOccupancyCounts(await prisma.phrase.findMany({
-    where: { code: { in: [...new Set(series.flat())] } },
-    select: { code: true },
-  }))
-  const chainIds = new Set(rows.map(row => row.id))
-  for (const row of batchRows) {
-    if (chainIds.has(row.id) || !row.code) continue
-    if (row.action === 'Create') adjustCrossTypeCodeOccupancyCount(counts, row.code, 1)
-    if (row.action === 'Delete') adjustCrossTypeCodeOccupancyCount(counts, row.code, -1)
-  }
-
-  const codes = assignChainCodes(
-    rows.map((row, index) => ({ id: row.id, code: row.code, series: series[index] })),
-    code => isCodeOccupiedAcrossTypes(counts, code),
-  )
-  return rows.map(row => ({ id: row.id, code: codes.get(row.id)! }))
+  const byId = new Map(batchRows.map(row => [row.id, row]))
+  const stored = rows.map(row => chainRow(byId, row.id))
+  const chain = await Promise.all(rows.map(async (row, index) => ({ id: row.id, series: await ownSeries(row.word, stored[index]) })))
+  const codes = planChain(chain, batchRows, await liveCounts(prisma, chain.flatMap(row => row.series)))
+  return rows.map(row => ({ id: row.id, code: codes.get(row.id) ?? null }))
 }
 
 export interface AdminItemEdit {
@@ -70,6 +90,8 @@ export interface AdminItemEdit {
   weight?: number | null
   /** User remark without review blocks; undefined keeps the stored remark. */
   remark?: string | null
+  /** The admin typed this code: it skips the drag plan but must still be free. */
+  manualCode?: boolean
 }
 
 export class AdminBatchEditConflictError extends ItemReviewError {
@@ -102,12 +124,15 @@ const beijingTime = (date: Date) =>
 /**
  * Apply an admin's staged row edits to a submitted batch in one transaction and
  * append who changed what to the batch description. Review decisions stay as they were.
+ * Codes are re-checked here, never taken on trust from the page.
  */
 export async function saveAdminBatchEdits(input: {
   batchId: string
   editorName: string
   expectedContentVersion: number
   edits: AdminItemEdit[]
+  /** Each dragged chain's row ids in their new order. */
+  chains?: number[][]
   now?: Date
 }) {
   const { batchId, editorName, expectedContentVersion, edits, now = new Date() } = input
@@ -157,10 +182,20 @@ export async function saveAdminBatchEdits(input: {
     }
   }
 
+  const merged = rows.map(row => changes.has(row.id) ? { ...row, ...changes.get(row.id)!.data } : row)
+  const mergedById = new Map(merged.map(row => [row.id, row]))
+  const orders = input.chains ?? []
+  orders.flat().forEach(id => chainRow(byId, id))
+  const chains = await Promise.all(orders.map(order => Promise.all(order.map(async id =>
+    ({ id, series: await ownSeries(mergedById.get(id)!.word ?? '', byId.get(id)!.code!) })))))
+  const manual = new Set(edits.filter(edit => edit.manualCode).map(edit => edit.id))
+  // New words this save moves to another code; each must land on a free one.
+  const placed = [...changes.keys()].filter(id => byId.get(id)!.action === 'Create' &&
+    normalizeCrossTypeCode(mergedById.get(id)!.code ?? '') !== normalizeCrossTypeCode(byId.get(id)!.code ?? ''))
+
   // Same conflict rule as submit; only conflicts the edit introduces block the save.
   const before = rows.filter(row => row.word && row.code)
-  const after = rows.map(row => changes.has(row.id) ? { ...row, ...changes.get(row.id)!.data } : row)
-    .filter(row => row.word && row.code)
+  const after = merged.filter(row => row.word && row.code)
   const [beforeResults, afterResults] = await Promise.all([
     checkBatchConflictsWithWeight(before.map(toConflictItem)),
     checkBatchConflictsWithWeight(after.map(toConflictItem)),
@@ -179,6 +214,30 @@ export async function saveAdminBatchEdits(input: {
       data: { contentVersion: { increment: 1 } },
     })
     if (claimed.count !== 1) throw new BatchContentLockedError()
+
+    // Read live codes after the claim, so a batch that went live during the checks above is seen.
+    const live = await liveCounts(tx, [...chains.flat().flatMap(row => row.series), ...placed.map(id => mergedById.get(id)!.code!)])
+    for (const chain of chains) {
+      const planned = planChain(chain, rows, live)
+      for (const { id } of chain) {
+        if (manual.has(id)) continue
+        const code = planned.get(id)
+        if (!code) throw new ItemReviewError(`#${id} 无可用编码，请手动填写编码`, 400)
+        if (normalizeCrossTypeCode(mergedById.get(id)!.code!) !== normalizeCrossTypeCode(code)) {
+          throw new ItemReviewError(`#${id} 的编码与按当前顺序重新计算的结果（${code}）不一致，请重新调整该组顺序或手动填写编码`, 400)
+        }
+      }
+    }
+    const pending = merged.filter(row => !row.appliedAt && row.code)
+    for (const id of placed) {
+      const code = normalizeCrossTypeCode(mergedById.get(id)!.code!)
+      const sameCode = pending.filter(row => row.id !== id && normalizeCrossTypeCode(row.code!) === code)
+      const twin = sameCode.find(row => row.action === 'Create')
+      if (twin) throw new ItemReviewError(`#${id} 与本批 #${twin.id} 编码重复（${code}）`, 400)
+      if ((live.get(code) ?? 0) > sameCode.filter(row => row.action === 'Delete').length) {
+        throw new ItemReviewError(`#${id} 的编码 ${code} 已被线上词条占用`, 400)
+      }
+    }
 
     // The claim above holds the batch row lock, so this read-append cannot race another writer.
     const { description } = await tx.batch.findUniqueOrThrow({ where: { id: batchId }, select: { description: true } })

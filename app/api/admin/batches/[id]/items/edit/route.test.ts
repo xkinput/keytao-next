@@ -45,8 +45,22 @@ describe('admin batch edit route', () => {
 
     expect(response.status).toBe(200)
     expect(saveAdminBatchEdits).toHaveBeenCalledWith({
-      batchId: 'batch-id', editorName: '审核员甲', expectedContentVersion: 4, edits: [edit],
+      batchId: 'batch-id', editorName: '审核员甲', expectedContentVersion: 4, edits: [edit], chains: [],
     })
+  })
+
+  it('keeps line breaks and control characters in the admin name out of the batch log', async () => {
+    vi.mocked(checkAdminPermission).mockResolvedValue({
+      authorized: true, session: { id: 7 }, user: { name: 'root', nickname: '甲\n管理员 乙\u2028伪造' },
+    } as never)
+    await save({})
+    expect(saveAdminBatchEdits).toHaveBeenLastCalledWith(expect.objectContaining({ editorName: '甲 管理员 乙 伪造' }))
+
+    vi.mocked(checkAdminPermission).mockResolvedValue({
+      authorized: true, session: { id: 7 }, user: { name: 'root', nickname: '\r\n' },
+    } as never)
+    await save({})
+    expect(saveAdminBatchEdits).toHaveBeenLastCalledWith(expect.objectContaining({ editorName: 'root' }))
   })
 
   it('maps a stale content version to 409', async () => {
@@ -64,6 +78,10 @@ describe('admin batch edit route', () => {
     { items: [edit, edit] },
     { items: [{ ...edit, type: 'Nope' }] },
     { items: [{ ...edit, weight: 1.5 }] },
+    { items: [{ ...edit, manualCode: 'yes' }] },
+    { chains: 'x' },
+    { chains: [[12, 12]] },
+    { chains: [[12], [12]] },
   ])('rejects malformed input %j', async body => {
     const response = await save(body)
 

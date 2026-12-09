@@ -20,13 +20,15 @@ describe('assignChainCodes', () => {
     expect(assignChainCodes(rows, code => code === 'hyf')).toEqual(new Map([[1, 'hyfi'], [2, 'hyfa']]))
   })
 
-  it('keeps the current code when no own candidate is free', () => {
-    const rows = [
-      { id: 1, code: 'abc', series: ['ab', 'abc'] },
-      { id: 2, code: 'ab', series: ['ab'] },
-    ]
-    expect(assignChainCodes(rows, free)).toEqual(new Map([[1, 'ab'], [2, 'ab']]))
-    expect(assignChainCodes([{ id: 3, code: 'zz', series: [] }], free)).toEqual(new Map([[3, 'zz']]))
+  it('leaves a row without a code instead of reusing a taken one when its own series is full', () => {
+    const first = { id: 1, code: 'abc', series: ['ab', 'abc'] }
+    const second = { id: 2, code: 'ab', series: ['ab'] }
+    expect(assignChainCodes([first, second], free)).toEqual(new Map([[1, 'ab'], [2, null]]))
+    // The current code is no fallback when it is live outside the chain, nor when there is no series.
+    const live = { id: 3, code: 'zz', series: ['zz'] }
+    expect(assignChainCodes([live], code => code === 'zz')).toEqual(new Map([[3, null]]))
+    const unknown = { id: 4, code: 'zz', series: [] }
+    expect(assignChainCodes([unknown], free)).toEqual(new Map([[4, null]]))
   })
 })
 

@@ -14,13 +14,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const rows: unknown = body?.rows
   const valid = Array.isArray(rows) && rows.length >= 2 && rows.length <= MAX_ROWS && rows.every(row =>
     row && Number.isInteger(row.id) && row.id > 0 && typeof row.word === 'string' && row.word.trim() &&
-    row.word.length <= 100 && typeof row.code === 'string' && /^[a-z]{1,20}$/i.test(row.code.trim()))
+    row.word.length <= 100)
   if (!valid || new Set(rows.map(row => row.id)).size !== rows.length) {
     return NextResponse.json({ error: '编码链无效' }, { status: 400 })
   }
 
   try {
-    const plan = rows.map(({ id, word, code }: AdminChainPlanRow) => ({ id, word: word.trim(), code: code.trim().toLowerCase() }))
+    const plan = rows.map(({ id, word }: AdminChainPlanRow) => ({ id, word: word.trim() }))
     return NextResponse.json({ codes: await planAdminChainCodes(id, plan) })
   } catch (error) {
     if (error instanceof ItemReviewError) return NextResponse.json({ error: error.message }, { status: error.status })

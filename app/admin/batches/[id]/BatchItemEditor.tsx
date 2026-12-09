@@ -57,6 +57,9 @@ export default function BatchItemEditor({ batchId, contentVersion, rows, onSaved
   const [order, setOrder] = useState(() => [...editable].sort((a, b) => (a.type ?? '').localeCompare(b.type ?? '') ||
     (a.code ?? '').localeCompare(b.code ?? '') || (a.weight ?? Infinity) - (b.weight ?? Infinity) || a.id - b.id).map(row => row.id))
   const [drafts, setDrafts] = useState(() => Object.fromEntries(originals))
+  // Chains whose codes came from a drag plan, and rows whose code the admin typed since.
+  const [dragged, setDragged] = useState<ReadonlySet<number>>(() => new Set())
+  const [manual, setManual] = useState<ReadonlySet<number>>(() => new Set())
   const [planning, setPlanning] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -70,6 +73,8 @@ export default function BatchItemEditor({ batchId, contentVersion, rows, onSaved
     return before === after ? [] : [{ key, label, before, after }]
   })
   const changedIds = order.filter(id => diffsOf(id).length > 0)
+  const planned = (id: number) => dragged.has(chainOf.get(id) ?? -1) && !manual.has(id)
+  const unplaced = order.filter(id => planned(id) && !drafts[id].code)
 
   const chainMembers = (chain: number) => order.filter(id => chainOf.get(id) === chain)
   const move = async (id: number, targetId: number) => {
@@ -86,14 +91,16 @@ export default function BatchItemEditor({ batchId, contentVersion, rows, onSaved
     })
     setPlanning(true)
     try {
-      const { codes } = await apiRequest<{ codes: { id: number; code: string }[] }>(
+      const { codes } = await apiRequest<{ codes: { id: number; code: string | null }[] }>(
         `/api/admin/batches/${batchId}/items/code-plan`,
-        { method: 'POST', body: { rows: moved.map(member => ({ id: member, word: drafts[member].word, code: originals.get(member)!.code })) } },
+        { method: 'POST', body: { rows: moved.map(member => ({ id: member, word: drafts[member].word })) } },
       )
       setDrafts(current => ({
         ...current,
-        ...Object.fromEntries(codes.map(({ id: codeId, code }) => [codeId, { ...current[codeId], code }])),
+        ...Object.fromEntries(codes.map(({ id: codeId, code }) => [codeId, { ...current[codeId], code: code ?? '' }])),
       }))
+      setDragged(current => new Set(current).add(chain))
+      setManual(current => new Set([...current].filter(member => !moved.includes(member))))
       setFailure(null)
     } catch (error) {
       setFailure({ message: errorMessage(error, '计算编码失败'), stale: false })
@@ -106,7 +113,8 @@ export default function BatchItemEditor({ batchId, contentVersion, rows, onSaved
     setSaving(true)
     setFailure(null)
     try {
-      const items = changedIds.map(id => {
+      const typed = order.filter(id => manual.has(id) && dragged.has(chainOf.get(id) ?? -1))
+      const items = order.filter(id => changedIds.includes(id) || typed.includes(id)).map(id => {
         const draft = drafts[id]
         const original = originals.get(id)!
         const weight = draft.weight.trim()
@@ -114,10 +122,12 @@ export default function BatchItemEditor({ batchId, contentVersion, rows, onSaved
           id, word: draft.word, oldWord: draft.oldWord || null, code: draft.code, type: draft.type || null,
           ...(draft.weight === original.weight ? {} : { weight: weight === '' ? null : /^-?\d+$/.test(weight) ? Number(weight) : weight }),
           ...(draft.remark === original.remark ? {} : { remark: draft.remark || null }),
+          ...(typed.includes(id) ? { manualCode: true } : {}),
         }
       })
+      const chains = [...dragged].map(chainMembers)
       await onSaved(await apiRequest<SavedEdits>(`/api/admin/batches/${batchId}/items/edit`, {
-        method: 'POST', body: { expectedContentVersion: contentVersion, items },
+        method: 'POST', body: { expectedContentVersion: contentVersion, items, chains },
       }))
     } catch (error) {
       setFailure({ message: errorMessage(error, '保存修改失败'), stale: (error as { status?: number })?.status === 409 })
@@ -132,7 +142,7 @@ export default function BatchItemEditor({ batchId, contentVersion, rows, onSaved
   return (
     <section aria-label="编辑词条" className="space-y-2">
       <div className="sticky top-16 z-20 flex flex-wrap items-center gap-2 rounded-lg border border-default-200 bg-background px-3 py-2">
-        <Button size="sm" color="primary" isDisabled={!changedIds.length || planning} onPress={() => setConfirming(true)}>
+        <Button size="sm" color="primary" isDisabled={!changedIds.length || planning || unplaced.length > 0} onPress={() => setConfirming(true)}>
           保存修改（{changedIds.length}）
         </Button>
         <Button size="sm" variant="light" isDisabled={saving} onPress={onCancel}>取消编辑</Button>
@@ -189,8 +199,13 @@ export default function BatchItemEditor({ batchId, contentVersion, rows, onSaved
                 )}
                 <input aria-label={`#${id} 词`} className={`${inputClass} w-32`} value={draft.word}
                   onChange={event => setField(id, 'word', event.target.value)} />
-                <input aria-label={`#${id} 编码`} className={`${inputClass} w-24 font-mono`} value={draft.code}
-                  onChange={event => setField(id, 'code', event.target.value)} />
+                <input aria-label={`#${id} 编码`} aria-invalid={unplaced.includes(id) || undefined}
+                  className={`${inputClass} w-24 font-mono ${unplaced.includes(id) ? 'border-danger' : ''}`} value={draft.code}
+                  onChange={event => {
+                    setField(id, 'code', event.target.value)
+                    setManual(current => new Set(current).add(id))
+                  }} />
+                {unplaced.includes(id) && <span className="text-xs text-danger">无可用编码</span>}
                 <input aria-label={`#${id} 权重`} inputMode="numeric" placeholder="自动" className={`${inputClass} w-20 tabular-nums`}
                   value={draft.weight} onChange={event => setField(id, 'weight', event.target.value)} />
                 <select aria-label={`#${id} 类型`} className={inputClass} value={draft.type}
