@@ -483,10 +483,11 @@ describe('draft reads (X-Bot-Token + bound platform user, no session)', () => {
     const { GET } = await import('./bot/batches/[id]/route')
     const url = '/api/bot/batches/batch-draft?platform=qq&platformId=10001'
     const row = draftBatchRow()
-    db.fn('batch.findUnique').mockResolvedValue({
+    const stored = {
       id: row.id, contentVersion: row.contentVersion, status: 'Draft', creatorId: OWNER.id,
       pullRequests: [{ id: 11, userId: OWNER.id, word: '键道', oldWord: '键盘', code: 'jdao', action: 'Change', type: 'Phrase', weight: 3, remark: null }],
-    })
+    }
+    db.fn('batch.findUnique').mockResolvedValue(stored)
     const { status, body } = await json(GET(req('GET', url), params({ id: 'batch-draft' })))
     expect(status).toBe(200)
     expect(body.batch).toMatchObject({
@@ -495,7 +496,7 @@ describe('draft reads (X-Bot-Token + bound platform user, no session)', () => {
     })
     expect(body.batch.creatorId).toBeGreaterThan(0)
 
-    db.fn('batch.findUnique').mockResolvedValueOnce({ ...(await db.fn('batch.findUnique')()), status: 'Rejected' })
+    db.fn('batch.findUnique').mockResolvedValueOnce({ ...stored, status: 'Rejected' })
     const rejected = await json(GET(req('GET', url), params({ id: 'batch-draft' })))
     expect(rejected.status).toBe(200)
     expect(rejected.body.batch.status).toBe('Rejected')
