@@ -275,6 +275,11 @@ describe('bot-only lookup endpoints (X-Bot-Token)', () => {
     // The bot accepts the miss body on HTTP 200 or 404; a 404 without it means "route missing".
     expect([200, 404]).toContain(miss.status)
     expect(miss.body).toEqual({ ok: false, status: 404, text: '' })
+
+    // Upstream down (cache miss, network fails): HTTP 502 tells the bot "temporary", not "absent".
+    const down = await json(POST(req('POST', '/api/bot/evidence/fetch', { sourceId: 'handian', word: '键道' })))
+    expect(down.status).toBe(502)
+    expect(down.body).toEqual({ ok: false, status: 502, text: '' })
   })
 })
 
@@ -715,19 +720,83 @@ describe('draft writes and transitions (X-Bot-Token + bound platform user)', () 
     expect(stale.body).toMatchObject({ success: false, message: expect.any(String) })
   })
 
-  it('POST /api/bot/pull-requests/batch: unconfirmed write returns the ticket {requiresConfirmation, batchId, contentVersion, warningDigest}', async () => {
+  it('POST /api/bot/pull-requests/batch: previewOnly answers HTTP 200 with the ticket the undo restore checks', async () => {
     const { POST } = await import('./bot/pull-requests/batch/route')
     db.fn('batch.findUnique').mockResolvedValue({ id: 'batch-draft', creatorId: OWNER.id, status: 'Draft', contentVersion: 4 })
-    const { status, body } = await json(POST(req('POST', '/api/bot/pull-requests/batch', {
-      ...identity, batchId: 'batch-draft', items: [{ action: 'Create', word: '键道', code: 'jdao', type: 'Phrase' }],
-    })))
-    expect([200, 400]).toContain(status)
-    expect(body).toMatchObject({ requiresConfirmation: true, batchId: 'batch-draft', contentVersion: 4, warningDigest: hex64 })
+    const body = { ...identity, batchId: 'batch-draft', items: [{ action: 'Create', word: '键道', code: 'jdao', type: 'Phrase' }] }
+    const preview = await json(POST(req('POST', '/api/bot/pull-requests/batch', { ...body, confirmed: false, previewOnly: true })))
+    expect(preview.status).toBe(200)
+    expect(preview.body).toMatchObject({ requiresConfirmation: true, batchId: 'batch-draft', contentVersion: 4, warningDigest: hex64 })
 
     state.boundUser = null
-    expect((await POST(req('POST', '/api/bot/pull-requests/batch', {
-      ...identity, batchId: 'batch-draft', items: [{ action: 'Create', word: '键道', code: 'jdao', type: 'Phrase' }],
-    }))).status).toBe(404)
+    expect((await POST(req('POST', '/api/bot/pull-requests/batch', body))).status).toBe(404)
+  })
+
+  it('POST /api/bot/pull-requests/batch: confirmed ticket writes and returns success/batchId/pullRequestCount/contentVersion; stale digest is 409', async () => {
+    const { POST } = await import('./bot/pull-requests/batch/route')
+    const draft = { id: 'batch-draft', creatorId: OWNER.id, status: 'Draft', description: '键道助手草稿批次', contentVersion: 4 }
+    db.fn('batch.findUnique').mockResolvedValue(draft)
+    const items = [{ action: 'Create', word: '键道', code: 'jdao', type: 'Phrase' }]
+    const body = { ...identity, batchId: 'batch-draft', items }
+    const preview = await json(POST(req('POST', '/api/bot/pull-requests/batch', { ...body, confirmed: false, previewOnly: true })))
+
+    db.fn('batch.updateMany').mockResolvedValueOnce({ count: 1 })
+    db.fn('pullRequest.create').mockResolvedValueOnce({ id: 41, ...items[0], batchId: 'batch-draft' })
+    const written = await json(POST(req('POST', '/api/bot/pull-requests/batch', {
+      ...body, confirmed: true, expectedContentVersion: 4, expectedWarningDigest: preview.body.warningDigest,
+    })))
+    expect(written.status).toBe(200)
+    expect(written.body).toMatchObject({ success: true, batchId: 'batch-draft', pullRequestCount: items.length, contentVersion: 5 })
+    expect(db.fn('pullRequest.create')).toHaveBeenCalledTimes(1)
+
+    // The version claim would succeed, so only the digest check may refuse.
+    db.fn('batch.updateMany').mockResolvedValue({ count: 1 })
+    db.fn('pullRequest.create').mockClear()
+    const stale = await json(POST(req('POST', '/api/bot/pull-requests/batch', {
+      ...body, confirmed: true, expectedContentVersion: 4, expectedWarningDigest: '0'.repeat(64),
+    })))
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({ success: false, message: expect.any(String) })
+    expect(db.fn('pullRequest.create')).not.toHaveBeenCalled()
+  })
+
+  it('POST /api/bot/pull-requests/batch-draft: confirmed ticket writes and returns the full draft result; stale digest is 409', async () => {
+    const { POST } = await import('./bot/pull-requests/batch-draft/route')
+    const items = [{ action: 'Create', word: '键道', code: 'jdao', type: 'Phrase' }]
+    const body = { ...identity, batchId: 'batch-draft', expectedContentVersion: 4, items }
+    db.fn('batch.findUnique').mockResolvedValue({ id: 'batch-draft', creatorId: OWNER.id, status: 'Draft', contentVersion: 4 })
+    const preview = await json(POST(req('POST', '/api/bot/pull-requests/batch-draft', body)))
+    expect(preview.status).toBe(400)
+
+    db.fn('batch.findUnique')
+      .mockResolvedValueOnce({ id: 'batch-draft', creatorId: OWNER.id, status: 'Draft', contentVersion: 4 })
+      .mockResolvedValueOnce({
+        contentVersion: 5,
+        pullRequests: [{ id: 41, action: 'Create', word: '键道', code: 'jdao', type: 'Phrase', weight: null, status: 'Pending', conflictReason: null, needsManualReview: false }],
+      })
+    db.fn('batch.updateMany').mockResolvedValueOnce({ count: 1 })
+    const written = await json(POST(req('POST', '/api/bot/pull-requests/batch-draft', {
+      ...body, confirmed: true, expectedWarningDigest: preview.body.warningDigest,
+    })))
+    expect(written.status).toBe(200)
+    expect(written.body).toMatchObject({
+      success: true, batchId: 'batch-draft', contentVersion: 5,
+      successCount: 1, failedCount: 0, skippedCount: 0, warnedCount: 0, failed: [], skipped: [], warned: [],
+      draftItems: [{ id: int, action: 'Create', word: '键道', code: 'jdao', type: 'Phrase', weight: null, status: 'Pending', needsManualReview: false }],
+      draftTotal: 1,
+    })
+    expect(db.fn('pullRequest.create')).toHaveBeenCalledTimes(1)
+
+    db.fn('batch.findUnique').mockResolvedValue({ id: 'batch-draft', creatorId: OWNER.id, status: 'Draft', contentVersion: 4 })
+    // The version claim would succeed, so only the digest check may refuse.
+    db.fn('batch.updateMany').mockResolvedValue({ count: 1 })
+    db.fn('pullRequest.create').mockClear()
+    const stale = await json(POST(req('POST', '/api/bot/pull-requests/batch-draft', {
+      ...body, confirmed: true, expectedWarningDigest: '0'.repeat(64),
+    })))
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({ success: false, message: expect.any(String) })
+    expect(db.fn('pullRequest.create')).not.toHaveBeenCalled()
   })
 
   it('PATCH /api/bot/pull-requests/{id}: weight update success; changed item/version is 409', async () => {
