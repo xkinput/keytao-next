@@ -35,7 +35,8 @@ async function fetchDownload(url: URL): Promise<Response> {
     }
 
     const location = response.headers.get('Location')
-    await response.body?.cancel()
+    // Next.js tees fetch response bodies, so cancellation can wait on the other branch.
+    void response.body?.cancel().catch(() => undefined)
     if (!location || !URL.canParse(location, url)) {
       throw new Error('Download redirect has an invalid location')
     }

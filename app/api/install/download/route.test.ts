@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises'
 import { NextRequest } from 'next/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GET } from './route'
@@ -64,6 +65,23 @@ describe('GET /api/install/download', () => {
       [url, 'manual'],
       [new URL(location, url).toString(), 'manual'],
     ])
+  })
+
+  it('follows a redirect while the duplicate response body is still unread', async () => {
+    const location = 'https://release-assets.githubusercontent.com/example/keytao.zip'
+    const [body, duplicateBody] = new Blob(['Redirecting']).stream().tee()
+    fetchMock.mockResolvedValueOnce(new Response(body, { status: 302, headers: { location } }))
+
+    const download = GET(downloadRequest(githubUrl))
+    try {
+      await setImmediate()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      const response = await download
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe('zip')
+    } finally {
+      await Promise.all([duplicateBody.cancel(), download])
+    }
   })
 
   it('follows both Gitee redirects and streams the attachment', async () => {
