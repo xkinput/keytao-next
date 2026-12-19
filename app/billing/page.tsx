@@ -566,23 +566,6 @@ export default function BillingPage() {
                     </>
                   ) : activeOrder.channel === 'MANUAL_QR' ? (
                     <div className="w-full space-y-4">
-                      {activeOrder.memo && (
-                        <div className="mx-auto flex max-w-lg flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
-                          <div className="text-xs sm:text-sm">
-                            <span className="text-default-500">转账必填附言：</span>
-                            <code className="font-mono font-bold text-primary">{activeOrder.memo}</code>
-                          </div>
-                          <Button
-                            size="sm"
-                            color="primary"
-                            variant="flat"
-                            startContent={copiedOrder === activeOrder.memo ? <IconCheck className="h-3.5 w-3.5" /> : <IconCopy className="h-3.5 w-3.5" />}
-                            onPress={() => copyText(activeOrder.memo!)}
-                          >
-                            {copiedOrder === activeOrder.memo ? '已复制附言' : '复制订单附言'}
-                          </Button>
-                        </div>
-                      )}
                       <div className="flex flex-wrap justify-center gap-6">
                         {(activeOrder.wechatQrUrl || channels?.manualQr.wechatQrUrl) && (
                           <div className="flex flex-col items-center gap-2">
@@ -591,7 +574,7 @@ export default function BillingPage() {
                             <img
                               src={activeOrder.wechatQrUrl || channels?.manualQr.wechatQrUrl}
                               alt="微信收款码"
-                              className="h-44 w-44 rounded-xl border bg-white object-contain p-2"
+                              className="h-48 w-48 rounded-xl border bg-white object-contain p-2 shadow-sm"
                             />
                           </div>
                         )}
@@ -602,14 +585,44 @@ export default function BillingPage() {
                             <img
                               src={activeOrder.alipayQrUrl || channels?.manualQr.alipayQrUrl}
                               alt="支付宝收款码"
-                              className="h-44 w-44 rounded-xl border bg-white object-contain p-2"
+                              className="h-48 w-48 rounded-xl border bg-white object-contain p-2 shadow-sm"
                             />
                           </div>
                         )}
                       </div>
-                      <p className="text-center text-xs text-default-500">
-                        {activeOrder.instructions || channels?.manualQr.instructions || '扫码转账时请在备注中填写上方订单附言，付款后提交付款备注，管理员核对后立即为您开通。'}
-                      </p>
+
+                      {/* Large prominent payment memo instruction directly below QR codes */}
+                      {(() => {
+                        const accountText = user ? `${user.name} (#${user.id})` : '您的登录账号'
+                        const planText = selectedPlan
+                          ? `${TIER_TITLES[selectedPlan.tier] ?? selectedPlan.name} ${yearly ? '年付' : '月付'}`
+                          : (activeOrder.plan?.name ?? 'AI 订阅')
+                        const fullRemark = `${accountText} + ${planText} + ${activeOrder.memo || activeOrder.orderNo}`
+                        return (
+                          <div className="mx-auto max-w-xl space-y-2.5 rounded-xl border-2 border-warning/60 bg-warning/10 p-4 text-center">
+                            <p className="text-base font-bold text-foreground sm:text-lg">
+                              付款备注请务必填写：您的个人账号 + 购买计划
+                            </p>
+                            <p className="text-sm font-semibold text-primary">
+                              推荐直接复制备注：<code className="rounded bg-background/80 px-2 py-0.5 font-mono">{fullRemark}</code>
+                            </p>
+                            <div className="flex flex-wrap justify-center gap-2 pt-0.5">
+                              <Button
+                                size="sm"
+                                color="primary"
+                                startContent={copiedOrder === fullRemark ? <IconCheck className="h-4 w-4" /> : <IconCopy className="h-4 w-4" />}
+                                onPress={() => copyText(fullRemark)}
+                              >
+                                {copiedOrder === fullRemark ? '已复制完整备注' : '一键复制「账号 + 计划」备注'}
+                              </Button>
+                            </div>
+                            <p className="text-xs leading-relaxed text-default-600">
+                              为避免转账后找不到对应账号，请务必备注账号与套餐；付款后请在下方提交核对备注，或联系页面底部客服（默认微信 <span className="font-mono font-semibold text-foreground">reasink</span>，可切 QQ）发送<span className="font-semibold text-foreground">付款订单截图 + 个人账号</span>立即开通。
+                            </p>
+                          </div>
+                        )
+                      })()}
+
                       <form onSubmit={handleSubmitNote} className="mx-auto flex max-w-md flex-col gap-2">
                         <Input
                           label="付款备注（转账昵称 / 微信或支付宝单号后四位）"
@@ -818,7 +831,7 @@ export default function BillingPage() {
         )}
 
         {/* Customer Support Contact */}
-        <SupportContactCard orderNo={activeOrder?.orderNo} />
+        <SupportContactCard orderNo={activeOrder?.orderNo} accountHint={user?.name} />
       </div>
     </main>
   )

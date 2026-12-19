@@ -236,39 +236,55 @@ export default function SponsorPage() {
           </ul>
         </div>
 
-        {/* Account-bound XorPay Sponsor Flow */}
+        {/* Sponsor Payment Section — guest donations allowed directly; logged-in users can also create tracked orders */}
         <section className="w-full rounded-2xl border border-default-200 bg-content1 p-6 flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold text-foreground">在线赞助（绑定账号 · 自动登记）</h2>
+              <h2 className="text-base font-semibold text-foreground">扫码赞助键道</h2>
               <p className="text-xs text-default-500 mt-0.5">
-                登录后选择金额即可生成专属收款码，自动关联您的账户 ID 与登录名，收款成功自动入榜并保留订单记录。
+                未登录也可直接扫码捐赠；登录账号赞助可自动绑定您的 ID 与登录名并留存订单记录。
               </p>
             </div>
-            {loggedIn && user && (
+            {loggedIn && user ? (
               <Chip size="sm" variant="flat" color="primary" startContent={<IconUser className="h-3.5 w-3.5" />}>
                 {user.nickname && user.nickname !== user.name ? `${user.nickname} (@${user.name})` : user.name} · #{user.id}
               </Chip>
-            )}
+            ) : isClientReady ? (
+              <Button as={NextLink} href="/login?redirect=/sponsor" size="sm" variant="flat" color="primary">
+                登录绑定账号（可选）
+              </Button>
+            ) : null}
           </div>
 
           {!isClientReady ? (
             <div className="flex justify-center py-6"><Spinner size="sm" /></div>
           ) : !loggedIn ? (
-            <div className="rounded-xl border border-primary/25 bg-primary/5 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <p className="text-sm font-medium text-foreground">请先登录您的 KeyTao 账号</p>
-                <p className="text-xs text-default-500">
-                  登录后赞助会自动记录您的账号 ID 与用户名，便于后台识别赞助徽章并在您的订单页查看状态。
-                </p>
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row gap-5 justify-center">
+                <div className="flex-1 flex flex-col items-center gap-2.5 rounded-xl border border-default-200 bg-background/60 p-4">
+                  <Chip color="success" variant="flat" size="sm">微信赞赏 / 收款码</Chip>
+                  <div className="relative w-48 h-48 rounded-xl overflow-hidden border border-default-100 bg-white p-1.5 shadow-sm">
+                    <Image src="/wechat.jpg" alt="微信赞赏码" fill className="object-contain" />
+                  </div>
+                </div>
+                <div className="flex-1 flex flex-col items-center gap-2.5 rounded-xl border border-default-200 bg-background/60 p-4">
+                  <Chip color="primary" variant="flat" size="sm">支付宝收款码</Chip>
+                  <div className="relative w-48 h-48 rounded-xl overflow-hidden border border-default-100 bg-white p-1.5 shadow-sm">
+                    <Image src="/alipay.jpg" alt="支付宝收款码" fill className="object-contain" />
+                  </div>
+                </div>
               </div>
-              <div className="flex shrink-0 gap-2">
-                <Button as={NextLink} href="/login?redirect=/sponsor" color="primary" size="sm">
-                  登录并赞助
-                </Button>
-                <Button as={NextLink} href="/register" variant="bordered" size="sm">
-                  注册账号
-                </Button>
+
+              <div className="rounded-xl border-2 border-warning/60 bg-warning/10 p-4 text-center space-y-1.5">
+                <p className="text-base font-bold text-foreground sm:text-lg">
+                  扫码转账备注请务必填写：您的个人账号（或昵称）+ 赞助留言
+                </p>
+                <p className="text-xs sm:text-sm text-default-600">
+                  示例：<span className="font-semibold text-foreground">键道赞助 + 账号名 + 留言内容</span>（您的名字与留言将展示在下方赞助者名单，并便于关联赞助者徽章）。
+                </p>
+                <p className="text-xs text-default-500">
+                  付款后如需加急登记或关联账号，请添加下方客服（默认微信 <span className="font-mono font-semibold text-foreground">reasink</span>，可切 QQ）发送<span className="font-semibold text-foreground">付款截图 + 个人账号</span>。
+                </p>
               </div>
             </div>
           ) : orderCheckoutEnabled ? (
@@ -286,26 +302,40 @@ export default function SponsorPage() {
 
                 {activeOrder.status === 'PENDING' && activeOrder.channel === 'MANUAL_QR' ? (
                   <div className="w-full space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-4 py-2.5 text-xs">
-                      <span>转账备注附言：<code className="font-mono font-bold text-primary">{activeOrder.memo || activeOrder.orderNo}</code></span>
-                      <Button size="sm" color="primary" variant="flat" onPress={() => copyOrderNo(activeOrder.memo || activeOrder.orderNo)}>
-                        {copiedOrder ? '已复制附言' : '复制附言'}
-                      </Button>
-                    </div>
                     <div className="flex flex-col sm:flex-row gap-4 justify-center">
                       <div className="flex-1 flex flex-col items-center gap-2">
                         <Chip color="success" variant="flat" size="sm">微信收款码</Chip>
-                        <div className="relative w-44 h-44 rounded-xl overflow-hidden border border-default-100 bg-white p-1">
+                        <div className="relative w-48 h-48 rounded-xl overflow-hidden border border-default-100 bg-white p-1.5 shadow-sm">
                           <Image src={activeOrder.wechatQrUrl || '/wechat.jpg'} alt="微信赞赏码" fill className="object-contain" />
                         </div>
                       </div>
                       <div className="flex-1 flex flex-col items-center gap-2">
                         <Chip color="primary" variant="flat" size="sm">支付宝收款码</Chip>
-                        <div className="relative w-44 h-44 rounded-xl overflow-hidden border border-default-100 bg-white p-1">
+                        <div className="relative w-48 h-48 rounded-xl overflow-hidden border border-default-100 bg-white p-1.5 shadow-sm">
                           <Image src={activeOrder.alipayQrUrl || '/alipay.jpg'} alt="支付宝收款码" fill className="object-contain" />
                         </div>
                       </div>
                     </div>
+
+                    <div className="rounded-xl border-2 border-warning/60 bg-warning/10 p-4 text-center space-y-2">
+                      <p className="text-base font-bold text-foreground sm:text-lg">
+                        转账备注请务必填写：您的个人账号 + 键道赞助
+                      </p>
+                      <p className="text-sm font-semibold text-primary">
+                        推荐备注：<code className="rounded bg-background/80 px-2 py-0.5 font-mono">{user?.name} (#{user?.id}) + 键道赞助 + {activeOrder.memo || activeOrder.orderNo}</code>
+                      </p>
+                      <Button
+                        size="sm"
+                        color="primary"
+                        onPress={() => copyOrderNo(`${user?.name ?? ''} (#${user?.id ?? ''}) + 键道赞助 + ${activeOrder.memo || activeOrder.orderNo}`)}
+                      >
+                        {copiedOrder ? '已复制备注' : '一键复制转账备注'}
+                      </Button>
+                      <p className="text-xs text-default-600">
+                        付款后请提交下方备注，或把<span className="font-semibold text-foreground">付款截图 + 个人账号</span>发送给下方客服（默认微信 <span className="font-mono font-semibold">reasink</span>）以便核对登记。
+                      </p>
+                    </div>
+
                     <form onSubmit={handleSubmitNote} className="mx-auto flex max-w-md flex-col gap-2">
                       <Input
                         label="付款备注（转账昵称 / 单号后四位）"
@@ -531,7 +561,7 @@ export default function SponsorPage() {
         </div>
 
         {/* Support Contact Card */}
-        <SupportContactCard orderNo={activeOrder?.orderNo} />
+        <SupportContactCard orderNo={activeOrder?.orderNo} accountHint={user?.name} />
 
         {/* Open source projects */}
         <div className="w-full flex flex-col gap-3">

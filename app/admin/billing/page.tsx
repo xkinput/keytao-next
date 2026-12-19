@@ -8,6 +8,7 @@ import {
 import { apiRequest, useAPI } from '@/lib/hooks/useSWR'
 import { dateText, matchesUser, money, OrdersTable, PlanChip, selectClass, userName, type BillingUser, type Order } from './shared'
 import RedemptionCodes from './RedemptionCodes'
+import PlanUsageDetails from '../users/PlanUsageDetails'
 
 type Overview = { activeSubscribers: number; activeTrials: number; today: { predict: number; transform: number }; monthRevenueFen: number }
 const sortOptions = {
@@ -17,10 +18,11 @@ const sortOptions = {
   tokens: ['累计 Token', (u: BillingUser) => u.aiUsage.totalTokens],
 } as const
 
-function UsersUsage() {
-  const { data, error, isLoading } = useAPI<{ users: BillingUser[] }>('/api/admin/users')
+function UsersUsage({ onOverviewChange }: { onOverviewChange: () => Promise<unknown> }) {
+  const { data, error, isLoading, mutate } = useAPI<{ users: BillingUser[] }>('/api/admin/users')
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<keyof typeof sortOptions>('month')
+  const [selectedUser, setSelectedUser] = useState<BillingUser | null>(null)
   const usageRank = sortOptions[sort][1]
   const users = (data?.users ?? []).filter(user => matchesUser(user, query))
     .sort((a, b) => usageRank(b) - usageRank(a) || a.id - b.id)
@@ -29,17 +31,36 @@ function UsersUsage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-3">
-        <Input className="max-w-xs" label="搜索用户" placeholder="用户 ID、姓名、邮箱" value={query} onValueChange={setQuery} />
+        <Input className="max-w-xs" label="搜索用户" placeholder="用户 ID、登录名、昵称、邮箱" value={query} onValueChange={setQuery} />
         <select aria-label="按用量从高到低排序" className={selectClass} value={sort} onChange={event => setSort(event.target.value as keyof typeof sortOptions)}>
           {Object.entries(sortOptions).map(([key, [label]]) => <option key={key} value={key}>按{label}排序↓</option>)}
         </select>
       </div>
+      {selectedUser && (
+        <Card className="border border-primary/30 bg-content1">
+          <CardBody className="space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-base font-semibold">
+                快捷分配：{userName(selectedUser)} · #{selectedUser.id}
+              </div>
+              <Button size="sm" variant="light" onPress={() => setSelectedUser(null)}>收起</Button>
+            </div>
+            <PlanUsageDetails
+              userId={selectedUser.id}
+              compact
+              onChange={async () => { await Promise.all([mutate(), onOverviewChange()]) }}
+            />
+          </CardBody>
+        </Card>
+      )}
       <div className="overflow-x-auto">
         <Table aria-label="用户用量明细">
           <TableHeader>
             <TableColumn>用户</TableColumn><TableColumn>订阅计划</TableColumn><TableColumn>到期时间</TableColumn>
+            <TableColumn>单次额度（联想 / 润色）</TableColumn>
             <TableColumn>今日（联想 / 润色）</TableColumn><TableColumn>本月（联想 / 润色）</TableColumn>
             <TableColumn>总计（联想 / 润色）</TableColumn><TableColumn>累计估算 Token</TableColumn>
+            <TableColumn>操作</TableColumn>
           </TableHeader>
           <TableBody emptyContent="没有符合条件的用户">
             {users.map(user => (
@@ -47,10 +68,21 @@ function UsersUsage() {
                 <TableCell>{userName(user)} · #{user.id}</TableCell>
                 <TableCell><PlanChip subscription={user.subscription} /></TableCell>
                 <TableCell>{dateText(user.subscription.expiresAt)}</TableCell>
+                <TableCell>{user.subscription.bonusPredictBalance} / {user.subscription.bonusTransformBalance}</TableCell>
                 <TableCell>{user.aiUsage.todayPredict} / {user.aiUsage.todayTransform}</TableCell>
                 <TableCell>{user.aiUsage.monthPredict} / {user.aiUsage.monthTransform}</TableCell>
                 <TableCell>{user.aiUsage.totalPredict} / {user.aiUsage.totalTransform}</TableCell>
                 <TableCell>{user.aiUsage.totalTokens.toLocaleString('zh-CN')}</TableCell>
+                <TableCell>
+                  <Button
+                    size="sm"
+                    variant={selectedUser?.id === user.id ? 'solid' : 'flat'}
+                    color="primary"
+                    onPress={() => setSelectedUser(current => (current?.id === user.id ? null : user))}
+                  >
+                    {selectedUser?.id === user.id ? '正在分配' : '分配套餐 / 额度'}
+                  </Button>
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -133,7 +165,7 @@ export default function BillingPage() {
           <Tab id="orders">支付订单<Tabs.Indicator /></Tab>
           <Tab id="codes">兑换码管理<Tabs.Indicator /></Tab>
         </Tabs.List>
-        <Tabs.Panel id="usage" className="pt-4"><UsersUsage /></Tabs.Panel>
+        <Tabs.Panel id="usage" className="pt-4"><UsersUsage onOverviewChange={() => mutate()} /></Tabs.Panel>
         <Tabs.Panel id="orders" className="pt-4"><PaymentOrders onChange={() => mutate()} /></Tabs.Panel>
         <Tabs.Panel id="codes" className="pt-4"><RedemptionCodes /></Tabs.Panel>
       </Tabs>
