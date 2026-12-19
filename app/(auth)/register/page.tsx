@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Card, CardHeader, CardBody, CardFooter, Input, Button, Divider } from '@/lib/heroui-compat'
@@ -31,8 +31,15 @@ export default function RegisterPage() {
   const [email, setEmail] = useState('')
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
   const [turnstileReset, setTurnstileReset] = useState(0)
+  const [fromApp, setFromApp] = useState(false)
+  const [registeredUser, setRegisteredUser] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('from') === 'app') setFromApp(true)
+  }, [])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -91,6 +98,11 @@ export default function RegisterPage() {
         }
       }
 
+      if (fromApp) {
+        setRegisteredUser(data.user.name)
+        return
+      }
+
       router.push('/')
       router.refresh()
     } catch (err: unknown) {
@@ -101,12 +113,53 @@ export default function RegisterPage() {
     }
   }
 
+  if (registeredUser) {
+    const appLoginUrl = `keytao://ime/login?username=${encodeURIComponent(registeredUser)}`
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <Card className="w-full max-w-md">
+          <CardHeader className="flex flex-col gap-1 items-center pb-4 pt-8 text-center">
+            <h1 className="text-2xl font-bold text-foreground">注册成功</h1>
+            <p className="text-small text-default-500">
+              账号 <span className="font-semibold text-foreground">{registeredUser}</span> 已创建完成
+            </p>
+          </CardHeader>
+          <CardBody className="gap-3 px-8 pb-8">
+            <p className="text-sm text-default-600 text-center">
+              点击下方按钮即可直接切回 KeyTao App（已自动填入您的用户名），登录后可免费领取 AI 试用并开启云端同步。
+            </p>
+            <Button
+              as="a"
+              href={appLoginUrl}
+              color="primary"
+              size="lg"
+              className="w-full"
+            >
+              返回 KeyTao App 登录
+            </Button>
+            <Button
+              as={Link}
+              href="/billing?from=app"
+              variant="bordered"
+              size="md"
+              className="w-full"
+            >
+              继续前往网页 AI 订阅中心
+            </Button>
+          </CardBody>
+        </Card>
+      </div>
+    )
+  }
+
   return (
     <div className="min-h-screen flex items-center justify-center p-4">
       <Card className="w-full max-w-md">
         <CardHeader className="flex flex-col gap-1 items-center pb-6 pt-8">
           <h1 className="text-3xl font-bold">KeyTao</h1>
-          <p className="text-small text-default-500">创建新账号</p>
+          <p className="text-small text-default-500">
+            {fromApp ? '创建 KeyTao 账号，完成后可一键返回 App' : '创建新账号'}
+          </p>
         </CardHeader>
 
         <CardBody className="gap-4 px-8">

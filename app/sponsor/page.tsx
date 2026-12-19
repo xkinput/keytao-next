@@ -223,6 +223,9 @@ export default function SponsorPage() {
             键道是一款完全由社区驱动的汉字输入方案，所有工具均开源、免费。
             你的赞助将用于域名、服务器、AI 接口等基础设施的持续投入，以及开发者的日常维护。
           </p>
+          <Button as="a" href="keytao://ime/billing-return" size="sm" variant="flat">
+            返回 KeyTao App
+          </Button>
         </div>
 
         {/* Covered costs */}

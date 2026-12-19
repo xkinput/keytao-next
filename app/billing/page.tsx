@@ -178,7 +178,21 @@ export default function BillingPage() {
 
   const [yearly, setYearly] = useState(false)
   const [selectedTier, setSelectedTier] = useState<'lite' | 'pro' | 'max'>('pro')
+  const [fromApp, setFromApp] = useState(false)
+  const [justSynced, setJustSynced] = useState(false)
   const [activeOrder, setActiveOrder] = useState<UserOrder | null>(null)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('from') === 'app') setFromApp(true)
+    const tierParam = params.get('tier')?.toLowerCase()
+    if (tierParam === 'lite' || tierParam === 'pro' || tierParam === 'max') {
+      setSelectedTier(tierParam)
+    }
+    const cycleParam = params.get('cycle')?.toLowerCase()
+    if (cycleParam === 'yearly') setYearly(true)
+    else if (cycleParam === 'monthly') setYearly(false)
+  }, [])
   const [busy, setBusy] = useState(false)
   const [checking, setChecking] = useState(false)
   const [redeemCode, setRedeemCode] = useState('')
@@ -197,6 +211,7 @@ export default function BillingPage() {
       const updated = await apiRequest<UserOrder>(`/api/billing/orders/${encodeURIComponent(orderNo)}`)
       setActiveOrder(current => (current?.orderNo === orderNo ? updated : current))
       if (updated.status === 'PAID') {
+        setJustSynced(true)
         toast.success('付款成功，您的 AI 套餐已自动升级！')
         await Promise.all([mutateEntitlement(), mutateOrders()])
       } else if (updated.status === 'CANCELED') {
@@ -269,6 +284,7 @@ export default function BillingPage() {
     try {
       await apiRequest('/api/billing/redeem', { method: 'POST', body: { code } })
       setRedeemCode('')
+      setJustSynced(true)
       toast.success('卡密兑换成功，套餐额度已生效！')
       await Promise.all([mutateEntitlement(), mutateOrders()])
     } catch (error) {
@@ -349,18 +365,29 @@ export default function BillingPage() {
                 </p>
               </div>
             </div>
-            {loggedIn && user && (
-              <Chip
-                variant="flat"
-                color="primary"
-                startContent={<IconUser className="h-3.5 w-3.5" />}
+            <div className="flex flex-wrap items-center gap-2">
+              {loggedIn && user && (
+                <Chip
+                  variant="flat"
+                  color="primary"
+                  startContent={<IconUser className="h-3.5 w-3.5" />}
+                >
+                  {user.nickname && user.nickname !== user.name
+                    ? `${user.nickname} (@${user.name})`
+                    : user.name}{' '}
+                  · #{user.id}
+                </Chip>
+              )}
+              <Button
+                as="a"
+                href="keytao://ime/billing-return"
+                size="sm"
+                color={fromApp || justSynced ? 'primary' : 'default'}
+                variant={fromApp || justSynced ? 'solid' : 'flat'}
               >
-                {user.nickname && user.nickname !== user.name
-                  ? `${user.nickname} (@${user.name})`
-                  : user.name}{' '}
-                · #{user.id}
-              </Chip>
-            )}
+                {justSynced ? '返回 KeyTao App 同步额度' : '返回 KeyTao App'}
+              </Button>
+            </div>
           </div>
         </div>
 
