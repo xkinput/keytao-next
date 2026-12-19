@@ -35,7 +35,12 @@ interface SponsorItem {
 interface BillingChannels {
   xorpayWechat: boolean
   xorpayAlipay: boolean
-  manualQr: { enabled: boolean }
+  manualQr: {
+    enabled: boolean
+    wechatQrUrl?: string
+    alipayQrUrl?: string
+    instructions?: string
+  }
 }
 
 interface SponsorOrder {
@@ -45,6 +50,11 @@ interface SponsorOrder {
   amountFen: number
   status: string
   qrCodeUrl?: string | null
+  wechatQrUrl?: string | null
+  alipayQrUrl?: string | null
+  instructions?: string | null
+  memo?: string | null
+  payerNote?: string | null
   xorpayAoid?: string | null
   xorpayStatus?: string | null
   sponsorMessage?: string | null
@@ -96,6 +106,7 @@ export default function SponsorPage() {
 
   const [amountInput, setAmountInput] = useState('12')
   const [message, setMessage] = useState('')
+  const [payerNote, setPayerNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [checking, setChecking] = useState(false)
   const [activeOrder, setActiveOrder] = useState<SponsorOrder | null>(null)
@@ -104,6 +115,7 @@ export default function SponsorPage() {
 
   const channels = channelsData?.channels
   const xorpayEnabled = Boolean(channels?.xorpayWechat || channels?.xorpayAlipay)
+  const orderCheckoutEnabled = xorpayEnabled || Boolean(channels?.manualQr?.enabled)
   const mySponsorOrders = (ordersData?.orders ?? []).filter(o => o.purpose === 'SPONSOR').slice(0, 5)
 
   const refreshOrder = useCallback(async (orderNo: string, silent = false) => {
@@ -142,7 +154,7 @@ export default function SponsorPage() {
     }
   }, [activeOrder, refreshOrder])
 
-  async function handleSponsorCheckout(channel: 'XORPAY_WECHAT' | 'XORPAY_ALIPAY') {
+  async function handleSponsorCheckout(channel: 'XORPAY_WECHAT' | 'XORPAY_ALIPAY' | 'MANUAL_QR') {
     const amountYuan = Number(amountInput)
     if (!Number.isFinite(amountYuan) || amountYuan < 1 || amountYuan > 10000) {
       toast.error('请输入 1 到 10000 元之间的赞助金额')
@@ -155,9 +167,33 @@ export default function SponsorPage() {
         body: { amountYuan, channel, message: message.trim() },
       })
       setActiveOrder(order)
+      setPayerNote('')
       await mutateOrders()
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '创建赞助订单失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleSubmitNote(e: React.FormEvent) {
+    e.preventDefault()
+    if (!activeOrder) return
+    const note = payerNote.trim()
+    if (!note) {
+      toast.error('请填写付款备注')
+      return
+    }
+    setBusy(true)
+    try {
+      await apiRequest(`/api/billing/orders/${encodeURIComponent(activeOrder.orderNo)}`, {
+        method: 'PATCH',
+        body: { payerNote: note },
+      })
+      toast.success('付款备注已提交，管理员确认后将自动为您上榜 ☕')
+      await mutateOrders()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '提交备注失败')
     } finally {
       setBusy(false)
     }
@@ -235,7 +271,7 @@ export default function SponsorPage() {
                 </Button>
               </div>
             </div>
-          ) : xorpayEnabled ? (
+          ) : orderCheckoutEnabled ? (
             activeOrder ? (
               <div className="rounded-xl border border-default-200 bg-background/70 p-5 flex flex-col items-center gap-4">
                 <div className="w-full flex flex-wrap items-center justify-between gap-2">
@@ -248,7 +284,40 @@ export default function SponsorPage() {
                   <span className="font-mono text-lg font-bold text-pink-500">¥{formatPrice(activeOrder.amountFen)}</span>
                 </div>
 
-                {activeOrder.status === 'PENDING' && activeOrder.qrCodeUrl && (
+                {activeOrder.status === 'PENDING' && activeOrder.channel === 'MANUAL_QR' ? (
+                  <div className="w-full space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-4 py-2.5 text-xs">
+                      <span>转账备注附言：<code className="font-mono font-bold text-primary">{activeOrder.memo || activeOrder.orderNo}</code></span>
+                      <Button size="sm" color="primary" variant="flat" onPress={() => copyOrderNo(activeOrder.memo || activeOrder.orderNo)}>
+                        {copiedOrder ? '已复制附言' : '复制附言'}
+                      </Button>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-4 justify-center">
+                      <div className="flex-1 flex flex-col items-center gap-2">
+                        <Chip color="success" variant="flat" size="sm">微信收款码</Chip>
+                        <div className="relative w-44 h-44 rounded-xl overflow-hidden border border-default-100 bg-white p-1">
+                          <Image src={activeOrder.wechatQrUrl || '/wechat.jpg'} alt="微信赞赏码" fill className="object-contain" />
+                        </div>
+                      </div>
+                      <div className="flex-1 flex flex-col items-center gap-2">
+                        <Chip color="primary" variant="flat" size="sm">支付宝收款码</Chip>
+                        <div className="relative w-44 h-44 rounded-xl overflow-hidden border border-default-100 bg-white p-1">
+                          <Image src={activeOrder.alipayQrUrl || '/alipay.jpg'} alt="支付宝收款码" fill className="object-contain" />
+                        </div>
+                      </div>
+                    </div>
+                    <form onSubmit={handleSubmitNote} className="mx-auto flex max-w-md flex-col gap-2">
+                      <Input
+                        label="付款备注（转账昵称 / 单号后四位）"
+                        placeholder="提交后管理员在后台一键确认并登记赞助"
+                        value={payerNote}
+                        onValueChange={setPayerNote}
+                        maxLength={200}
+                      />
+                      <Button type="submit" color="primary" size="sm" isLoading={busy}>我已付款，提交核对备注</Button>
+                    </form>
+                  </div>
+                ) : activeOrder.status === 'PENDING' && activeOrder.qrCodeUrl ? (
                   <>
                     <QrCodeBox
                       value={activeOrder.qrCodeUrl}
@@ -262,7 +331,7 @@ export default function SponsorPage() {
                       <p className="font-mono text-[11px] text-default-400">XorPay 交易号：{activeOrder.xorpayAoid}</p>
                     )}
                   </>
-                )}
+                ) : null}
 
                 {activeOrder.status === 'PAID' && (
                   <div className="w-full rounded-lg border border-success/30 bg-success/10 p-3 text-center text-sm text-success">
@@ -273,7 +342,7 @@ export default function SponsorPage() {
                 <div className="flex flex-wrap justify-center gap-2">
                   {activeOrder.status === 'PENDING' && (
                     <Button size="sm" color="primary" isLoading={checking} startContent={<IconRefresh className="h-4 w-4" />} onPress={() => refreshOrder(activeOrder.orderNo)}>
-                      我已付款，刷新状态
+                      刷新状态
                     </Button>
                   )}
                   <Button
@@ -319,7 +388,7 @@ export default function SponsorPage() {
 
                 <Input
                   label="赞助留言（选填）"
-                  placeholder="想对键道说的话，支付成功后将展示在赞助名单中"
+                  placeholder="想对键道说的话，支付确认后将展示在赞助名单中"
                   value={message}
                   onValueChange={setMessage}
                   maxLength={300}
@@ -344,6 +413,16 @@ export default function SponsorPage() {
                       onPress={() => handleSponsorCheckout('XORPAY_ALIPAY')}
                     >
                       支付宝扫码赞助 ¥{amountInput || '—'}
+                    </Button>
+                  )}
+                  {channels?.manualQr?.enabled && (
+                    <Button
+                      color={!xorpayEnabled ? 'primary' : 'default'}
+                      variant={!xorpayEnabled ? 'solid' : 'bordered'}
+                      isLoading={busy}
+                      onPress={() => handleSponsorCheckout('MANUAL_QR')}
+                    >
+                      微信 / 支付宝扫码赞助 ¥{amountInput || '—'}
                     </Button>
                   )}
                 </div>

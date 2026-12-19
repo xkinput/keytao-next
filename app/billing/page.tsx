@@ -566,34 +566,61 @@ export default function BillingPage() {
                     </>
                   ) : activeOrder.channel === 'MANUAL_QR' ? (
                     <div className="w-full space-y-4">
+                      {activeOrder.memo && (
+                        <div className="mx-auto flex max-w-lg flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
+                          <div className="text-xs sm:text-sm">
+                            <span className="text-default-500">转账必填附言：</span>
+                            <code className="font-mono font-bold text-primary">{activeOrder.memo}</code>
+                          </div>
+                          <Button
+                            size="sm"
+                            color="primary"
+                            variant="flat"
+                            startContent={copiedOrder === activeOrder.memo ? <IconCheck className="h-3.5 w-3.5" /> : <IconCopy className="h-3.5 w-3.5" />}
+                            onPress={() => copyText(activeOrder.memo!)}
+                          >
+                            {copiedOrder === activeOrder.memo ? '已复制附言' : '复制订单附言'}
+                          </Button>
+                        </div>
+                      )}
                       <div className="flex flex-wrap justify-center gap-6">
-                        {activeOrder.wechatQrUrl && (
+                        {(activeOrder.wechatQrUrl || channels?.manualQr.wechatQrUrl) && (
                           <div className="flex flex-col items-center gap-2">
                             <Chip color="success" variant="flat" size="sm">微信收款码</Chip>
                             {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={activeOrder.wechatQrUrl} alt="微信收款码" className="h-44 w-44 rounded-xl border bg-white object-contain p-2" />
+                            <img
+                              src={activeOrder.wechatQrUrl || channels?.manualQr.wechatQrUrl}
+                              alt="微信收款码"
+                              className="h-44 w-44 rounded-xl border bg-white object-contain p-2"
+                            />
                           </div>
                         )}
-                        {activeOrder.alipayQrUrl && (
+                        {(activeOrder.alipayQrUrl || channels?.manualQr.alipayQrUrl) && (
                           <div className="flex flex-col items-center gap-2">
                             <Chip color="primary" variant="flat" size="sm">支付宝收款码</Chip>
                             {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={activeOrder.alipayQrUrl} alt="支付宝收款码" className="h-44 w-44 rounded-xl border bg-white object-contain p-2" />
+                            <img
+                              src={activeOrder.alipayQrUrl || channels?.manualQr.alipayQrUrl}
+                              alt="支付宝收款码"
+                              className="h-44 w-44 rounded-xl border bg-white object-contain p-2"
+                            />
                           </div>
                         )}
                       </div>
-                      {activeOrder.instructions && (
-                        <p className="text-center text-xs text-default-500">{activeOrder.instructions}</p>
-                      )}
+                      <p className="text-center text-xs text-default-500">
+                        {activeOrder.instructions || channels?.manualQr.instructions || '扫码转账时请在备注中填写上方订单附言，付款后提交付款备注，管理员核对后立即为您开通。'}
+                      </p>
                       <form onSubmit={handleSubmitNote} className="mx-auto flex max-w-md flex-col gap-2">
                         <Input
-                          label="付款备注（转账昵称 / 单号）"
-                          placeholder="提交后管理员可在后台一键确认升级"
+                          label="付款备注（转账昵称 / 微信或支付宝单号后四位）"
+                          placeholder={activeOrder.payerNote || '提交后管理员在后台一键确认并开通套餐'}
                           value={payerNote}
                           onValueChange={setPayerNote}
                           maxLength={200}
                         />
-                        <Button type="submit" color="primary" size="sm" isLoading={busy}>提交付款备注</Button>
+                        <Button type="submit" color="primary" size="sm" isLoading={busy}>
+                          {activeOrder.payerNote ? '更新付款备注' : '我已付款，提交核对备注'}
+                        </Button>
                       </form>
                     </div>
                   ) : null}
@@ -663,11 +690,12 @@ export default function BillingPage() {
                   )}
                   {channels?.manualQr?.enabled && (
                     <Button
-                      variant="bordered"
+                      color={!channels.xorpayWechat && !channels.xorpayAlipay ? 'primary' : 'default'}
+                      variant={!channels.xorpayWechat && !channels.xorpayAlipay ? 'solid' : 'bordered'}
                       isLoading={busy}
                       onPress={() => handleCheckout('MANUAL_QR')}
                     >
-                      人工收款码付款
+                      微信 / 支付宝扫码付款 ¥{selectedPlan ? formatPrice(selectedPlan.priceFen) : ''}
                     </Button>
                   )}
                   {channels && !channels.xorpayWechat && !channels.xorpayAlipay && !channels.manualQr.enabled && (
@@ -755,17 +783,22 @@ export default function BillingPage() {
                         )}
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
-                        {order.status === 'PENDING' && (order.channel === 'XORPAY_WECHAT' || order.channel === 'XORPAY_ALIPAY') && (
+                        {order.status === 'PENDING' && (
+                          order.channel === 'XORPAY_WECHAT'
+                          || order.channel === 'XORPAY_ALIPAY'
+                          || order.channel === 'MANUAL_QR'
+                        ) && (
                           <Button
                             size="sm"
                             variant="flat"
                             color="primary"
                             onPress={() => {
                               setActiveOrder(order)
-                              void refreshOrder(order.orderNo)
+                              setPayerNote(order.payerNote ?? '')
+                              if (order.channel !== 'MANUAL_QR') void refreshOrder(order.orderNo)
                             }}
                           >
-                            查单 / 继续支付
+                            {order.channel === 'MANUAL_QR' ? '查看收款码 / 填备注' : '查单 / 继续支付'}
                           </Button>
                         )}
                         <Button
