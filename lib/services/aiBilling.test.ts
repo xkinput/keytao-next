@@ -6,8 +6,9 @@ import { POST as appleVerifyRoute } from '@/app/api/billing/apple/verify/route'
 import { POST as googleVerifyRoute } from '@/app/api/billing/google/verify/route'
 import {
   activateSubscriptionForUser, checkAndConsumeAiQuota, claimFreeTrial,
-  ensureDefaultSubscriptionPlans, getUserAiEntitlement, recordAiUsageTokens,
+  ensureDefaultSubscriptionPlans, getUserAiEntitlement, recordAiUsageTokens, refundAiQuota,
 } from './aiEntitlement'
+import { extractClientIp } from './aiPredictGuard'
 import { afdianWebhook, lantuWebhook, redeemCode, signLantu, verifyLantu } from './billingProviders'
 import { verifyApple, verifyGoogle, storeAccountTokens } from './storeBilling'
 
@@ -32,6 +33,20 @@ function lantuFields(orderNo: string, trade: string) {
     out_trade_no: orderNo, pay_no: 'provider-payment', total_fee: '6.00' }
   return { ...fields, pay_channel: 'wxpay', sign: signLantu(fields, 'fixture-key') }
 }
+
+it('ignores spoofed CF-Connecting-IP unless TRUST_CLOUDFLARE_IP=1 and prefers x-vercel-forwarded-for', () => {
+  const req = new Request('http://localhost/api/ai/predict', {
+    headers: {
+      'cf-connecting-ip': '198.51.100.9',
+      'x-vercel-forwarded-for': '203.0.113.5, 10.0.0.1',
+      'x-real-ip': '192.0.2.8',
+    },
+  })
+  expect(extractClientIp(req)).toBe('203.0.113.5')
+  vi.stubEnv('TRUST_CLOUDFLARE_IP', '1')
+  expect(extractClientIp(req)).toBe('198.51.100.9')
+  vi.unstubAllEnvs()
+})
 
 it('validates the documented Lantu callback fields and rejects amount tampering', () => {
   const fields = lantuFields('KT123', 'WX123')
@@ -114,16 +129,54 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
     },
   )
 
-  it('extends renewals and upgrades the tier while preserving the remaining paid days', async () => {
+  it('prorates cross-tier upgrades and lower-tier additions without arbitrage, while extending same-tier renewals', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(date)
     const userId = await user()
     const lite = await plan('lite_monthly')
     const pro = await plan('pro_monthly')
-    for (const selected of [lite, pro, lite]) {
-      await activateSubscriptionForUser({ userId, planId: selected.id, source: 'ADMIN_GRANT' })
-    }
-    expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'pro', daysRemaining: 90 })
+    // Same-tier renewal: 30 + 30 = 60 days Lite
+    await activateSubscriptionForUser({ userId, planId: lite.id, source: 'ADMIN_GRANT' })
+    await activateSubscriptionForUser({ userId, planId: lite.id, source: 'ADMIN_GRANT' })
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'lite', daysRemaining: 60 })
+    // Upgrade 60d Lite (¥12 value) -> Pro (¥12/30d): 60 * (600/1200) = 30d + 30d = 60d Pro
+    await activateSubscriptionForUser({ userId, planId: pro.id, source: 'ADMIN_GRANT' })
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'pro', daysRemaining: 60 })
+    // Lower-tier purchase while Pro active: 30d Lite adds 30 * (600/1200) = 15d Pro -> 75d Pro (not 90d!)
+    await activateSubscriptionForUser({ userId, planId: lite.id, source: 'ADMIN_GRANT' })
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'pro', daysRemaining: 75 })
+  })
+
+  it('preserves full paid quota after same-day trial upgrade, avoids bonus double-deduction, and refunds failed calls', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(date)
+    const userId = await user()
+    await claimFreeTrial(userId)
+    await prisma.aiUsageDaily.create({ data: { userId, dateKey, predictCount: 150, trialPredictCount: 150 } })
+    const lite = await plan('lite_monthly')
+    await activateSubscriptionForUser({ userId, planId: lite.id, source: 'ADMIN_GRANT', bonusPredict: 2 })
+    // Trial usage on the same day must not eat newly purchased Lite quota
+    const afterUpgrade = await getUserAiEntitlement(userId)
+    expect(afterUpgrade.usage.remaining.dailyPredict).toBe(300)
+    expect(afterUpgrade.usage.remaining.monthlyPredict).toBe(6000)
+    // Consume one paid call then refund it (e.g. upstream 502)
+    const consumed = await checkAndConsumeAiQuota(userId, 'predict')
+    expect(consumed.allowed).toBe(true)
+    if (!consumed.allowed) throw new Error('expected allowed')
+    expect(consumed.source).toBe('plan')
+    await refundAiQuota(userId, 'predict', consumed.dateKey, consumed.source)
+    expect((await getUserAiEntitlement(userId)).usage.remaining.dailyPredict).toBe(300)
+    // Exhaust daily paid quota (300) and verify bonus credit does not also consume monthly paid quota
+    await prisma.aiUsageDaily.update({ where: { userId_dateKey: { userId, dateKey } }, data: { predictCount: 450 } })
+    const bonusCall = await checkAndConsumeAiQuota(userId, 'predict')
+    expect(bonusCall.allowed).toBe(true)
+    if (!bonusCall.allowed) throw new Error('expected bonus allowed')
+    expect(bonusCall.source).toBe('bonus')
+    const afterBonus = await getUserAiEntitlement(userId)
+    expect(afterBonus.usage.bonus.predict).toBe(1)
+    expect(afterBonus.usage.remaining.monthlyPredict).toBe(5700)
+    await refundAiQuota(userId, 'predict', bonusCall.dateKey, bonusCall.source)
+    expect((await getUserAiEntitlement(userId)).usage.bonus.predict).toBe(2)
   })
 
   it('tracks counts and tokens for unlimited allowlisted accounts', async () => {

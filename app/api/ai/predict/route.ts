@@ -1,4 +1,4 @@
-import { checkAndConsumeAiQuota, recordAiUsageTokens } from '@/lib/services/aiEntitlement'
+import { checkAndConsumeAiQuota, recordAiUsageTokens, refundAiQuota } from '@/lib/services/aiEntitlement'
 import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { predictContinuation, type PredictionComposition, type PredictionItem } from '@/lib/services/aiPredict'
@@ -238,6 +238,7 @@ export async function POST(request: Request) {
     try {
       return respond({ items: await predictContinuation(context, { ...config, onUsage }, composing) })
     } catch {
+      await refundAiQuota(session.id, 'predict', quota.dateKey, quota.source)
       return respond({ items: [] }, 502)
     }
   } finally {

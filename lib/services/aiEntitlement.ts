@@ -71,7 +71,7 @@ async function snapshot(db: Tx, userId: number, now: Date) {
     db.aiUsageDaily.findUnique({ where: { userId_dateKey: { userId, dateKey: period.dateKey } } }),
     db.aiUsageDaily.aggregate({
       where: { userId, dateKey: { startsWith: period.monthKey } },
-      _sum: { predictCount: true, transformCount: true },
+      _sum: { predictCount: true, transformCount: true, trialPredictCount: true, trialTransformCount: true },
     }),
     trialKey ? db.aiUsageDaily.aggregate({
       where: { userId, dateKey: { gte: trialKey } },
@@ -79,11 +79,16 @@ async function snapshot(db: Tx, userId: number, now: Date) {
     }) : null,
   ])
   const today = { predict: daily?.predictCount ?? 0, transform: daily?.transformCount ?? 0 }
+  const trialToday = { predict: daily?.trialPredictCount ?? 0, transform: daily?.trialTransformCount ?? 0 }
   const monthUsage = { predict: month._sum.predictCount ?? 0, transform: month._sum.transformCount ?? 0 }
+  const trialMonth = { predict: month._sum.trialPredictCount ?? 0, transform: month._sum.trialTransformCount ?? 0 }
   const trialTotal = { predict: trial?._sum.trialPredictCount ?? 0, transform: trial?._sum.trialTransformCount ?? 0 }
   const quotaToday = current?.tier === 'trial'
-    ? { predict: daily?.trialPredictCount ?? 0, transform: daily?.trialTransformCount ?? 0 } : today
-  const quotaTotal = current?.tier === 'trial' ? trialTotal : monthUsage
+    ? trialToday
+    : { predict: Math.max(0, today.predict - trialToday.predict), transform: Math.max(0, today.transform - trialToday.transform) }
+  const quotaTotal = current?.tier === 'trial'
+    ? trialTotal
+    : { predict: Math.max(0, monthUsage.predict - trialMonth.predict), transform: Math.max(0, monthUsage.transform - trialMonth.transform) }
   const limits = {
     dailyPredict: plan?.dailyPredictLimit ?? 0, monthlyPredict: plan?.monthlyPredictLimit ?? 0,
     dailyTransform: plan?.dailyTransformLimit ?? 0, monthlyTransform: plan?.monthlyTransformLimit ?? 0,
@@ -141,7 +146,9 @@ export async function claimFreeTrial(userId: number) {
   })
 }
 
-type QuotaResult = { allowed: true; dateKey: string } | {
+export type QuotaConsumeSource = 'unlimited' | 'trial' | 'plan' | 'bonus'
+
+type QuotaResult = { allowed: true; dateKey: string; source: QuotaConsumeSource } | {
   allowed: false
   status: 403 | 429
   body: {
@@ -169,8 +176,14 @@ export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Prom
     const daily = predict ? remaining.dailyPredict : remaining.dailyTransform
     const monthly = predict ? remaining.monthlyPredict : remaining.monthlyTransform
     const planQuota = daily > 0 && monthly > 0
+    let source: QuotaConsumeSource = state.isUnlimited
+      ? 'unlimited'
+      : state.tier === 'trial' && planQuota
+        ? 'trial'
+        : 'plan'
     if (!state.isUnlimited && !planQuota) {
       if (bonus[kind] > 0) {
+        source = 'bonus'
         const balance = predict ? 'bonusPredictBalance' : 'bonusTransformBalance'
         await tx.userSubscription.update({ where: { userId }, data: { [balance]: { decrement: 1 } } })
       } else if (state.tier === 'free') {
@@ -196,15 +209,46 @@ export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Prom
     }
     const count = predict ? 'predictCount' : 'transformCount'
     const trialCount = predict ? 'trialPredictCount' : 'trialTransformCount'
-    const trial = state.tier === 'trial' && planQuota
     const { dateKey } = period
-    await tx.aiUsageDaily.upsert({
-      where: { userId_dateKey: { userId, dateKey } },
-      create: { userId, dateKey, [count]: 1, ...(trial && { [trialCount]: 1 }) },
-      update: { [count]: { increment: 1 }, ...(trial && { [trialCount]: { increment: 1 } }) },
-    })
-    return { allowed: true, dateKey }
+    if (source === 'bonus') {
+      // Ensure the daily row exists for token accounting without charging paid daily/monthly counters.
+      await tx.aiUsageDaily.upsert({
+        where: { userId_dateKey: { userId, dateKey } },
+        create: { userId, dateKey },
+        update: {},
+      })
+    } else {
+      const isTrial = source === 'trial'
+      await tx.aiUsageDaily.upsert({
+        where: { userId_dateKey: { userId, dateKey } },
+        create: { userId, dateKey, [count]: 1, ...(isTrial && { [trialCount]: 1 }) },
+        update: { [count]: { increment: 1 }, ...(isTrial && { [trialCount]: { increment: 1 } }) },
+      })
+    }
+    return { allowed: true, dateKey, source }
   })
+}
+
+export async function refundAiQuota(userId: number, kind: AiKind, dateKey: string, source: QuotaConsumeSource) {
+  await prisma.$transaction(async tx => {
+    await lockAiAccount(tx, userId)
+    const predict = kind === 'predict'
+    if (source === 'bonus') {
+      const balance = predict ? 'bonusPredictBalance' : 'bonusTransformBalance'
+      await tx.userSubscription.updateMany({ where: { userId }, data: { [balance]: { increment: 1 } } })
+      return
+    }
+    const row = await tx.aiUsageDaily.findUnique({ where: { userId_dateKey: { userId, dateKey } } })
+    if (!row) return
+    const countField = predict ? 'predictCount' : 'transformCount'
+    const trialField = predict ? 'trialPredictCount' : 'trialTransformCount'
+    const nextCount = Math.max(0, row[countField] - 1)
+    const nextTrial = source === 'trial' ? Math.max(0, row[trialField] - 1) : row[trialField]
+    await tx.aiUsageDaily.update({
+      where: { userId_dateKey: { userId, dateKey } },
+      data: { [countField]: nextCount, ...(source === 'trial' && { [trialField]: nextTrial }) },
+    })
+  }).catch(() => undefined)
 }
 
 export async function recordAiUsageTokens(userId: number, kind: AiKind, promptTokens: unknown, completionTokens: unknown, dateKey = aiCalendar(new Date()).dateKey) {
@@ -228,10 +272,30 @@ type Activation = {
   externalSubId?: string
 }
 const tierRank: Record<SubscriptionTier, number> = { free: 0, trial: 1, lite: 2, pro: 3, max: 4 }
+const tierDailyFen: Record<SubscriptionTier, number> = { free: 0, trial: 0, lite: 600 / 30, pro: 1200 / 30, max: 2500 / 30 }
 
 export async function activateSubscriptionForUser(input: Activation, tx?: Tx) {
   if (!tx) return prisma.$transaction(db => activateSubscription(db, input))
   return activateSubscription(tx, input)
+}
+
+function proratedExpiry(now: Date, paid: { tier: SubscriptionTier; expiresAt: Date | null }, plan: { tier: SubscriptionTier }, days: number) {
+  if (!paid.expiresAt) return null
+  const remainingMs = Math.max(0, paid.expiresAt.getTime() - now.getTime())
+  const addedMs = days * DAY
+  if (paid.tier === plan.tier) {
+    return new Date(paid.expiresAt.getTime() + addedMs)
+  }
+  const currentRate = tierDailyFen[paid.tier] || 1
+  const nextRate = tierDailyFen[plan.tier] || 1
+  if (tierRank[plan.tier] > tierRank[paid.tier]) {
+    // Upgrade: convert remaining lower-tier time into equivalent higher-tier time by price ratio.
+    const convertedRemainingMs = Math.floor(remainingMs * (currentRate / nextRate))
+    return new Date(now.getTime() + convertedRemainingMs + addedMs)
+  }
+  // Keep higher tier: convert newly purchased lower-tier duration into equivalent higher-tier time.
+  const convertedAddedMs = Math.max(DAY, Math.floor(addedMs * (nextRate / currentRate)))
+  return new Date(paid.expiresAt.getTime() + convertedAddedMs)
 }
 
 async function activateSubscription(tx: Tx, input: Activation) {
@@ -252,7 +316,7 @@ async function activateSubscription(tx: Tx, input: Activation) {
     status: 'ACTIVE' as const,
     source: keep ? paid.source : source,
     startsAt: paid?.startsAt ?? now,
-    expiresAt: paid && !paid.expiresAt ? null : new Date((paid?.expiresAt?.getTime() ?? now.getTime()) + days * DAY),
+    expiresAt: paid ? proratedExpiry(now, paid, plan, days) : new Date(now.getTime() + days * DAY),
     externalSubId: keep ? paid.externalSubId : externalSubId ?? null,
   } : {}
   return tx.userSubscription.upsert({

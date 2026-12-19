@@ -107,6 +107,10 @@ export function publicOrder({ orderNo, channel, amountFen, status, checkoutUrl, 
     ...(channel === 'MANUAL_QR' && { memo: orderNo, ...billingChannels().manualQr }) }
 }
 
+const PENDING_ORDER_TTL_MS = 24 * 60 * 60 * 1000
+const MANUAL_ORDER_TTL_MS = 72 * 60 * 60 * 1000
+const MAX_PENDING_ORDERS_PER_USER = 10
+
 export async function checkout(userId: number, slug: string, channel: string) {
   if (!Object.hasOwn(checkoutProviders, channel)) throw new BillingError('无效的支付渠道')
   const key = channel as keyof typeof checkoutProviders
@@ -117,6 +121,22 @@ export async function checkout(userId: number, slug: string, channel: string) {
     where: { slug, enabled: true, tier: { in: ['lite', 'pro', 'max'] }, priceFen: { gt: 0 } },
   })
   if (!plan) throw new BillingError('无效的套餐', 404)
+  const now = Date.now()
+  await prisma.paymentOrder.updateMany({
+    where: {
+      userId,
+      status: 'PENDING',
+      OR: [
+        { channel: 'MANUAL_QR', createdAt: { lt: new Date(now - MANUAL_ORDER_TTL_MS) } },
+        { channel: { not: 'MANUAL_QR' }, createdAt: { lt: new Date(now - PENDING_ORDER_TTL_MS) } },
+      ],
+    },
+    data: { status: 'CANCELED' },
+  })
+  const pendingCount = await prisma.paymentOrder.count({ where: { userId, status: 'PENDING' } })
+  if (pendingCount >= MAX_PENDING_ORDERS_PER_USER) {
+    throw new BillingError('待支付订单过多，请先完成已有订单或稍后再试', 429)
+  }
   const order = await prisma.paymentOrder.create({
     data: { orderNo: 'KT' + randomBytes(key === 'MANUAL_QR' ? 6 : 14).toString('hex').toUpperCase(),
       userId, planId: plan.id, amountFen: plan.priceFen, channel: key },
@@ -163,8 +183,10 @@ export async function userOrder(userId: number, orderNo: string) {
   if (!order) throw new BillingError('订单不存在', 404)
   const method = lantuMethod(order.channel)
   if (!method || order.status !== 'PENDING') return publicOrder(order)
-  const limit = await consumeRateLimit(`billing:lantu:poll:${method}`, { limit: 1, windowMs: 5000 })
-  if (!limit.allowed) return publicOrder(order)
+  const orderLimit = await consumeRateLimit(`billing:lantu:poll:order:${order.orderNo}`, { limit: 1, windowMs: 5000 })
+  if (!orderLimit.allowed) return publicOrder(order)
+  const globalLimit = await consumeRateLimit(`billing:lantu:poll:global:${method}`, { limit: 30, windowMs: 5000 })
+  if (!globalLimit.allowed) return publicOrder(order)
   const data = record(await lantuRequest(method, 'get_pay_order', { out_trade_no: orderNo }))
   if (String(data.pay_status) !== '1') return publicOrder(order)
   if (data.out_trade_no !== orderNo) throw new BillingError('返回订单号不匹配', 502)

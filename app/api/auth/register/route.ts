@@ -11,8 +11,10 @@ import { containsControlCharacters } from '@/lib/validation/phraseInput'
 const USERNAME_PATTERN = /^[A-Za-z0-9_\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}-]{2,32}$/u
 
 function clientKey(request: NextRequest) {
+  const vercelIp = request.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim()
+  const realIp = request.headers.get('x-real-ip')?.trim()
   const forwardedFor = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
-  return forwardedFor || request.headers.get('x-real-ip')?.trim() || 'unknown'
+  return vercelIp || realIp || forwardedFor || 'unknown'
 }
 
 export async function POST(request: NextRequest) {

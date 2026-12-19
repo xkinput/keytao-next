@@ -216,7 +216,9 @@ const codeSelect = {
 
 export async function listCodes() {
   const now = new Date()
-  const codes = await prisma.redemptionCode.findMany({ select: codeSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+  const codes = await prisma.redemptionCode.findMany({
+    select: codeSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 200,
+  })
   return codes.map(code => ({ ...code, isExpired: code.expiresAt !== null && code.expiresAt <= now }))
 }
 

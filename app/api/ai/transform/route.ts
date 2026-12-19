@@ -1,4 +1,4 @@
-import { checkAndConsumeAiQuota, recordAiUsageTokens } from '@/lib/services/aiEntitlement'
+import { checkAndConsumeAiQuota, recordAiUsageTokens, refundAiQuota } from '@/lib/services/aiEntitlement'
 import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import {
@@ -260,10 +260,12 @@ export async function POST(request: Request) {
         { ...config, onUsage },
       )
       if (!transformed) {
+        await refundAiQuota(session.id, 'transform', quota.dateKey, quota.source)
         return respond({ error: 'AI 未返回有效结果，请重试' }, 502)
       }
       return respond(transformed)
     } catch {
+      await refundAiQuota(session.id, 'transform', quota.dateKey, quota.source)
       return respond({ error: 'AI 服务暂时不可用，请稍后重试' }, 502)
     }
   } finally {
