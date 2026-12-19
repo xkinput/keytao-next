@@ -54,7 +54,10 @@ export default function LoginPage() {
         setAdminStatus(false, false)
       }
 
-      router.push('/')
+      const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null
+      const redirect = params?.get('redirect') ?? ''
+      const target = redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/'
+      router.push(target)
       router.refresh()
     } catch (err: unknown) {
       setError(formatAuthErrorMessage(err, '登录失败'))

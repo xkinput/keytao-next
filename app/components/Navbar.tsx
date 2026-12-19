@@ -17,6 +17,7 @@ import {
   IconInfoCircle,
   IconKeyboard,
   IconBrandGithubFilled,
+  IconSparkles,
 } from '@tabler/icons-react'
 import { useAuthStore } from '@/lib/store/auth'
 import { useAPI } from '@/lib/hooks/useSWR'
@@ -161,6 +162,14 @@ function Navbar() {
       ]
     },
     {
+      key: 'billing',
+      label: 'AI 订阅',
+      icon: IconSparkles,
+      items: [
+        { label: 'AI 订阅与订单', href: '/billing' },
+      ]
+    },
+    {
       key: 'about',
       label: '关于',
       icon: IconInfoCircle,
@@ -177,6 +186,7 @@ function Navbar() {
         { label: '数据概览', href: '/admin/dashboard' },
         { label: '批次审核', href: '/admin/batches' },
         { label: '用户管理', href: '/admin/users' },
+        { label: 'AI 订阅与订单', href: '/admin/billing' },
         { label: '词库导入', href: '/admin/import', requireRootAdmin: true },
         { label: '赞助管理', href: '/admin/sponsors', requireRootAdmin: true },
       ]

@@ -23,7 +23,7 @@ export type Subscription = {
   bonusPredictBalance: number
   bonusTransformBalance: number
 }
-type Identity = { id: number; name: string | null; nickname: string | null }
+type Identity = { id: number; name: string | null; nickname: string | null; email?: string | null }
 export type BillingUser = Identity & {
   email: string | null
   subscription: Subscription
@@ -34,15 +34,32 @@ export type BillingUser = Identity & {
   }
 }
 export type Order = {
-  orderNo: string; plan: { name: string }; user: Identity; channel: string
-  amountFen: number; payerNote: string | null; status: string; createdAt: string
+  orderNo: string
+  purpose?: string
+  plan: { slug?: string; name: string } | null
+  user: Identity
+  channel: string
+  amountFen: number
+  payerNote: string | null
+  sponsorMessage?: string | null
+  xorpayAoid?: string | null
+  xorpayStatus?: string | null
+  providerTradeNo?: string | null
+  status: string
+  paidAt?: string | null
+  createdAt: string
 }
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' })
 const moneyFormat = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' })
 export const dateText = (value: string | null) => value ? dateFormat.format(new Date(value)) : '—'
 export const money = (fen: number) => moneyFormat.format(fen / 100)
-export const userName = (user: Identity) => user.nickname || user.name || `#${user.id}`
+export const userName = (user: Identity) => {
+  if (user.nickname && user.name && user.nickname !== user.name) {
+    return `${user.nickname} (@${user.name})`
+  }
+  return user.nickname || user.name || `#${user.id}`
+}
 export const matchesUser = (user: BillingUser, query: string) =>
   [user.id, `#${user.id}`, user.name, user.nickname, user.email].some(value => String(value ?? '').toLowerCase().includes(query.trim().toLowerCase()))
 
@@ -91,12 +108,31 @@ export function formNumber(form: FormData, name: string) {
   return value ? Number(value) : undefined
 }
 
-const orderStatus: Record<string, string> = {
-  PENDING: '待付款', PAID: '已付款', FAILED: '失败', CANCELED: '已取消', REFUNDED: '已退款',
+const orderStatus: Record<string, { label: string; color: 'success' | 'warning' | 'danger' | 'default' }> = {
+  PENDING: { label: '待付款', color: 'warning' },
+  PAID: { label: '已收款', color: 'success' },
+  FAILED: { label: '失败', color: 'danger' },
+  CANCELED: { label: '已取消', color: 'default' },
+  REFUNDED: { label: '已退款', color: 'danger' },
+}
+const xorpayStatusLabel: Record<string, { label: string; color: 'success' | 'warning' | 'danger' | 'default' }> = {
+  success: { label: '已回调确认', color: 'success' },
+  payed: { label: '已收款待回调', color: 'success' },
+  new: { label: '等待支付', color: 'warning' },
+  expire: { label: '已过期', color: 'default' },
+  not_exist: { label: '未找到', color: 'default' },
+  fee_error: { label: '余额不足', color: 'danger' },
 }
 const channelNames: Record<string, string> = {
-  MANUAL_QR: '人工收款码', LANTU_WECHAT: '蓝兔微信', LANTU_ALIPAY: '蓝兔支付宝',
-  AFDIAN: '爱发电', REDEEM_CODE: '兑换码', APPLE_IAP: 'Apple IAP', GOOGLE_PLAY: 'Google Play',
+  XORPAY_WECHAT: 'XorPay 微信',
+  XORPAY_ALIPAY: 'XorPay 支付宝',
+  MANUAL_QR: '人工收款码',
+  LANTU_WECHAT: '蓝兔微信',
+  LANTU_ALIPAY: '蓝兔支付宝',
+  AFDIAN: '爱发电',
+  REDEEM_CODE: '兑换码',
+  APPLE_IAP: 'Apple IAP',
+  GOOGLE_PLAY: 'Google Play',
 }
 
 export function OrdersTable({ orders, actions }: { orders: Order[]; actions?: (order: Order) => ReactNode }) {
@@ -104,22 +140,63 @@ export function OrdersTable({ orders, actions }: { orders: Order[]; actions?: (o
     <div className="overflow-x-auto">
       <Table aria-label="支付订单">
         <TableHeader>
-          <TableColumn>订单号</TableColumn><TableColumn>用户</TableColumn><TableColumn>计划</TableColumn>
-          <TableColumn>渠道</TableColumn><TableColumn>金额</TableColumn><TableColumn>备注</TableColumn>
-          <TableColumn>状态</TableColumn><TableColumn>创建时间</TableColumn>
+          <TableColumn>订单号 / 类型</TableColumn>
+          <TableColumn>账户人</TableColumn>
+          <TableColumn>内容</TableColumn>
+          <TableColumn>渠道</TableColumn>
+          <TableColumn>金额</TableColumn>
+          <TableColumn>XorPay 回调状态</TableColumn>
+          <TableColumn>备注 / 留言</TableColumn>
+          <TableColumn>订单状态</TableColumn>
+          <TableColumn>时间</TableColumn>
           {actions ? [<TableColumn key="actions">操作</TableColumn>] : []}
         </TableHeader>
         <TableBody emptyContent="暂无订单">
-          {orders.map(order => (
-            <TableRow key={order.orderNo}>
-              <TableCell className="whitespace-nowrap">{order.orderNo}</TableCell>
-              <TableCell>{userName(order.user)} · #{order.user.id}</TableCell>
-              <TableCell>{order.plan.name}</TableCell><TableCell>{channelNames[order.channel] ?? order.channel}</TableCell>
-              <TableCell>{money(order.amountFen)}</TableCell><TableCell className="max-w-48 break-all">{order.payerNote || '—'}</TableCell>
-              <TableCell>{orderStatus[order.status] ?? order.status}</TableCell><TableCell>{dateText(order.createdAt)}</TableCell>
-              {actions ? [<TableCell key="actions">{actions(order)}</TableCell>] : []}
-            </TableRow>
-          ))}
+          {orders.map(order => {
+            const st = orderStatus[order.status] ?? { label: order.status, color: 'default' as const }
+            const xp = order.xorpayStatus ? xorpayStatusLabel[order.xorpayStatus] : null
+            const isSponsor = order.purpose === 'SPONSOR'
+            return (
+              <TableRow key={order.orderNo}>
+                <TableCell className="whitespace-nowrap">
+                  <div className="flex flex-col gap-1">
+                    <span className="font-mono text-xs">{order.orderNo}</span>
+                    <Chip size="sm" variant="flat" color={isSponsor ? 'secondary' : 'primary'} className="w-fit h-4 text-[10px]">
+                      {isSponsor ? '项目赞助' : 'AI 订阅'}
+                    </Chip>
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <div className="flex flex-col">
+                    <span className="text-sm font-medium">{userName(order.user)}</span>
+                    <span className="text-xs text-default-400">ID #{order.user.id}</span>
+                  </div>
+                </TableCell>
+                <TableCell>{isSponsor ? '项目赞助' : (order.plan?.name ?? '—')}</TableCell>
+                <TableCell className="whitespace-nowrap">{channelNames[order.channel] ?? order.channel}</TableCell>
+                <TableCell className="whitespace-nowrap font-medium">{money(order.amountFen)}</TableCell>
+                <TableCell>
+                  {order.xorpayAoid || xp ? (
+                    <div className="flex flex-col gap-1">
+                      {xp && <Chip size="sm" variant="flat" color={xp.color} className="w-fit h-5 text-[11px]">{xp.label}</Chip>}
+                      {order.xorpayAoid && <span className="font-mono text-[10px] text-default-400">{order.xorpayAoid}</span>}
+                    </div>
+                  ) : '—'}
+                </TableCell>
+                <TableCell className="max-w-48 break-all text-xs">
+                  {order.sponsorMessage || order.payerNote || '—'}
+                </TableCell>
+                <TableCell>
+                  <Chip size="sm" variant="flat" color={st.color}>{st.label}</Chip>
+                </TableCell>
+                <TableCell className="whitespace-nowrap text-xs">
+                  <div>{dateText(order.createdAt)}</div>
+                  {order.paidAt && <div className="text-success">到账：{dateText(order.paidAt)}</div>}
+                </TableCell>
+                {actions ? [<TableCell key="actions">{actions(order)}</TableCell>] : []}
+              </TableRow>
+            )
+          })}
         </TableBody>
       </Table>
     </div>

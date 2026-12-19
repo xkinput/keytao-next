@@ -64,7 +64,7 @@ function PaymentOrders({ onChange }: { onChange: () => Promise<unknown> }) {
   const { data, error, isLoading, mutate } = useAPI<{ orders: Order[] }>('/api/admin/billing/orders')
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
-  async function action(order: Order, operation: 'confirm' | 'cancel') {
+  async function action(order: Order, operation: 'confirm' | 'cancel' | 'sync') {
     if (operation === 'cancel' && !window.confirm(`取消订单 ${order.orderNo}？`)) return
     setBusy(true)
     setFailure('')
@@ -82,12 +82,25 @@ function PaymentOrders({ onChange }: { onChange: () => Promise<unknown> }) {
   return (
     <>
       {failure && <p role="alert" className="mb-3 text-danger">{failure}</p>}
-      <OrdersTable orders={data?.orders ?? []} actions={order => order.channel === 'MANUAL_QR' && order.status === 'PENDING' ? (
-        <div className="flex gap-2 whitespace-nowrap">
-          <Button size="sm" color="primary" isDisabled={busy} onPress={() => action(order, 'confirm')}>确认到账并开通</Button>
-          <Button size="sm" variant="flat" isDisabled={busy} onPress={() => action(order, 'cancel')}>取消</Button>
-        </div>
-      ) : '—'} />
+      <OrdersTable orders={data?.orders ?? []} actions={order => {
+        if (order.status !== 'PENDING') return '—'
+        if (order.channel === 'XORPAY_WECHAT' || order.channel === 'XORPAY_ALIPAY') {
+          return (
+            <Button size="sm" variant="flat" color="primary" isDisabled={busy} onPress={() => action(order, 'sync')}>
+              同步 XorPay 状态
+            </Button>
+          )
+        }
+        if (order.channel === 'MANUAL_QR') {
+          return (
+            <div className="flex gap-2 whitespace-nowrap">
+              <Button size="sm" color="primary" isDisabled={busy} onPress={() => action(order, 'confirm')}>确认到账并开通</Button>
+              <Button size="sm" variant="flat" isDisabled={busy} onPress={() => action(order, 'cancel')}>取消</Button>
+            </div>
+          )
+        }
+        return '—'
+      }} />
     </>
   )
 }

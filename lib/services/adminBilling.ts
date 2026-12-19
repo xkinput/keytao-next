@@ -10,10 +10,11 @@ const DAY = 86_400_000
 const plans = ['free', 'trial', 'lite_monthly', 'lite_yearly', 'pro_monthly', 'pro_yearly', 'max_monthly', 'max_yearly']
 const planName = { select: { slug: true, name: true } } as const
 export const subscriptionInclude = { plan: planName } as const
-const identity = { select: { id: true, name: true, nickname: true } } as const
+const identity = { select: { id: true, name: true, nickname: true, email: true } } as const
 export const orderSelect = {
-  orderNo: true, channel: true, status: true, amountFen: true, payerNote: true,
-  createdAt: true, paidAt: true, user: identity, plan: planName,
+  orderNo: true, purpose: true, channel: true, status: true, amountFen: true,
+  payerNote: true, sponsorMessage: true, xorpayAoid: true, xorpayStatus: true,
+  providerTradeNo: true, createdAt: true, paidAt: true, user: identity, plan: planName,
 } as const
 
 export function adminBilling(action: (adminId: number) => Promise<unknown>, request?: Request) {

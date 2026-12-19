@@ -9,7 +9,10 @@ import {
   ensureDefaultSubscriptionPlans, getUserAiEntitlement, recordAiUsageTokens, refundAiQuota,
 } from './aiEntitlement'
 import { extractClientIp } from './aiPredictGuard'
-import { afdianWebhook, lantuWebhook, redeemCode, signLantu, verifyLantu } from './billingProviders'
+import {
+  afdianWebhook, lantuWebhook, redeemCode, signLantu, signXorpay,
+  sponsorCheckout, syncXorpayOrder, verifyLantu, verifyXorpayCallback, xorpayWebhook,
+} from './billingProviders'
 import { verifyApple, verifyGoogle, storeAccountTokens } from './storeBilling'
 
 const { appleTransaction, getSession } = vi.hoisted(() => ({ appleTransaction: vi.fn(), getSession: vi.fn() }))
@@ -48,6 +51,23 @@ it('ignores spoofed CF-Connecting-IP unless TRUST_CLOUDFLARE_IP=1 and prefers x-
   vi.unstubAllEnvs()
 })
 
+it('validates XorPay unified pay and callback MD5 lowercase signatures', () => {
+  const secret = 'xorpay-test-secret'
+  const paySign = signXorpay('KeyTao AI Pro (月付)', 'native', '12.00', 'KT100', 'https://keytao.rea.ink/api/billing/webhook/xorpay', secret)
+  expect(paySign).toMatch(/^[a-f\d]{32}$/)
+  const cbFields = {
+    aoid: 'aoid-12345',
+    order_id: 'KT100',
+    pay_price: '12.00',
+    pay_time: '2026-12-19 21:00:00',
+    more: 'SUB:#1:rea',
+  }
+  const signed = { ...cbFields, sign: signXorpay(cbFields.aoid, cbFields.order_id, cbFields.pay_price, cbFields.pay_time, secret) }
+  expect(verifyXorpayCallback(signed, secret)).toBe(true)
+  expect(verifyXorpayCallback({ ...signed, pay_price: '0.01' }, secret)).toBe(false)
+  expect(verifyXorpayCallback({ ...signed, sign: 'bad' }, secret)).toBe(false)
+})
+
 it('validates the documented Lantu callback fields and rejects amount tampering', () => {
   const fields = lantuFields('KT123', 'WX123')
   expect(fields.sign).toBe('AFE29EEE7BA0853FB4D19500C1B36AE7')
@@ -66,6 +86,7 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
   })
 
   afterAll(async () => {
+    await prisma.sponsor.deleteMany({ where: { userId: { in: userIds } } })
     await prisma.paymentOrder.deleteMany({ where: { userId: { in: userIds } } })
     await prisma.redemptionCode.deleteMany({ where: { codeHash: { in: codes } } })
     await prisma.subscriptionPlan.updateMany({
@@ -199,6 +220,56 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
     const result = await Promise.allSettled([redeemCode(first, code), redeemCode(second, code)])
     expect(result.filter(entry => entry.status === 'fulfilled')).toHaveLength(1)
     expect(await prisma.userSubscription.count({ where: { userId: { in: [first, second] }, bonusPredictBalance: 2 } })).toBe(1)
+  })
+
+  it('fulfills XorPay subscription and sponsor orders with secondary query verification and idempotency', async () => {
+    const userId = await user()
+    vi.stubEnv('XORPAY_AID', 'aid-test')
+    vi.stubEnv('XORPAY_APP_SECRET', 'secret-test')
+    vi.stubEnv('XORPAY_NOTIFY_URL', 'https://keytao.rea.ink/api/billing/webhook/xorpay')
+
+    // 1. Subscription order via XorPay WeChat
+    const subOrderNo = 'KT' + random()
+    const subAoid = 'aoid-' + random()
+    const { id: planId } = await plan('pro_monthly')
+    await prisma.paymentOrder.create({
+      data: {
+        userId, orderNo: subOrderNo, purpose: 'SUBSCRIPTION', planId,
+        channel: 'XORPAY_WECHAT', amountFen: 1200, xorpayAoid: subAoid, xorpayStatus: 'new',
+      },
+    })
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('/api/pay/')) {
+        return Response.json({ status: 'ok', aoid: 'aoid-sponsor-' + random(), info: { qr: 'https://qr.alipay.com/test' } })
+      }
+      if (url.includes(`/api/query/${subAoid}`)) {
+        return Response.json({ status: 'success' })
+      }
+      return Response.json({ status: 'payed' })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const cb = {
+      aoid: subAoid,
+      order_id: subOrderNo,
+      pay_price: '12.00',
+      pay_time: '2026-12-19 21:15:00',
+      more: `SUB:#${userId}:test`,
+      detail: JSON.stringify({ transaction_id: 'wx-tx-1' }),
+    }
+    const signedCb = { ...cb, sign: signXorpay(cb.aoid, cb.order_id, cb.pay_price, cb.pay_time, 'secret-test') }
+    await expect(xorpayWebhook({ ...signedCb, pay_price: '1.00' })).rejects.toMatchObject({ status: 403 })
+    await Promise.all([xorpayWebhook(signedCb), xorpayWebhook(signedCb)])
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'pro', daysRemaining: 30 })
+
+    // 2. Sponsor order via XorPay Alipay -> auto-creates bound Sponsor record on sync
+    const sponsorOrder = await sponsorCheckout(userId, 25, 'XORPAY_ALIPAY', '支持键道！')
+    expect(sponsorOrder).toMatchObject({ purpose: 'SPONSOR', amountFen: 2500, channel: 'XORPAY_ALIPAY', status: 'PENDING' })
+    const synced = await syncXorpayOrder(sponsorOrder.orderNo)
+    expect(synced).toMatchObject({ status: 'PAID', xorpayStatus: 'payed' })
+    const sponsors = await prisma.sponsor.findMany({ where: { userId } })
+    expect(sponsors).toHaveLength(1)
+    expect(sponsors[0]).toMatchObject({ amount: 25, channel: 'alipay', message: '支持键道！', userId })
   })
 
   it('fulfills a signed Lantu payment only once under concurrent delivery', async () => {
