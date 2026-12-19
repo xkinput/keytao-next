@@ -57,6 +57,8 @@ interface AiEntitlement {
   expiresAt: string | null
   daysRemaining: number
   canClaimTrial: boolean
+  hasUsedTrial?: boolean
+  trialClaimedAt?: string | null
   trialExpired?: boolean
   trialDays: number
   trialPredictTotal: number
@@ -117,6 +119,7 @@ const CHANNEL_LABELS: Record<string, string> = {
   AFDIAN: '爱发电',
   APPLE_IAP: 'Apple IAP',
   GOOGLE_PLAY: 'Google Play',
+  ADMIN_GRANT: '后台发放',
 }
 
 const ORDER_STATUS_META: Record<string, { label: string; color: 'success' | 'warning' | 'danger' | 'default' }> = {
@@ -179,11 +182,14 @@ export default function BillingPage() {
   const [yearly, setYearly] = useState(false)
   const [selectedTier, setSelectedTier] = useState<'lite' | 'pro' | 'max'>('pro')
   const [fromApp, setFromApp] = useState(false)
+  const [currentBillingPath, setCurrentBillingPath] = useState('/billing')
   const [justSynced, setJustSynced] = useState(false)
   const [activeOrder, setActiveOrder] = useState<UserOrder | null>(null)
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
+    const search = window.location.search
+    if (search) setCurrentBillingPath(`/billing${search}`)
+    const params = new URLSearchParams(search)
     if (params.get('from') === 'app') setFromApp(true)
     const tierParam = params.get('tier')?.toLowerCase()
     if (tierParam === 'lite' || tierParam === 'pro' || tierParam === 'max') {
@@ -330,6 +336,9 @@ export default function BillingPage() {
   const hasActivePlan = Boolean(
     entitlement && (entitlement.status === 'ACTIVE' || entitlement.status === 'TRIAL'),
   )
+  const hasBonusQuota = Boolean(
+    entitlement && (entitlement.usage.bonus.predict > 0 || entitlement.usage.bonus.transform > 0),
+  )
 
   const planBadgeText = !entitlement
     ? '未订阅'
@@ -337,12 +346,15 @@ export default function BillingPage() {
       ? `试用中 · 剩余 ${entitlement.daysRemaining} 天`
       : entitlement.status === 'ACTIVE'
         ? `${TIER_TITLES[entitlement.tier] ?? entitlement.planName ?? 'AI 会员'} · 已订阅`
-        : entitlement.status === 'EXPIRED'
-          ? '订阅已到期'
-          : '未订阅'
+        : hasBonusQuota
+          ? '单次额度包'
+          : entitlement.status === 'EXPIRED'
+            ? '订阅已到期'
+            : '未订阅'
 
   const planBadgeColor: 'primary' | 'warning' | 'default' = entitlement?.status === 'ACTIVE'
     || entitlement?.status === 'TRIAL'
+    || hasBonusQuota
     ? 'primary'
     : entitlement?.status === 'EXPIRED'
       ? 'warning'
@@ -404,10 +416,10 @@ export default function BillingPage() {
                 </p>
               </div>
               <div className="flex shrink-0 gap-2">
-                <Button as={Link} href="/login?redirect=/billing" color="primary">
+                <Button as={Link} href={`/login?redirect=${encodeURIComponent(currentBillingPath)}`} color="primary">
                   立即登录
                 </Button>
-                <Button as={Link} href="/register" variant="bordered">
+                <Button as={Link} href={`/register?redirect=${encodeURIComponent(currentBillingPath)}`} variant="bordered">
                   注册账号
                 </Button>
               </div>
@@ -481,10 +493,10 @@ export default function BillingPage() {
                 <p className="text-sm text-default-500">
                   {entitlement?.canClaimTrial
                     ? `当前未订阅。新用户可免费领取 ${entitlement.trialDays} 天试用，也可以直接在下方选择套餐扫码开通。`
-                    : entitlement?.trialExpired
-                      ? '当前未订阅（3 天免费试用已结束），选择下方方案扫码开通后即可继续使用（App 内也会自动同步）。'
-                      : entitlement?.status === 'EXPIRED'
-                        ? '原订阅计划已到期，选择下方方案续费后即可恢复使用（App 内也会自动同步）。'
+                    : entitlement?.status === 'EXPIRED'
+                      ? '原订阅计划已到期，选择下方方案续费后即可恢复使用（App 内也会自动同步）。'
+                      : entitlement?.hasUsedTrial || entitlement?.trialExpired
+                        ? `当前账号尚未开通 AI 订阅（已试用过 ${entitlement?.trialDays ?? 3} 天），选择下方方案扫码开通后即可继续使用（App 内也会自动同步）。`
                         : '当前尚未开通 AI 订阅，选择下方方案扫码开通后即可立即使用（App 内也会自动同步）。'}
                 </p>
               )}
@@ -806,15 +818,25 @@ export default function BillingPage() {
                   const st = ORDER_STATUS_META[order.status] ?? { label: order.status, color: 'default' as const }
                   const xp = order.xorpayStatus ? XORPAY_STATUS_META[order.xorpayStatus] : null
                   const isSponsor = order.purpose === 'SPONSOR'
+                  const isAdminGrant = order.purpose === 'ADMIN_GRANT' || order.channel === 'ADMIN_GRANT'
                   return (
                     <div key={order.orderNo} className="flex flex-col justify-between gap-2 p-4 sm:flex-row sm:items-center">
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <Chip size="sm" variant="flat" color={isSponsor ? 'secondary' : 'primary'} className="h-5 text-[11px]">
-                            {isSponsor ? '项目赞助' : 'AI 订阅'}
+                          <Chip
+                            size="sm"
+                            variant="flat"
+                            color={isSponsor ? 'secondary' : isAdminGrant ? 'warning' : 'primary'}
+                            className="h-5 text-[11px]"
+                          >
+                            {isSponsor ? '项目赞助' : isAdminGrant ? '后台发放' : 'AI 订阅'}
                           </Chip>
                           <span className="text-sm font-semibold text-foreground">
-                            {isSponsor ? '赞助键道项目' : (order.plan?.name ? `KeyTao AI ${order.plan.name}` : 'AI 订阅')}
+                            {isSponsor
+                              ? '赞助键道项目'
+                              : isAdminGrant
+                                ? (order.plan?.name ? `后台发放 · ${order.plan.name}` : '后台额度 / 订阅调整')
+                                : (order.plan?.name ? `KeyTao AI ${order.plan.name}` : 'AI 订阅')}
                           </span>
                           <span className="font-mono text-sm font-semibold text-primary">
                             ¥{formatPrice(order.amountFen)}
@@ -832,6 +854,9 @@ export default function BillingPage() {
                         </div>
                         {order.sponsorMessage && (
                           <p className="text-xs text-default-400">留言：{order.sponsorMessage}</p>
+                        )}
+                        {isAdminGrant && order.payerNote && (
+                          <p className="text-xs text-default-400">{order.payerNote}</p>
                         )}
                       </div>
                       <div className="flex shrink-0 items-center gap-2">

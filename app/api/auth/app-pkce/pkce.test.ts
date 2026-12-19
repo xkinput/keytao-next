@@ -90,11 +90,15 @@ describe('App PKCE system-browser login', () => {
   })
 
   it('rejects cross-site authorize requests', async () => {
-    const res = await authorize(new Request('https://keytao.rea.ink/api/auth/app-pkce/authorize', {
+    const req = new Request('https://keytao.rea.ink/api/auth/app-pkce/authorize', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'sec-fetch-site': 'cross-site' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ codeChallenge: challenge, state }),
-    }))
+    })
+    Object.defineProperty(req, 'headers', {
+      value: new Headers({ 'Content-Type': 'application/json', 'sec-fetch-site': 'cross-site' }),
+    })
+    const res = await authorize(req)
     expect(res.status).toBe(403)
   })
 })

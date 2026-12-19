@@ -73,6 +73,8 @@ export function subscriptionSummary(subscription: Subscription | null, _user: { 
     source: subscription?.source ?? null,
     startsAt: showDates ? subscription?.startsAt ?? null : null,
     expiresAt: showDates ? subscription?.expiresAt ?? null : null,
+    hasUsedTrial: Boolean(subscription?.trialClaimedAt),
+    trialClaimedAt: subscription?.trialClaimedAt ?? null,
     bonusPredictBalance: subscription?.bonusPredictBalance ?? 0,
     bonusTransformBalance: subscription?.bonusTransformBalance ?? 0,
     isUnlimited: false,
@@ -188,6 +190,10 @@ export async function updateAdminSubscription(userId: number, body: Record<strin
   }
   const predict = balance('Predict')
   const transform = balance('Transform')
+  if (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 300)) {
+    throw new BillingError('备注不得超过 300 字')
+  }
+  const note = typeof body.note === 'string' ? body.note.trim() || null : null
   if ((body.revoke !== undefined && body.revoke !== true) ||
       (duration !== undefined && expiry !== undefined) ||
       (extend !== undefined && (plan !== undefined || duration !== undefined || expiry !== undefined)) ||
@@ -227,6 +233,58 @@ export async function updateAdminSubscription(userId: number, body: Record<strin
     } satisfies Prisma.UserSubscriptionUncheckedUpdateInput
     const subscription = await tx.userSubscription.upsert({
       where: { userId }, create: { userId, ...data }, update: data, include: subscriptionInclude,
+    })
+    if (plan?.slug === 'trial') {
+      // Clear only today's trial counters so an admin-regranted trial starts with fresh quota
+      // without touching total daily usage or global daily budget accounting.
+      await tx.aiUsageDaily.updateMany({
+        where: { userId, dateKey: aiCalendar(now).dateKey },
+        data: { trialPredictCount: 0, trialTransformCount: 0 },
+      })
+    }
+    const actionParts: string[] = []
+    if (revoke) {
+      actionParts.push('撤销订阅与额度')
+    } else {
+      if (plan !== undefined) {
+        const planLabel = plan ? `${plan.name}${days ? `（${days} 天）` : ''}` : '免费版'
+        actionParts.push(`授予 ${planLabel}`)
+      } else if (extend !== undefined) {
+        actionParts.push(`延长 ${extend} 天`)
+      } else if (duration !== undefined) {
+        actionParts.push(`设置有效期 ${duration} 天`)
+      } else if (expiry !== undefined) {
+        actionParts.push(`设置到期至 ${expiry.toISOString().slice(0, 10)}`)
+      }
+      if (typeof predict === 'number') actionParts.push(`设置联想额度 ${predict}`)
+      else if (predict?.increment) actionParts.push(`+${predict.increment} 联想`)
+      if (typeof transform === 'number') actionParts.push(`设置润色额度 ${transform}`)
+      else if (transform?.increment) actionParts.push(`+${transform.increment} 润色`)
+    }
+    const actor = adminId ? `管理员 #${adminId}` : '管理员'
+    const auditNote = `${actor}：${actionParts.join('，')}${note ? `｜备注：${note}` : ''}`
+    await tx.paymentOrder.create({
+      data: {
+        orderNo: 'AG' + randomBytes(12).toString('hex').toUpperCase(),
+        userId,
+        purpose: 'ADMIN_GRANT',
+        planId: revoke ? null : (plan?.id ?? existing?.planId ?? null),
+        channel: 'ADMIN_GRANT',
+        amountFen: 0,
+        status: revoke ? 'CANCELED' : 'PAID',
+        paidAt: revoke ? null : now,
+        payerNote: auditNote.slice(0, 500),
+        rawMetadata: {
+          adminId: adminId ?? null,
+          action: revoke ? 'revoke' : 'update',
+          planSlug: plan === null ? 'free' : (plan?.slug ?? null),
+          durationDays: duration ?? null,
+          extendDays: extend ?? null,
+          bonusPredict: typeof predict === 'number' ? predict : (predict?.increment ?? null),
+          bonusTransform: typeof transform === 'number' ? transform : (transform?.increment ?? null),
+          note,
+        },
+      },
     })
     const summary = subscriptionSummary(subscription, user, now)
     billingAuditLog(revoke ? 'subscription.revoke' : 'subscription.update', {

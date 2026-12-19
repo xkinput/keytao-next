@@ -13,8 +13,8 @@ const db = vi.hoisted(() => ({
   $queryRaw: vi.fn(),
   subscriptionPlan: { createMany: vi.fn(), findUnique: vi.fn(), findUniqueOrThrow: vi.fn() },
   userSubscription: { findUnique: vi.fn(), upsert: vi.fn(), count: vi.fn(), groupBy: vi.fn() },
-  aiUsageDaily: { aggregate: vi.fn(), groupBy: vi.fn() },
-  paymentOrder: { findUnique: vi.fn(), count: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), aggregate: vi.fn() },
+  aiUsageDaily: { aggregate: vi.fn(), groupBy: vi.fn(), updateMany: vi.fn() },
+  paymentOrder: { create: vi.fn(), findUnique: vi.fn(), count: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), aggregate: vi.fn() },
   redemptionCode: { createMany: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
 }))
 const { getSession } = vi.hoisted(() => ({ getSession: vi.fn() }))
@@ -53,6 +53,8 @@ beforeEach(() => {
   db.subscriptionPlan.findUniqueOrThrow.mockResolvedValue(plan)
   db.userSubscription.findUnique.mockResolvedValue(existing)
   db.userSubscription.upsert.mockImplementation(async ({ update }) => ({ ...existing, ...update, plan: update.planId ? plan : null }))
+  db.aiUsageDaily.updateMany.mockResolvedValue({ count: 0 })
+  db.paymentOrder.create.mockResolvedValue({ id: 1 })
 })
 
 afterEach(() => vi.useRealTimers())
@@ -79,6 +81,54 @@ describe('admin subscription', () => {
     expect((await PUT(json({ revoke: true }, 'PUT'), { params })).status).toBe(200)
     expect(db.userSubscription.upsert).toHaveBeenLastCalledWith(expect.objectContaining({
       update: expect.objectContaining({ planId: null, status: 'REVOKED', tier: 'free', bonusPredictBalance: 0, bonusTransformBalance: 0, trialClaimedAt: existing.trialClaimedAt }),
+    }))
+    expect(db.paymentOrder.create).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        userId: 42,
+        purpose: 'ADMIN_GRANT',
+        channel: 'ADMIN_GRANT',
+        amountFen: 0,
+        status: 'CANCELED',
+      }),
+    }))
+  })
+
+  it('re-grants a 3-day trial with a persistent audit record, resets today trial counters, and preserves trialClaimedAt', async () => {
+    const trialPlan = { id: 1, slug: 'trial', tier: 'trial', name: 'Trial', enabled: true, durationDays: 3 }
+    db.subscriptionPlan.findUnique.mockResolvedValueOnce(trialPlan)
+    db.userSubscription.upsert.mockImplementationOnce(async ({ update }) => ({ ...existing, ...update, plan: trialPlan }))
+    const response = await PUT(json({ planSlug: 'trial', durationDays: 3, note: 're-test 3d' }, 'PUT'), { params })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      subscription: {
+        tier: 'trial',
+        status: 'TRIAL',
+        hasUsedTrial: true,
+        trialClaimedAt: existing.trialClaimedAt.toISOString(),
+      },
+    })
+    expect(db.userSubscription.upsert).toHaveBeenLastCalledWith(expect.objectContaining({
+      update: expect.objectContaining({
+        tier: 'trial',
+        status: 'TRIAL',
+        source: 'ADMIN_GRANT',
+        trialClaimedAt: existing.trialClaimedAt,
+      }),
+    }))
+    expect(db.aiUsageDaily.updateMany).toHaveBeenCalledWith({
+      where: { userId: 42, dateKey: '2026-10-01' },
+      data: { trialPredictCount: 0, trialTransformCount: 0 },
+    })
+    expect(db.paymentOrder.create).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        userId: 42,
+        purpose: 'ADMIN_GRANT',
+        channel: 'ADMIN_GRANT',
+        amountFen: 0,
+        status: 'PAID',
+        planId: trialPlan.id,
+        payerNote: expect.stringContaining('re-test 3d'),
+      }),
     }))
   })
 

@@ -206,6 +206,7 @@ enum PaymentChannel {
   REDEEM_CODE
   APPLE_IAP
   GOOGLE_PLAY
+  ADMIN_GRANT
 }
 
 enum PaymentStatus {

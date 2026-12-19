@@ -19,6 +19,8 @@ export type Subscription = {
   planName: string
   status: string
   expiresAt: string | null
+  hasUsedTrial?: boolean
+  trialClaimedAt?: string | null
   isUnlimited: boolean
   bonusPredictBalance: number
   bonusTransformBalance: number
@@ -132,6 +134,7 @@ const channelNames: Record<string, string> = {
   REDEEM_CODE: '兑换码',
   APPLE_IAP: 'Apple IAP',
   GOOGLE_PLAY: 'Google Play',
+  ADMIN_GRANT: '后台发放',
 }
 
 export function OrdersTable({ orders, actions }: { orders: Order[]; actions?: (order: Order) => ReactNode }) {
@@ -155,13 +158,19 @@ export function OrdersTable({ orders, actions }: { orders: Order[]; actions?: (o
             const st = orderStatus[order.status] ?? { label: order.status, color: 'default' as const }
             const xp = order.xorpayStatus ? xorpayStatusLabel[order.xorpayStatus] : null
             const isSponsor = order.purpose === 'SPONSOR'
+            const isAdminGrant = order.purpose === 'ADMIN_GRANT' || order.channel === 'ADMIN_GRANT'
             return (
               <TableRow key={order.orderNo}>
                 <TableCell className="whitespace-nowrap">
                   <div className="flex flex-col gap-1">
                     <span className="font-mono text-xs">{order.orderNo}</span>
-                    <Chip size="sm" variant="flat" color={isSponsor ? 'secondary' : 'primary'} className="w-fit h-4 text-[10px]">
-                      {isSponsor ? '项目赞助' : 'AI 订阅'}
+                    <Chip
+                      size="sm"
+                      variant="flat"
+                      color={isSponsor ? 'secondary' : isAdminGrant ? 'warning' : 'primary'}
+                      className="w-fit h-4 text-[10px]"
+                    >
+                      {isSponsor ? '项目赞助' : isAdminGrant ? '后台发放' : 'AI 订阅'}
                     </Chip>
                   </div>
                 </TableCell>
@@ -171,7 +180,7 @@ export function OrdersTable({ orders, actions }: { orders: Order[]; actions?: (o
                     <span className="text-xs text-default-400">ID #{order.user.id}</span>
                   </div>
                 </TableCell>
-                <TableCell>{isSponsor ? '项目赞助' : (order.plan?.name ?? '—')}</TableCell>
+                <TableCell>{isSponsor ? '项目赞助' : (order.plan?.name ?? (isAdminGrant ? '额度 / 订阅调整' : '—'))}</TableCell>
                 <TableCell className="whitespace-nowrap">{channelNames[order.channel] ?? order.channel}</TableCell>
                 <TableCell className="whitespace-nowrap font-medium">{money(order.amountFen)}</TableCell>
                 <TableCell>

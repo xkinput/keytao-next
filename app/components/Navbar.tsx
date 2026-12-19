@@ -15,7 +15,7 @@ import {
   IconCode,
   IconCoffee,
   IconInfoCircle,
-  IconKeyboard,
+  IconLogout,
   IconBrandGithubFilled,
   IconSparkles,
 } from '@tabler/icons-react'
@@ -138,19 +138,12 @@ function Navbar() {
       ]
     },
     {
-      key: 'practice',
-      label: '练习',
-      icon: IconKeyboard,
-      items: [
-        { label: '键道练习', href: '/practice' },
-      ]
-    },
-    {
-      key: 'docs',
-      label: '文档',
+      key: 'learn',
+      label: '学习',
       icon: IconBook,
       items: [
         { label: '文档', href: docsUrl, isExternal: true },
+        { label: '练习', href: '/practice' },
       ]
     },
     {
@@ -464,53 +457,44 @@ function Navbar() {
               </Button>
               <ThemeSwitch />
               {isAuthenticatedValue ? (
-                <>
-                  <div className="hidden sm:block">
-                    <Button
-                      variant="light"
-                      size="sm"
-                      onPress={() => router.push('/profile')}
-                      className="h-9 max-w-48 gap-2 px-3"
+                <Dropdown>
+                  <DropdownTrigger>
+                    <button
+                      type="button"
+                      aria-label="用户菜单"
+                      className="inline-flex h-9 max-w-48 cursor-pointer items-center gap-1.5 rounded-lg border border-default-200/80 bg-content1 px-2.5 text-sm font-medium text-foreground transition-colors hover:bg-content2 sm:px-3"
                     >
-                      <span className="truncate">{displayName}</span>
-                      <UserBadges />
-                    </Button>
-                  </div>
-                  <div className="sm:hidden">
-                    <Dropdown>
-                      <DropdownTrigger>
-                        <Button
-                          variant="light"
-                          size="sm"
-                          isIconOnly
-                          aria-label="User menu"
-                          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                        >
-                          <IconUser aria-hidden="true" className="w-5 h-5" />
-                        </Button>
-                      </DropdownTrigger>
-                      <DropdownMenu aria-label="User actions">
-                        <DropdownItem key="profile" textValue={displayName} className="gap-2" onPress={() => router.push('/profile')}>
-                          {displayName}
-                          <UserBadges />
-                        </DropdownItem>
-                        <DropdownItem key="logout" onPress={handleLogout}>
-                          退出登录
-                        </DropdownItem>
-                      </DropdownMenu>
-                    </Dropdown>
-                  </div>
-                  <div className="hidden sm:block">
-                    <Button
-                      variant="light"
-                      size="sm"
-                      onPress={handleLogout}
-                      className="h-9 px-3"
-                    >
-                      退出登录
-                    </Button>
-                  </div>
-                </>
+                      <IconUser aria-hidden="true" className="h-4 w-4 shrink-0 sm:hidden" />
+                      <span className="hidden truncate sm:inline">{displayName}</span>
+                      <span className="hidden shrink-0 items-center sm:inline-flex">
+                        <UserBadges />
+                      </span>
+                      <IconChevronDown aria-hidden="true" className="hidden h-3.5 w-3.5 shrink-0 text-default-500 sm:inline" />
+                    </button>
+                  </DropdownTrigger>
+                  <DropdownMenu
+                    aria-label="用户菜单"
+                    className="min-w-44"
+                    onAction={(key) => {
+                      if (key === 'profile') router.push('/profile')
+                      else if (key === 'logout') handleLogout()
+                    }}
+                  >
+                    <DropdownItem key="profile" textValue="个人中心" className="gap-2">
+                      <IconUser aria-hidden="true" className="h-4 w-4 shrink-0 text-default-500" />
+                      <span className="flex items-center gap-1.5">
+                        <span>个人中心</span>
+                        <span className="inline-flex items-center gap-1 text-xs text-default-400 sm:hidden">
+                          <span>({displayName})</span>
+                        </span>
+                      </span>
+                    </DropdownItem>
+                    <DropdownItem key="logout" textValue="退出登录" className="gap-2 text-danger hover:text-danger">
+                      <IconLogout aria-hidden="true" className="h-4 w-4 shrink-0" />
+                      <span>退出登录</span>
+                    </DropdownItem>
+                  </DropdownMenu>
+                </Dropdown>
               ) : (
                 <Button
                   color="primary"

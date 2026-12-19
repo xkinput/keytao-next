@@ -57,7 +57,8 @@ async function snapshot(db: Tx, userId: number, now: Date) {
   const subscription = await db.userSubscription.findUnique({ where: { userId }, include: { plan: true } })
   const current = isActiveSubscription(subscription, now) ? subscription : null
   const plan = current?.plan
-  const trialKey = subscription?.trialClaimedAt ? aiCalendar(subscription.trialClaimedAt).dateKey : null
+  const trialWindowStart = current?.tier === 'trial' ? current.startsAt : subscription?.trialClaimedAt ?? null
+  const trialKey = trialWindowStart ? aiCalendar(trialWindowStart).dateKey : null
   const [daily, month, trial] = await Promise.all([
     db.aiUsageDaily.findUnique({ where: { userId_dateKey: { userId, dateKey: period.dateKey } } }),
     db.aiUsageDaily.aggregate({
@@ -98,6 +99,8 @@ async function snapshot(db: Tx, userId: number, now: Date) {
     expiresAt: current?.expiresAt ?? null,
     daysRemaining: current?.expiresAt ? Math.max(0, Math.ceil((current.expiresAt.getTime() - now.getTime()) / DAY)) : 0,
     canClaimTrial: !current && !subscription?.trialClaimedAt,
+    hasUsedTrial: Boolean(subscription?.trialClaimedAt),
+    trialClaimedAt: subscription?.trialClaimedAt ?? null,
     trialExpired,
     trialDays: TRIAL.durationDays, trialPredictTotal: TRIAL.monthlyPredictLimit, trialTransformTotal: TRIAL.monthlyTransformLimit,
     usage: {

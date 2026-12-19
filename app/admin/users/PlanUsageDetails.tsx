@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, type FormEvent } from 'react'
-import { Button, Chip, Spinner, Table, TableBody, TableCell, TableColumn, TableHeader, TableRow } from '@/lib/heroui-compat'
+import { Button, Chip, Input, Spinner, Table, TableBody, TableCell, TableColumn, TableHeader, TableRow } from '@/lib/heroui-compat'
 import { apiRequest, useAPI } from '@/lib/hooks/useSWR'
 import { dateText, formNumber, NumberField, OrdersTable, PlanChip, PlanSelect, type Order, type Subscription } from '../billing/shared'
 
@@ -11,6 +11,7 @@ type Daily = {
 }
 
 const QUICK_PLANS = [
+  { slug: 'trial', label: '补发 3 天试用', durationDays: 3 },
   { slug: 'lite_monthly', label: '轻享 Lite · 30天' },
   { slug: 'lite_yearly', label: '轻享 Lite · 365天' },
   { slug: 'pro_monthly', label: '专业 Pro · 30天' },
@@ -40,16 +41,22 @@ export default function PlanUsageDetails({
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
   const [message, setMessage] = useState('')
+  const [note, setNote] = useState('')
 
   async function update(body: Record<string, unknown>, label = '订阅与额度已更新', form?: HTMLFormElement) {
     setBusy(true)
     setFailure('')
     setMessage('')
+    const trimmedNote = note.trim()
     try {
-      const result = await apiRequest<{ subscription: Subscription }>(`${url}/subscription`, { method: 'PUT', body })
+      await apiRequest<{ subscription: Subscription }>(`${url}/subscription`, {
+        method: 'PUT',
+        body: trimmedNote ? { ...body, note: trimmedNote } : body,
+      })
       form?.reset()
+      setNote('')
       setMessage(label)
-      await Promise.all([mutate(current => current && { ...current, subscription: result.subscription }, { revalidate: false }), onChange()])
+      await Promise.all([mutate(), onChange()])
     } catch (error) {
       setFailure(error instanceof Error ? error.message : '更新失败')
     } finally {
@@ -72,24 +79,42 @@ export default function PlanUsageDetails({
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-default-200 bg-background/60 px-4 py-3 text-sm">
         <PlanChip subscription={subscription} />
         <span className="text-default-600">到期：{dateText(subscription.expiresAt)}</span>
+        <Chip size="sm" variant="flat" color={subscription.hasUsedTrial ? 'warning' : 'default'}>
+          {subscription.hasUsedTrial
+            ? `已试用过（${dateText(subscription.trialClaimedAt ?? null)}）`
+            : '尚未领取试用'}
+        </Chip>
         <Chip size="sm" variant="flat" color="secondary">
           单次可用额度：联想 {subscription.bonusPredictBalance} 次 / 润色 {subscription.bonusTransformBalance} 次
         </Chip>
       </div>
 
+      <Input
+        label="操作备注（选填，将写入后台发放流水）"
+        placeholder="例如：内部测试补发 3 天试用 / 微信收款核验通过"
+        value={note}
+        onValueChange={setNote}
+        maxLength={300}
+      />
+
       {/* 1-Click Quick Allocation */}
       <div className="grid gap-3 md:grid-cols-2">
         <div className="space-y-2.5 rounded-xl border border-default-200 p-4">
-          <div className="text-sm font-semibold text-foreground">一键开通套餐（单次生效，不自动扣费）</div>
+          <div className="text-sm font-semibold text-foreground">一键开通套餐 / 补发试用（单次生效，留后台记录）</div>
           <div className="flex flex-wrap gap-2">
             {QUICK_PLANS.map(item => (
               <Button
                 key={item.slug}
                 size="sm"
                 variant="flat"
-                color={item.slug.startsWith('pro') ? 'primary' : 'default'}
+                color={item.slug === 'trial' ? 'warning' : item.slug.startsWith('pro') ? 'primary' : 'default'}
                 isDisabled={busy}
-                onPress={() => void update({ planSlug: item.slug }, `已开通 ${item.label}`)}
+                onPress={() => void update(
+                  'durationDays' in item
+                    ? { planSlug: item.slug, durationDays: item.durationDays }
+                    : { planSlug: item.slug },
+                  `已${item.label}`,
+                )}
               >
                 {item.label}
               </Button>
