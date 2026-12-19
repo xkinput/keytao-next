@@ -1,12 +1,15 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Card, CardHeader, CardBody, CardFooter, Input, Button, Divider } from '@/lib/heroui-compat'
 import { useAuthStore } from '@/lib/store/auth'
 import { formatAuthErrorMessage } from '@/lib/authErrorMessage'
 import { apiRequest } from '@/lib/hooks/useSWR'
+import { TurnstileWidget } from '@/app/components/TurnstileWidget'
+
+const TURNSTILE_SITE_KEY = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? '').trim()
 
 interface AdminCheckResponse {
   totalPhrases: number
@@ -23,11 +26,27 @@ export default function LoginPage() {
   const setAdminStatus = useAuthStore((state) => state.setAdminStatus)
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
+  const [turnstileReset, setTurnstileReset] = useState(0)
+  const [redirectPath, setRedirectPath] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const raw = params.get('redirect') ?? ''
+    if (raw.startsWith('/') && !raw.startsWith('//')) {
+      setRedirectPath(raw)
+    }
+  }, [])
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
+    if (TURNSTILE_SITE_KEY && !turnstileToken) {
+      setError('请先完成人机安全验证')
+      return
+    }
     setLoading(true)
 
     try {
@@ -35,7 +54,11 @@ export default function LoginPage() {
         '/api/auth/login',
         {
           method: 'POST',
-          body: { name, password },
+          body: {
+            name,
+            password,
+            ...(turnstileToken ? { turnstileToken } : {}),
+          },
           withAuth: false
         }
       )
@@ -61,6 +84,7 @@ export default function LoginPage() {
       router.refresh()
     } catch (err: unknown) {
       setError(formatAuthErrorMessage(err, '登录失败'))
+      if (TURNSTILE_SITE_KEY) setTurnstileReset(n => n + 1)
     } finally {
       setLoading(false)
     }
@@ -95,6 +119,14 @@ export default function LoginPage() {
               variant="bordered"
             />
 
+            {TURNSTILE_SITE_KEY && (
+              <TurnstileWidget
+                siteKey={TURNSTILE_SITE_KEY}
+                onToken={setTurnstileToken}
+                resetNonce={turnstileReset}
+              />
+            )}
+
             {error && (
               <p className="text-danger text-small">{error}</p>
             )}
@@ -104,6 +136,7 @@ export default function LoginPage() {
               color="primary"
               size="lg"
               isLoading={loading}
+              isDisabled={Boolean(TURNSTILE_SITE_KEY && !turnstileToken)}
               className="w-full"
             >
               登录
@@ -116,7 +149,10 @@ export default function LoginPage() {
         <CardFooter className="flex flex-col gap-2 px-8 py-6">
           <div className="flex items-center justify-center gap-1 text-small">
             <span>还没有账号？</span>
-            <Link href="/register" className="text-primary hover:underline">
+            <Link
+              href={redirectPath ? `/register?redirect=${encodeURIComponent(redirectPath)}` : '/register'}
+              className="text-primary hover:underline"
+            >
               立即注册
             </Link>
           </div>

@@ -32,6 +32,7 @@ export default function RegisterPage() {
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
   const [turnstileReset, setTurnstileReset] = useState(0)
   const [fromApp, setFromApp] = useState(false)
+  const [redirectPath, setRedirectPath] = useState('')
   const [registeredUser, setRegisteredUser] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -39,6 +40,10 @@ export default function RegisterPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     if (params.get('from') === 'app') setFromApp(true)
+    const rawRedirect = params.get('redirect') ?? ''
+    if (rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')) {
+      setRedirectPath(rawRedirect)
+    }
   }, [])
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -96,6 +101,12 @@ export default function RegisterPage() {
           // Not an admin, set checked flag to avoid future checks
           setAdminStatus(false, false)
         }
+      }
+
+      if (redirectPath) {
+        router.push(redirectPath)
+        router.refresh()
+        return
       }
 
       if (fromApp) {
@@ -243,7 +254,10 @@ export default function RegisterPage() {
         <CardFooter className="flex justify-center px-8 py-6">
           <div className="flex items-center gap-1 text-small">
             <span>已有账号？</span>
-            <Link href="/login" className="text-primary hover:underline">
+            <Link
+              href={redirectPath ? `/login?redirect=${encodeURIComponent(redirectPath)}` : '/login'}
+              className="text-primary hover:underline"
+            >
               立即登录
             </Link>
           </div>

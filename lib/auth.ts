@@ -29,6 +29,7 @@ export class ReauthRequiredError extends Error {
 }
 
 const APP_WEBVIEW_GRANT_TYPE = 'keytao-app-webview+jwt'
+const APP_PKCE_CODE_TYPE = 'keytao-app-pkce+jwt'
 export const APP_WEBVIEW_SESSION_PREFIX = 'keytao-app-webview:'
 export const MAX_SESSION_AGE_SECONDS = 90 * 24 * 3600
 const SESSION_TOKEN_TTL_SECONDS = 7 * 24 * 3600
@@ -102,6 +103,62 @@ export async function verifyAppWebviewGrant(grant: string, origin: string) {
     const legacySessionExpiresAt = payload.session_exp ?? payload.exp
     if (typeof legacySessionExpiresAt !== 'number' || !Number.isFinite(legacySessionExpiresAt)) return null
     return { id, tv, authTime, legacySessionExpiresAt }
+  } catch (error) {
+    if (error instanceof errors.JOSEError) return null
+    throw error
+  }
+}
+
+export async function signAppPkceCode(params: {
+  userId: number
+  tv: number
+  codeChallenge: string
+  jti: string
+  authTime?: number
+}): Promise<string> {
+  const now = Math.floor(Date.now() / 1000)
+  return await new SignJWT({
+    tv: params.tv,
+    ch: params.codeChallenge,
+    auth_time: params.authTime ?? now,
+  })
+    .setProtectedHeader({ alg: 'HS256', typ: APP_PKCE_CODE_TYPE })
+    .setSubject(String(params.userId))
+    .setJti(params.jti)
+    .setIssuedAt(now)
+    .setExpirationTime(now + 60)
+    .sign(secret)
+}
+
+export async function verifyAppPkceCode(code: string): Promise<{
+  id: number
+  tv: number
+  codeChallenge: string
+  jti: string
+  authTime?: number
+} | null> {
+  try {
+    const { payload } = await jwtVerify(code, secret, {
+      algorithms: ['HS256'],
+      typ: APP_PKCE_CODE_TYPE,
+      requiredClaims: ['sub', 'jti', 'iat', 'exp', 'tv', 'ch'],
+    })
+    const id = Number(payload.sub)
+    const tv = payload.tv
+    const codeChallenge = payload.ch
+    const jti = payload.jti
+    if (
+      !Number.isSafeInteger(id) || id <= 0
+      || typeof tv !== 'number' || !Number.isSafeInteger(tv) || tv < 0
+      || typeof codeChallenge !== 'string' || !/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge)
+      || typeof jti !== 'string' || jti.length < 16 || jti.length > 128
+    ) {
+      return null
+    }
+    const authTime = typeof payload.auth_time === 'number' && Number.isInteger(payload.auth_time)
+      ? payload.auth_time
+      : undefined
+    return { id, tv, codeChallenge, jti, authTime }
   } catch (error) {
     if (error instanceof errors.JOSEError) return null
     throw error

@@ -9,6 +9,7 @@ import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from 
 import { checkRateLimit } from '@/lib/rateLimit'
 import { extractClientIp } from '@/lib/services/aiPredictGuard'
 import { consumeRateLimit, peekRateLimit, resetRateLimit } from '@/lib/sharedRateLimit'
+import { verifyTurnstileToken } from '@/lib/turnstile'
 
 const DUMMY_PASSWORD_HASH = '$2b$12$f02VQIoPxHAgzF07dhHXHedAQeNXwWhxHDgp7jCeMU5HCwwu9Ah7S'
 const ACCOUNT_LIMIT = { limit: 10, windowMs: 15 * 60 * 1000 }
@@ -61,7 +62,26 @@ export async function POST(request: NextRequest) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new InvalidJsonBodyError('请求格式错误')
     }
-    const { name, password } = body as Record<string, unknown>
+    const { name, password, turnstileToken } = body as Record<string, unknown>
+
+    // Enforce Cloudflare Turnstile on all browser logins (Origin / Sec-Fetch-Site present),
+    // whenever a token is supplied, or globally when LOGIN_REQUIRE_TURNSTILE=1 is enabled.
+    const isBrowserRequest = Boolean(
+      request.headers.get('origin') || request.headers.get('sec-fetch-site'),
+    )
+    const enforceTurnstile = process.env.LOGIN_REQUIRE_TURNSTILE === '1'
+      || isBrowserRequest
+      || turnstileToken !== undefined
+      || Boolean(request.headers.get('x-turnstile-token'))
+    if (enforceTurnstile) {
+      const verified = await verifyTurnstileToken(
+        turnstileToken ?? request.headers.get('x-turnstile-token'),
+        ip !== 'unknown' ? ip : undefined,
+      )
+      if (!verified.ok) {
+        return NextResponse.json({ error: verified.error ?? '安全验证失败' }, { status: 403 })
+      }
+    }
 
     if (typeof name !== 'string' || !name || typeof password !== 'string' || !password) {
       return NextResponse.json(
