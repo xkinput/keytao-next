@@ -41,16 +41,26 @@ function integer(value: unknown, min = 0, max = 2_147_483_647) {
 type Subscription = Prisma.UserSubscriptionGetPayload<{ include: typeof subscriptionInclude }>
 export function subscriptionSummary(subscription: Subscription | null, user: { id: number; roles: { value: string }[] }, now: Date) {
   const isUnlimited = hasUnlimitedAi(user.id, user.roles.some(role => role.value === 'R:ROOT'))
-  const expired = subscription?.expiresAt && subscription.expiresAt <= now
-    && ['TRIAL', 'ACTIVE'].includes(subscription.status)
+  const active = isActiveSubscription(subscription, now)
+  const hasPaidPlan = Boolean(subscription && ['lite', 'pro', 'max'].includes(subscription.tier))
+  const status = !subscription
+    ? 'NONE'
+    : active
+      ? subscription.status
+      : subscription.status === 'REVOKED'
+        ? 'REVOKED'
+        : hasPaidPlan
+          ? 'EXPIRED'
+          : 'NONE'
+  const showDates = active || (hasPaidPlan && status === 'EXPIRED')
   return {
-    tier: subscription?.tier ?? 'free',
-    planSlug: subscription?.plan?.slug ?? 'free',
-    planName: subscription?.plan?.name ?? '免费',
-    status: expired ? 'EXPIRED' : subscription?.status ?? 'NONE',
+    tier: active || hasPaidPlan ? subscription?.tier ?? 'free' : 'free',
+    planSlug: active || hasPaidPlan ? subscription?.plan?.slug ?? 'free' : 'free',
+    planName: active || hasPaidPlan ? subscription?.plan?.name ?? '免费' : '免费',
+    status,
     source: subscription?.source ?? null,
-    startsAt: subscription?.startsAt ?? null,
-    expiresAt: subscription?.expiresAt ?? null,
+    startsAt: showDates ? subscription?.startsAt ?? null : null,
+    expiresAt: showDates ? subscription?.expiresAt ?? null : null,
     bonusPredictBalance: subscription?.bonusPredictBalance ?? 0,
     bonusTransformBalance: subscription?.bonusTransformBalance ?? 0,
     isUnlimited,
@@ -190,7 +200,7 @@ export async function updateAdminSubscription(userId: number, body: Record<strin
     const expiryBase = extend ? Math.max(now.getTime(), existing?.expiresAt?.getTime() ?? 0) : now.getTime()
     const days = extend ?? duration ?? plan?.durationDays
     const startsAt = restart ? now : existing?.startsAt ?? now
-    const expiresAt = revoke ? now : expiry ?? (days ? new Date(expiryBase + days * DAY) : assign ? null : existing?.expiresAt ?? null)
+    const expiresAt = revoke ? null : expiry ?? (days ? new Date(expiryBase + days * DAY) : assign ? null : existing?.expiresAt ?? null)
     const status = revoke ? 'REVOKED' : restart ? (tier === 'trial' ? 'TRIAL' : tier === 'free' ? 'EXPIRED' : 'ACTIVE') : existing?.status ?? 'EXPIRED'
     const nextBalance = (input: typeof predict, current = 0) =>
       integer(typeof input === 'number' ? input : current + (input?.increment ?? 0))

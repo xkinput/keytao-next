@@ -57,6 +57,7 @@ interface AiEntitlement {
   expiresAt: string | null
   daysRemaining: number
   canClaimTrial: boolean
+  trialExpired?: boolean
   trialDays: number
   trialPredictTotal: number
   trialTransformTotal: number
@@ -310,8 +311,12 @@ export default function BillingPage() {
     }
   }
 
+  const hasActivePlan = Boolean(
+    entitlement && (entitlement.status === 'ACTIVE' || entitlement.status === 'TRIAL') && !entitlement.isUnlimited,
+  )
+
   const planBadgeText = !entitlement
-    ? '免费版'
+    ? '未订阅'
     : entitlement.isUnlimited
       ? '无限会员'
       : entitlement.status === 'TRIAL'
@@ -320,7 +325,15 @@ export default function BillingPage() {
           ? `${TIER_TITLES[entitlement.tier] ?? entitlement.planName ?? 'AI 会员'} · 已订阅`
           : entitlement.status === 'EXPIRED'
             ? '订阅已到期'
-            : '免费版'
+            : '未订阅'
+
+  const planBadgeColor: 'primary' | 'warning' | 'default' = entitlement?.isUnlimited
+    || entitlement?.status === 'ACTIVE'
+    || entitlement?.status === 'TRIAL'
+    ? 'primary'
+    : entitlement?.status === 'EXPIRED'
+      ? 'warning'
+      : 'default'
 
   return (
     <main className="min-h-screen bg-background">
@@ -383,10 +396,10 @@ export default function BillingPage() {
                 <div className="flex flex-wrap items-center gap-2.5">
                   <IconCrown className="h-5 w-5 text-primary" />
                   <span className="text-base font-semibold text-foreground">当前计划</span>
-                  <Chip color={entitlement?.status === 'ACTIVE' || entitlement?.isUnlimited ? 'primary' : 'warning'} variant="flat" size="sm">
+                  <Chip color={planBadgeColor} variant="flat" size="sm">
                     {planBadgeText}
                   </Chip>
-                  {entitlement?.expiresAt && !entitlement.isUnlimited && (
+                  {hasActivePlan && entitlement?.expiresAt && (
                     <span className="text-xs text-default-500">到期：{formatDate(entitlement.expiresAt)}</span>
                   )}
                 </div>
@@ -445,8 +458,12 @@ export default function BillingPage() {
               ) : (
                 <p className="text-sm text-default-500">
                   {entitlement?.canClaimTrial
-                    ? `新用户可免费领取 ${entitlement.trialDays} 天试用，也可以直接在下方选择套餐扫码开通。`
-                    : '当前尚未开通有效 AI 订阅，选择下方方案扫码升级后即可立即使用（App 内也会自动同步）。'}
+                    ? `当前未订阅。新用户可免费领取 ${entitlement.trialDays} 天试用，也可以直接在下方选择套餐扫码开通。`
+                    : entitlement?.trialExpired
+                      ? '当前未订阅（3 天免费试用已结束），选择下方方案扫码开通后即可继续使用（App 内也会自动同步）。'
+                      : entitlement?.status === 'EXPIRED'
+                        ? '原订阅计划已到期，选择下方方案续费后即可恢复使用（App 内也会自动同步）。'
+                        : '当前尚未开通 AI 订阅，选择下方方案扫码开通后即可立即使用（App 内也会自动同步）。'}
                 </p>
               )}
 

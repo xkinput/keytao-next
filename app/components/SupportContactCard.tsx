@@ -12,7 +12,7 @@ function ContactQr({
   imageSrc,
   fallbackValue,
   alt,
-  size = 128,
+  size = 140,
 }: {
   imageSrc: string
   fallbackValue: string
@@ -24,7 +24,7 @@ function ContactQr({
     return (
       <div
         style={{ width: size, height: size }}
-        className="inline-flex shrink-0 items-center justify-center overflow-hidden rounded-xl border border-default-200 bg-white p-1.5 shadow-sm"
+        className="inline-flex shrink-0 items-center justify-center overflow-hidden rounded-xl border border-default-200 bg-white p-1 shadow-sm"
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
@@ -145,7 +145,7 @@ export function SupportContactCard({
             imageSrc={isWechat ? wechatQrSrc : qqQrSrc}
             fallbackValue={isWechat ? `weixin://dl/chat?${SUPPORT_WECHAT}` : `https://qm.qq.com/q/keytao?qq=${SUPPORT_QQ}`}
             alt={isWechat ? '客服微信二维码' : '客服 QQ 二维码'}
-            size={128}
+            size={140}
           />
           <span className="text-[11px] text-default-500">
             {isWechat ? `微信：${SUPPORT_WECHAT}` : `QQ：${SUPPORT_QQ}`}

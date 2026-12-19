@@ -125,8 +125,26 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
     expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ status: 429, body: { code: 'TRIAL_EXHAUSTED' } })
     vi.setSystemTime(new Date(date.getTime() + 3 * day))
     expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ status: 403, body: { code: 'TRIAL_EXPIRED' } })
-    expect(await getUserAiEntitlement(userId)).toMatchObject({ status: 'EXPIRED', trialExpired: true })
+    expect(await getUserAiEntitlement(userId)).toMatchObject({
+      status: 'NONE', trialExpired: true, startsAt: null, expiresAt: null, daysRemaining: 0,
+    })
     expect(await claimFreeTrial(userId)).toBe(false)
+
+    // Paid plan expiry reports EXPIRED without leaking stale active expiresAt, and revoked plan resets to NONE
+    const lite = await plan('lite_monthly')
+    await activateSubscriptionForUser({ userId, planId: lite.id, source: 'ADMIN_GRANT' })
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ status: 'ACTIVE', tier: 'lite' })
+    vi.setSystemTime(new Date(date.getTime() + 40 * day))
+    expect(await getUserAiEntitlement(userId)).toMatchObject({
+      status: 'EXPIRED', trialExpired: false, startsAt: null, expiresAt: null, daysRemaining: 0,
+    })
+    await prisma.userSubscription.update({
+      where: { userId },
+      data: { tier: 'free', planId: null, status: 'REVOKED', expiresAt: null },
+    })
+    expect(await getUserAiEntitlement(userId)).toMatchObject({
+      status: 'NONE', trialExpired: false, startsAt: null, expiresAt: null, daysRemaining: 0,
+    })
   })
 
   it.each([['lite', 300, 300], ['pro', 1200, 1200], ['max', 3500, 4000]] as const)(

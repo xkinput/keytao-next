@@ -93,17 +93,21 @@ async function snapshot(db: Tx, userId: number, now: Date) {
     dailyPredict: plan?.dailyPredictLimit ?? 0, monthlyPredict: plan?.monthlyPredictLimit ?? 0,
     dailyTransform: plan?.dailyTransformLimit ?? 0, monthlyTransform: plan?.monthlyTransformLimit ?? 0,
   }
+  const hasPaidPlan = Boolean(subscription && ['lite', 'pro', 'max'].includes(subscription.tier))
+  const trialExpired = !isUnlimited && !current && subscription?.status === 'TRIAL' && Boolean(subscription.trialClaimedAt)
+  const paidExpired = !isUnlimited && !current && hasPaidPlan && subscription?.status !== 'REVOKED'
+    && Boolean(subscription?.expiresAt && subscription.expiresAt <= now)
   return {
     isUnlimited,
     tier: isUnlimited ? 'unlimited' as const : current?.tier ?? 'free' as const,
     planSlug: plan?.slug ?? null,
     planName: plan?.name ?? null,
-    status: isUnlimited ? 'UNLIMITED' : current?.status ?? (subscription?.expiresAt ? 'EXPIRED' : 'NONE'),
-    startsAt: subscription?.startsAt ?? null,
-    expiresAt: subscription?.expiresAt ?? null,
-    daysRemaining: subscription?.expiresAt ? Math.max(0, Math.ceil((subscription.expiresAt.getTime() - now.getTime()) / DAY)) : 0,
+    status: isUnlimited ? 'UNLIMITED' : current?.status ?? (paidExpired ? 'EXPIRED' : 'NONE'),
+    startsAt: current?.startsAt ?? null,
+    expiresAt: current?.expiresAt ?? null,
+    daysRemaining: current?.expiresAt ? Math.max(0, Math.ceil((current.expiresAt.getTime() - now.getTime()) / DAY)) : 0,
     canClaimTrial: !isUnlimited && !current && !subscription?.trialClaimedAt,
-    trialExpired: !isUnlimited && !current && subscription?.status === 'TRIAL' && Boolean(subscription.trialClaimedAt),
+    trialExpired,
     trialDays: TRIAL.durationDays, trialPredictTotal: TRIAL.monthlyPredictLimit, trialTransformTotal: TRIAL.monthlyTransformLimit,
     usage: {
       today, month: monthUsage, trialTotal, limits,
