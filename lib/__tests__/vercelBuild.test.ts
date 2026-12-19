@@ -95,4 +95,26 @@ describe('vercel build migration guard', () => {
       '[build] Missing DATABASE_URL during Vercel production build; aborting before next build.',
     )
   })
+
+  it('uses Neon direct (non-pooler) host for prisma migrate deploy while keeping pooled DATABASE_URL for next build', () => {
+    const runCommand = vi.fn(() => 0)
+    const logger = { log: vi.fn(), error: vi.fn() }
+    const pooled = 'postgresql://user:pw@ep-blue-meadow-pooler.c-4.us-east-1.aws.neon.tech/keytao?sslmode=require'
+    const direct = 'postgresql://user:pw@ep-blue-meadow.c-4.us-east-1.aws.neon.tech/keytao?sslmode=require'
+    const env = { VERCEL: '1', VERCEL_ENV: 'production', CI: '1', DATABASE_URL: pooled }
+
+    expect(runVercelBuild({ env, cwd, runCommand, logger })).toBe(0)
+    expect(runCommand).toHaveBeenNthCalledWith(
+      1,
+      process.execPath,
+      [prismaEntrypoint, 'migrate', 'deploy'],
+      { cwd, env: { ...env, DATABASE_URL: direct }, stdio: 'inherit' },
+    )
+    expect(runCommand).toHaveBeenNthCalledWith(
+      2,
+      process.execPath,
+      [nextEntrypoint, 'build', '--webpack'],
+      { cwd, env, stdio: 'inherit' },
+    )
+  })
 })

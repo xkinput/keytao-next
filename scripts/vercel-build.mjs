@@ -64,6 +64,31 @@ function defaultRunCommand(command, args, options) {
  * }} [options]
  * @returns {number}
  */
+/**
+ * Prefer a direct (non-pooled) Postgres URL for `prisma migrate deploy`, because
+ * PgBouncer transaction poolers (such as Neon `-pooler` hosts) can stall or time out
+ * on Prisma's session-level `pg_advisory_lock`.
+ *
+ * @param {Record<string, string | undefined>} env
+ * @returns {string | undefined}
+ */
+export function resolveMigrationDatabaseUrl(env = process.env) {
+  const direct = env.DIRECT_URL?.trim() || env.DATABASE_URL_UNPOOLED?.trim()
+  if (direct) return direct
+  const raw = env.DATABASE_URL?.trim()
+  if (!raw) return undefined
+  try {
+    const parsed = new URL(raw)
+    if (parsed.hostname.endsWith('.neon.tech') && parsed.hostname.includes('-pooler.')) {
+      parsed.hostname = parsed.hostname.replace('-pooler.', '.')
+      return parsed.toString()
+    }
+  } catch {
+    // Keep original DATABASE_URL when not parseable as a standard URL.
+  }
+  return raw
+}
+
 export function runVercelBuild({
   env = process.env,
   cwd = process.cwd(),
@@ -79,11 +104,16 @@ export function runVercelBuild({
       return 1
     }
 
+    const migrationUrl = resolveMigrationDatabaseUrl(env)
+    const migrateOptions = migrationUrl && migrationUrl !== env.DATABASE_URL
+      ? { ...spawnOptions, env: { ...env, DATABASE_URL: migrationUrl } }
+      : spawnOptions
+
     logger.log('[build] Vercel cloud production build detected; running prisma migrate deploy...')
     const migrateExitCode = runCommand(
       nodeExecPath,
       [resolveCliEntrypoint(cwd, PRISMA_CLI_SEGMENTS), 'migrate', 'deploy'],
-      spawnOptions,
+      migrateOptions,
     )
     if (migrateExitCode !== 0) {
       logger.error(`[build] prisma migrate deploy failed with exit code ${migrateExitCode}; aborting production build.`)
