@@ -3,7 +3,6 @@ import { extractClientIp, hashIp } from '@/lib/services/aiPredictGuard'
 import { billingJson, billingResponse, billingUser } from '@/lib/services/billingHttp'
 import { BillingError } from '@/lib/services/billingProviders'
 import { consumeRateLimit } from '@/lib/sharedRateLimit'
-import { verifyTurnstileToken } from '@/lib/turnstile'
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -18,13 +17,9 @@ export async function POST(request: Request) {
     const userLimit = await consumeRateLimit(`ai:trial:user:${userId}`, { limit: 5, windowMs: 60_000 })
     if (!userLimit.allowed) throw new BillingError('请求过于频繁，请稍后再试', 429)
 
+    // Native KeyTao desktop/mobile apps call this endpoint directly, so keep trial abuse defense
+    // on per-account + per-IP weekly rate limits while Turnstile guards web registration.
     const ip = extractClientIp(request)
-    if (process.env.TURNSTILE_SECRET_KEY?.trim()) {
-      const token = request.headers.get('x-turnstile-token')
-      const verified = await verifyTurnstileToken(token, ip || undefined)
-      if (!verified.ok) throw new BillingError(verified.error ?? '安全验证失败', 403)
-    }
-
     if (ip) {
       const ipLimit = await consumeRateLimit(`ai:trial:ip:${hashIp(ip)}`, {
         limit: trialIpWeeklyLimit(),

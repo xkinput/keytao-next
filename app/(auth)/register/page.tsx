@@ -7,6 +7,9 @@ import { Card, CardHeader, CardBody, CardFooter, Input, Button, Divider } from '
 import { useAuthStore } from '@/lib/store/auth'
 import { formatAuthErrorMessage } from '@/lib/authErrorMessage'
 import { apiRequest } from '@/lib/hooks/useSWR'
+import { TurnstileWidget } from '@/app/components/TurnstileWidget'
+
+const TURNSTILE_SITE_KEY = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? '').trim()
 
 interface AdminCheckResponse {
   totalPhrases: number
@@ -26,6 +29,8 @@ export default function RegisterPage() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [nickname, setNickname] = useState('')
   const [email, setEmail] = useState('')
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
+  const [turnstileReset, setTurnstileReset] = useState(0)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
@@ -46,6 +51,11 @@ export default function RegisterPage() {
       return
     }
 
+    if (TURNSTILE_SITE_KEY && !turnstileToken) {
+      setError('请先完成人机安全验证')
+      return
+    }
+
     setLoading(true)
 
     try {
@@ -53,7 +63,13 @@ export default function RegisterPage() {
         '/api/auth/register',
         {
           method: 'POST',
-          body: { name, password, nickname, email: trimmedEmail },
+          body: {
+            name,
+            password,
+            nickname,
+            email: trimmedEmail,
+            ...(turnstileToken ? { turnstileToken } : {}),
+          },
           withAuth: false
         }
       )
@@ -79,6 +95,7 @@ export default function RegisterPage() {
       router.refresh()
     } catch (err: unknown) {
       setError(formatAuthErrorMessage(err, '注册失败'))
+      if (TURNSTILE_SITE_KEY) setTurnstileReset(n => n + 1)
     } finally {
       setLoading(false)
     }
@@ -143,6 +160,14 @@ export default function RegisterPage() {
               variant="bordered"
             />
 
+            {TURNSTILE_SITE_KEY && (
+              <TurnstileWidget
+                siteKey={TURNSTILE_SITE_KEY}
+                onToken={setTurnstileToken}
+                resetNonce={turnstileReset}
+              />
+            )}
+
             {error && (
               <p className="text-danger text-small">{error}</p>
             )}
@@ -152,6 +177,7 @@ export default function RegisterPage() {
               color="primary"
               size="lg"
               isLoading={loading}
+              isDisabled={Boolean(TURNSTILE_SITE_KEY && !turnstileToken)}
               className="w-full"
             >
               注册
