@@ -1,6 +1,6 @@
 import { defaultCache } from '@serwist/next/worker'
 import type { PrecacheEntry, RuntimeCaching, SerwistGlobalConfig } from 'serwist'
-import { CacheFirst, ExpirationPlugin, NetworkFirst, Serwist, StaleWhileRevalidate } from 'serwist'
+import { CacheFirst, ExpirationPlugin, NetworkFirst, NetworkOnly, Serwist, StaleWhileRevalidate } from 'serwist'
 
 declare global {
   interface WorkerGlobalScope extends SerwistGlobalConfig {
@@ -57,12 +57,27 @@ const practiceRuntimeCache: RuntimeCaching[] = [
   },
 ]
 
+const securityBypassRules: RuntimeCaching[] = [
+  {
+    matcher: ({ url }) => url.hostname === 'challenges.cloudflare.com' || url.hostname.endsWith('.challenges.cloudflare.com'),
+    handler: new NetworkOnly(),
+  },
+  {
+    matcher: ({ sameOrigin, url }) => sameOrigin && (
+      url.pathname.startsWith('/api/billing/')
+      || url.pathname.startsWith('/api/ai/')
+      || url.pathname.startsWith('/api/admin/')
+    ),
+    handler: new NetworkOnly(),
+  },
+]
+
 const serwist = new Serwist({
   precacheEntries: self.__SW_MANIFEST,
   skipWaiting: true,
   clientsClaim: true,
   navigationPreload: true,
-  runtimeCaching: [...practiceRuntimeCache, ...defaultCache],
+  runtimeCaching: [...securityBypassRules, ...practiceRuntimeCache, ...defaultCache],
   fallbacks: {
     entries: [
       {
