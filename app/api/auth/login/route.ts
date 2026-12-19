@@ -7,6 +7,7 @@ import { AUTH_INTERNAL_ERROR_MESSAGE, AUTH_SERVICE_UNAVAILABLE_MESSAGE } from '@
 import { summarizeServerError } from '@/lib/serverErrorLog'
 import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { checkRateLimit } from '@/lib/rateLimit'
+import { extractClientIp } from '@/lib/services/aiPredictGuard'
 import { consumeRateLimit, peekRateLimit, resetRateLimit } from '@/lib/sharedRateLimit'
 
 const DUMMY_PASSWORD_HASH = '$2b$12$f02VQIoPxHAgzF07dhHXHedAQeNXwWhxHDgp7jCeMU5HCwwu9Ah7S'
@@ -14,8 +15,7 @@ const ACCOUNT_LIMIT = { limit: 10, windowMs: 15 * 60 * 1000 }
 const INVALID_CREDENTIALS = { error: '用户名或密码错误' }
 
 function clientKey(request: NextRequest) {
-  const forwardedFor = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
-  return forwardedFor || request.headers.get('x-real-ip')?.trim() || 'unknown'
+  return extractClientIp(request) || 'unknown'
 }
 
 function logRateLimitError(operation: string, error: unknown) {

@@ -231,6 +231,15 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
     await recordAiUsageTokens(userId, 'predict', 5, 2, result.dateKey)
     expect(await getUserAiEntitlement(userId)).toMatchObject({ isUnlimited: false, tier: 'lite', usage: { today: { predict: 1 } } })
     expect(await prisma.aiUsageDaily.findFirst({ where: { userId } })).toMatchObject({ predictPromptTokens: 5, predictCompletionTokens: 2 })
+
+    // Global daily circuit breaker blocks upstream spend with 503 without charging user quota
+    vi.stubEnv('AI_GLOBAL_DAILY_PREDICT_CAP', '1')
+    expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({
+      allowed: false,
+      status: 503,
+      body: { code: 'GLOBAL_BUDGET_EXCEEDED' },
+    })
+    expect((await getUserAiEntitlement(userId)).usage.today.predict).toBe(1)
   })
 
   it('redeems a SHA-256 code only once across two accounts', async () => {

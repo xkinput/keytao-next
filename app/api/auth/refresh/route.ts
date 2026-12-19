@@ -4,10 +4,10 @@ import { AUTH_SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/authErrorMessage'
 import { summarizeServerError } from '@/lib/serverErrorLog'
 import { prisma } from '@/lib/prisma'
 import { checkRateLimit } from '@/lib/rateLimit'
+import { extractClientIp } from '@/lib/services/aiPredictGuard'
 
 function clientKey(request: NextRequest) {
-  const forwardedFor = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
-  return forwardedFor || request.headers.get('x-real-ip')?.trim() || 'unknown'
+  return extractClientIp(request) || 'unknown'
 }
 
 export async function POST(request: NextRequest) {

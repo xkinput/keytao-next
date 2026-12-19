@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { Prisma, SubscriptionTier } from '@prisma/client'
-import { checkAdminPermission } from '@/lib/adminAuth'
+import { checkAdminPermission, checkRootAdminPermission } from '@/lib/adminAuth'
 import { prisma } from '@/lib/prisma'
 import { aiCalendar, ensureDefaultSubscriptionPlans, isActiveSubscription, lockAiAccount } from './aiEntitlement'
 import { billingJson, billingResponse } from './billingHttp'
@@ -17,9 +17,22 @@ export const orderSelect = {
   providerTradeNo: true, createdAt: true, paidAt: true, user: identity, plan: planName,
 } as const
 
+export function billingAuditLog(action: string, details: Record<string, unknown>) {
+  console.info('[billing-audit]', JSON.stringify({ ts: new Date().toISOString(), action, ...details }))
+}
+
 export function adminBilling(action: (adminId: number) => Promise<unknown>, request?: Request) {
   return billingResponse(async () => {
     const auth = await checkAdminPermission()
+    if (!auth.authorized) return auth.response!
+    if (request?.headers.get('sec-fetch-site') === 'cross-site') throw new BillingError('禁止跨站请求', 403)
+    return billingJson(await action(auth.user!.id))
+  })
+}
+
+export function adminRootBilling(action: (adminId: number) => Promise<unknown>, request?: Request) {
+  return billingResponse(async () => {
+    const auth = await checkRootAdminPermission()
     if (!auth.authorized) return auth.response!
     if (request?.headers.get('sec-fetch-site') === 'cross-site') throw new BillingError('禁止跨站请求', 403)
     return billingJson(await action(auth.user!.id))
@@ -160,7 +173,7 @@ async function getPlan(slug: unknown, paidOnly = false) {
   return plan
 }
 
-export async function updateAdminSubscription(userId: number, body: Record<string, unknown>) {
+export async function updateAdminSubscription(userId: number, body: Record<string, unknown>, adminId?: number) {
   const plan = body.planSlug === undefined ? undefined : await getPlan(body.planSlug)
   const revoke = body.revoke === true
   const duration = body.durationDays === undefined ? undefined : integer(body.durationDays, 1, 36_500)
@@ -215,7 +228,18 @@ export async function updateAdminSubscription(userId: number, body: Record<strin
     const subscription = await tx.userSubscription.upsert({
       where: { userId }, create: { userId, ...data }, update: data, include: subscriptionInclude,
     })
-    return { subscription: subscriptionSummary(subscription, user, now) }
+    const summary = subscriptionSummary(subscription, user, now)
+    billingAuditLog(revoke ? 'subscription.revoke' : 'subscription.update', {
+      adminId: adminId ?? null,
+      userId,
+      tier: summary.tier,
+      planSlug: summary.planSlug,
+      status: summary.status,
+      expiresAt: summary.expiresAt?.toISOString() ?? null,
+      bonusPredictBalance: summary.bonusPredictBalance,
+      bonusTransformBalance: summary.bonusTransformBalance,
+    })
+    return { subscription: summary }
   })
 }
 
@@ -247,6 +271,14 @@ export async function generateCodes(adminId: number, body: Record<string, unknow
       codeHash: redemptionCodeHash(code), codePreview: `${code.slice(0, 4)}…${code.slice(-4)}`,
       durationDays, bonusPredict, bonusTransform, planId: plan?.id, note, createdByUserId: adminId,
     })),
+  })
+  billingAuditLog('codes.generate', {
+    adminId,
+    count,
+    planSlug: plan?.slug ?? null,
+    durationDays,
+    bonusPredict,
+    bonusTransform,
   })
   return { codes }
 }

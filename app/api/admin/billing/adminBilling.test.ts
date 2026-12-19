@@ -43,7 +43,10 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(now)
   getSession.mockResolvedValue({ id: 5 })
-  db.user.findUnique.mockImplementation(async ({ where }) => ({ id: where.id, roles: where.id === 5 ? [{ value: 'R:MANAGER' }] : [] }))
+  db.user.findUnique.mockImplementation(async ({ where }) => ({
+    id: where.id,
+    roles: where.id === 5 ? [{ value: 'R:ROOT' }] : where.id === 6 ? [{ value: 'R:MANAGER' }] : [],
+  }))
   db.$transaction.mockImplementation(fn => fn(db))
   db.subscriptionPlan.createMany.mockResolvedValue({ count: 0 })
   db.subscriptionPlan.findUnique.mockResolvedValue(plan)
@@ -79,8 +82,10 @@ describe('admin subscription', () => {
     }))
   })
 
-  it('rejects conflicting expiry inputs and blocks unauthorized writes', async () => {
+  it('rejects conflicting expiry inputs and blocks unauthorized or non-root writes', async () => {
     expect((await PUT(json({ durationDays: 7, expiresAt: '2026-11-01T00:00:00Z' }, 'PUT'), { params })).status).toBe(400)
+    getSession.mockResolvedValueOnce({ id: 6 })
+    expect((await PUT(json({ revoke: true }, 'PUT'), { params })).status).toBe(403)
     getSession.mockResolvedValueOnce(null)
     expect((await PUT(json({ revoke: true }, 'PUT'), { params })).status).toBe(401)
     expect(db.$transaction).not.toHaveBeenCalled()
@@ -88,7 +93,8 @@ describe('admin subscription', () => {
 })
 
 describe('admin billing overview', () => {
-  it('counts active plans and trials, and aggregates usage and revenue at the Shanghai month boundary', async () => {
+  it('counts active plans and trials for managers and aggregates usage and revenue at the Shanghai month boundary', async () => {
+    getSession.mockResolvedValueOnce({ id: 6 })
     db.userSubscription.groupBy.mockResolvedValue([{ tier: 'pro', _count: 2 }])
     db.userSubscription.count.mockResolvedValue(3)
     db.aiUsageDaily.aggregate.mockResolvedValueOnce({ _sum: { predictCount: 2, transformCount: 1, predictPromptTokens: 5, transformCompletionTokens: 8 } })
@@ -161,7 +167,9 @@ describe('admin redemption codes', () => {
     expect(db.redemptionCode.findMany.mock.calls[0][0].select).not.toHaveProperty('codeHash')
   })
 
-  it('bounds batches and only revokes an unused code once', async () => {
+  it('bounds batches, blocks non-root managers, and only revokes an unused code once', async () => {
+    getSession.mockResolvedValueOnce({ id: 6 })
+    expect((await createCodes(json({ count: 1, bonusPredict: 1 }))).status).toBe(403)
     expect((await createCodes(json({ count: 51, bonusPredict: 1 }))).status).toBe(400)
     expect(db.redemptionCode.createMany).not.toHaveBeenCalled()
     db.redemptionCode.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 })

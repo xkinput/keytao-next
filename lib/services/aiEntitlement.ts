@@ -145,7 +145,7 @@ export type QuotaConsumeSource = 'trial' | 'plan' | 'bonus'
 
 type QuotaResult = { allowed: true; dateKey: string; source: QuotaConsumeSource } | {
   allowed: false
-  status: 403 | 429
+  status: 403 | 429 | 503
   body: {
     error: string
     code:
@@ -155,9 +155,19 @@ type QuotaResult = { allowed: true; dateKey: string; source: QuotaConsumeSource 
       | 'SUBSCRIPTION_REQUIRED'
       | 'DAILY_QUOTA_EXCEEDED'
       | 'MONTHLY_QUOTA_EXCEEDED'
+      | 'GLOBAL_BUDGET_EXCEEDED'
     resetAt?: Date
     canClaimTrial?: boolean
   }
+}
+
+function globalDailyCap(kind: AiKind) {
+  const raw = kind === 'predict'
+    ? process.env.AI_GLOBAL_DAILY_PREDICT_CAP
+    : process.env.AI_GLOBAL_DAILY_TRANSFORM_CAP
+  const parsed = Number(raw?.trim() ?? '')
+  if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 10_000_000) return parsed
+  return kind === 'predict' ? 50_000 : 5_000
 }
 
 export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Promise<QuotaResult> {
@@ -168,6 +178,23 @@ export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Prom
     const state = await snapshot(tx, userId, now)
     const { remaining, bonus } = state.usage
     const predict = kind === 'predict'
+    const count = predict ? 'predictCount' : 'transformCount'
+    const globalTotals = await tx.aiUsageDaily.aggregate({
+      where: { dateKey: period.dateKey },
+      _sum: { predictCount: true, transformCount: true },
+    })
+    const globalUsed = predict ? (globalTotals._sum.predictCount ?? 0) : (globalTotals._sum.transformCount ?? 0)
+    if (globalUsed >= globalDailyCap(kind)) {
+      return {
+        allowed: false,
+        status: 503,
+        body: {
+          error: '今日全站 AI 调用已达到安全预算上限，请明日再试',
+          code: 'GLOBAL_BUDGET_EXCEEDED',
+          resetAt: period.resetAt,
+        },
+      }
+    }
     const daily = predict ? remaining.dailyPredict : remaining.dailyTransform
     const monthly = predict ? remaining.monthlyPredict : remaining.monthlyTransform
     const planQuota = daily > 0 && monthly > 0
@@ -198,7 +225,6 @@ export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Prom
         } }
       }
     }
-    const count = predict ? 'predictCount' : 'transformCount'
     const trialCount = predict ? 'trialPredictCount' : 'trialTransformCount'
     const { dateKey } = period
     if (source === 'bonus') {

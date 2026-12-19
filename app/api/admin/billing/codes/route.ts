@@ -1,4 +1,4 @@
-import { adminBilling, generateCodes, listCodes } from '@/lib/services/adminBilling'
+import { adminBilling, adminRootBilling, generateCodes, listCodes } from '@/lib/services/adminBilling'
 import { billingBody } from '@/lib/services/billingHttp'
 
 export function GET() {
@@ -6,5 +6,5 @@ export function GET() {
 }
 
 export function POST(request: Request) {
-  return adminBilling(async adminId => generateCodes(adminId, await billingBody(request)), request)
+  return adminRootBilling(async adminId => generateCodes(adminId, await billingBody(request)), request)
 }

@@ -45,8 +45,8 @@ beforeEach(() => {
   mocks.createUser.mockResolvedValue({ id: 42, ...registration, tokenVersion: 0, roles: [] })
 })
 
-it('limits registration to five attempts per IP each hour', async () => {
-  mocks.consumeRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterMs: 1501, count: 6 })
+it('limits registration to three attempts per IP each hour and six per day', async () => {
+  mocks.consumeRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterMs: 1501, count: 4 })
 
   const response = await register()
 
@@ -54,8 +54,15 @@ it('limits registration to five attempts per IP each hour', async () => {
   expect(response.headers.get('Retry-After')).toBe('2')
   expect(await response.json()).toEqual({ error: '请求过于频繁', retryAfterMs: 1501 })
   expect(mocks.consumeRateLimit).toHaveBeenCalledExactlyOnceWith('register:ip:192.0.2.1', {
-    limit: 5, windowMs: 60 * 60 * 1000,
+    limit: 3, windowMs: 60 * 60 * 1000,
   })
+  expect(mocks.findUser).not.toHaveBeenCalled()
+
+  mocks.consumeRateLimit
+    .mockResolvedValueOnce({ allowed: true, retryAfterMs: 0, count: 1 })
+    .mockResolvedValueOnce({ allowed: false, retryAfterMs: 3600_000, count: 7 })
+  const dailyResponse = await register()
+  expect(dailyResponse.status).toBe(429)
   expect(mocks.findUser).not.toHaveBeenCalled()
 })
 
@@ -126,7 +133,7 @@ it('uses the trimmed NFKC username for both lookup and creation', async () => {
   const name = 'Alice_用户-2'
   expect((await register({ name: ' Ａｌｉｃｅ＿用户－２ ', nickname: ' Sample user ' })).status).toBe(200)
   expect(mocks.findUser).toHaveBeenCalledWith({
-    where: { OR: [{ name }, { email: registration.email }] },
+    where: { OR: [{ name }, { email: { equals: registration.email, mode: 'insensitive' } }] },
   })
   expect(mocks.createUser).toHaveBeenCalledWith(expect.objectContaining({
     data: expect.objectContaining({ name, nickname: registration.nickname }),

@@ -6,20 +6,20 @@ import { AUTH_INTERNAL_ERROR_MESSAGE, AUTH_SERVICE_UNAVAILABLE_MESSAGE } from '@
 import { summarizeServerError } from '@/lib/serverErrorLog'
 import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { consumeRateLimit } from '@/lib/sharedRateLimit'
+import { extractClientIp } from '@/lib/services/aiPredictGuard'
+import { verifyTurnstileToken } from '@/lib/turnstile'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}-]{2,32}$/u
 
 function clientKey(request: NextRequest) {
-  const vercelIp = request.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim()
-  const realIp = request.headers.get('x-real-ip')?.trim()
-  const forwardedFor = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
-  return vercelIp || realIp || forwardedFor || 'unknown'
+  return extractClientIp(request) || 'unknown'
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const limit = await consumeRateLimit(`register:ip:${clientKey(request)}`, { limit: 5, windowMs: 60 * 60 * 1000 }).catch((error: unknown) => {
+    const ip = clientKey(request)
+    const limit = await consumeRateLimit(`register:ip:${ip}`, { limit: 3, windowMs: 60 * 60 * 1000 }).catch((error: unknown) => {
       console.error('Register rate limit unavailable:', {
         route: '/api/auth/register',
         operation: 'consume_ip_limit',
@@ -39,14 +39,40 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    const dailyLimit = await consumeRateLimit(`register:ip:day:${ip}`, { limit: 6, windowMs: 24 * 60 * 60 * 1000 }).catch((error: unknown) => {
+      console.error('Register daily rate limit unavailable:', {
+        route: '/api/auth/register',
+        operation: 'consume_ip_daily_limit',
+        error: summarizeServerError(error),
+      })
+      return null
+    })
+    if (!dailyLimit) return NextResponse.json({ error: AUTH_SERVICE_UNAVAILABLE_MESSAGE }, { status: 503 })
+    if (!dailyLimit.allowed) {
+      return NextResponse.json(
+        { error: '今日注册次数已达上限，请明日再试', retryAfterMs: dailyLimit.retryAfterMs },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(Math.ceil(dailyLimit.retryAfterMs / 1000)) },
+        }
+      )
+    }
+
     const body = await readLimitedJson(request, 4 * 1024)
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new InvalidJsonBodyError('请求格式错误')
     }
-    const { name, nickname, email, password } = body as Record<string, unknown>
+    const { name, nickname, email, password, turnstileToken } = body as Record<string, unknown>
+    const turnstile = await verifyTurnstileToken(
+      turnstileToken ?? request.headers.get('x-turnstile-token'),
+      ip !== 'unknown' ? ip : undefined,
+    )
+    if (!turnstile.ok) {
+      return NextResponse.json({ error: turnstile.error ?? '安全验证失败' }, { status: 403 })
+    }
     const normalizedName = typeof name === 'string' ? name.trim().normalize('NFKC') : ''
     const normalizedNickname = typeof nickname === 'string' ? nickname.trim() : ''
-    const normalizedEmail = typeof email === 'string' ? email.trim() : ''
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : ''
 
     if (!normalizedName) {
       return NextResponse.json(
@@ -97,7 +123,7 @@ export async function POST(request: NextRequest) {
       where: {
         OR: [
           { name: normalizedName },
-          { email: normalizedEmail }
+          { email: { equals: normalizedEmail, mode: 'insensitive' } }
         ]
       }
     })
