@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { Prisma, SubscriptionTier } from '@prisma/client'
 import { checkAdminPermission } from '@/lib/adminAuth'
 import { prisma } from '@/lib/prisma'
-import { aiCalendar, ensureDefaultSubscriptionPlans, hasUnlimitedAi, isActiveSubscription, lockAiAccount } from './aiEntitlement'
+import { aiCalendar, ensureDefaultSubscriptionPlans, isActiveSubscription, lockAiAccount } from './aiEntitlement'
 import { billingJson, billingResponse } from './billingHttp'
 import { BillingError, redemptionCodeHash } from './billingProviders'
 
@@ -39,8 +39,7 @@ function integer(value: unknown, min = 0, max = 2_147_483_647) {
 }
 
 type Subscription = Prisma.UserSubscriptionGetPayload<{ include: typeof subscriptionInclude }>
-export function subscriptionSummary(subscription: Subscription | null, user: { id: number; roles: { value: string }[] }, now: Date) {
-  const isUnlimited = hasUnlimitedAi(user.id, user.roles.some(role => role.value === 'R:ROOT'))
+export function subscriptionSummary(subscription: Subscription | null, _user: { id: number; roles: { value: string }[] }, now: Date) {
   const active = isActiveSubscription(subscription, now)
   const hasPaidPlan = Boolean(subscription && ['lite', 'pro', 'max'].includes(subscription.tier))
   const status = !subscription
@@ -63,7 +62,7 @@ export function subscriptionSummary(subscription: Subscription | null, user: { i
     expiresAt: showDates ? subscription?.expiresAt ?? null : null,
     bonusPredictBalance: subscription?.bonusPredictBalance ?? 0,
     bonusTransformBalance: subscription?.bonusTransformBalance ?? 0,
-    isUnlimited,
+    isUnlimited: false,
   }
 }
 

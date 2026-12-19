@@ -42,7 +42,7 @@ export default function UsersPage() {
   const [selected, setSelected] = useState<User | null>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const users = (data?.users ?? []).filter(user => matchesUser(user, query) &&
-    (!tier || (tier === 'unlimited' || tier === 'expired' ? subscriptionTier(user.subscription) : user.subscription.tier) === tier))
+    (!tier || (tier === 'expired' ? subscriptionTier(user.subscription) : user.subscription.tier) === tier))
 
   const getStatusColor = (status: string) => {
     switch (status) {

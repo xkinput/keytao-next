@@ -52,18 +52,9 @@ export function isActiveSubscription(subscription: { status: string; startsAt: D
     && subscription.startsAt <= now && (!subscription.expiresAt || subscription.expiresAt > now)
 }
 
-export function hasUnlimitedAi(userId: number, isRoot: boolean) {
-  return isRoot || (process.env.AI_PREDICT_ALLOWED_USER_IDS ?? '').split(',')
-    .some(id => /^\d+$/.test(id.trim()) && Number(id) === userId)
-}
-
 async function snapshot(db: Tx, userId: number, now: Date) {
   const period = aiCalendar(now)
-  const [subscription, root] = await Promise.all([
-    db.userSubscription.findUnique({ where: { userId }, include: { plan: true } }),
-    db.user.count({ where: { id: userId, roles: { some: { value: 'R:ROOT' } } } }),
-  ])
-  const isUnlimited = hasUnlimitedAi(userId, root > 0)
+  const subscription = await db.userSubscription.findUnique({ where: { userId }, include: { plan: true } })
   const current = isActiveSubscription(subscription, now) ? subscription : null
   const plan = current?.plan
   const trialKey = subscription?.trialClaimedAt ? aiCalendar(subscription.trialClaimedAt).dateKey : null
@@ -94,19 +85,19 @@ async function snapshot(db: Tx, userId: number, now: Date) {
     dailyTransform: plan?.dailyTransformLimit ?? 0, monthlyTransform: plan?.monthlyTransformLimit ?? 0,
   }
   const hasPaidPlan = Boolean(subscription && ['lite', 'pro', 'max'].includes(subscription.tier))
-  const trialExpired = !isUnlimited && !current && subscription?.status === 'TRIAL' && Boolean(subscription.trialClaimedAt)
-  const paidExpired = !isUnlimited && !current && hasPaidPlan && subscription?.status !== 'REVOKED'
+  const trialExpired = !current && subscription?.status === 'TRIAL' && Boolean(subscription.trialClaimedAt)
+  const paidExpired = !current && hasPaidPlan && subscription?.status !== 'REVOKED'
     && Boolean(subscription?.expiresAt && subscription.expiresAt <= now)
   return {
-    isUnlimited,
-    tier: isUnlimited ? 'unlimited' as const : current?.tier ?? 'free' as const,
+    isUnlimited: false,
+    tier: current?.tier ?? 'free' as const,
     planSlug: plan?.slug ?? null,
     planName: plan?.name ?? null,
-    status: isUnlimited ? 'UNLIMITED' : current?.status ?? (paidExpired ? 'EXPIRED' : 'NONE'),
+    status: current?.status ?? (paidExpired ? 'EXPIRED' : 'NONE'),
     startsAt: current?.startsAt ?? null,
     expiresAt: current?.expiresAt ?? null,
     daysRemaining: current?.expiresAt ? Math.max(0, Math.ceil((current.expiresAt.getTime() - now.getTime()) / DAY)) : 0,
-    canClaimTrial: !isUnlimited && !current && !subscription?.trialClaimedAt,
+    canClaimTrial: !current && !subscription?.trialClaimedAt,
     trialExpired,
     trialDays: TRIAL.durationDays, trialPredictTotal: TRIAL.monthlyPredictLimit, trialTransformTotal: TRIAL.monthlyTransformLimit,
     usage: {
@@ -150,7 +141,7 @@ export async function claimFreeTrial(userId: number) {
   })
 }
 
-export type QuotaConsumeSource = 'unlimited' | 'trial' | 'plan' | 'bonus'
+export type QuotaConsumeSource = 'trial' | 'plan' | 'bonus'
 
 type QuotaResult = { allowed: true; dateKey: string; source: QuotaConsumeSource } | {
   allowed: false
@@ -180,12 +171,8 @@ export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Prom
     const daily = predict ? remaining.dailyPredict : remaining.dailyTransform
     const monthly = predict ? remaining.monthlyPredict : remaining.monthlyTransform
     const planQuota = daily > 0 && monthly > 0
-    let source: QuotaConsumeSource = state.isUnlimited
-      ? 'unlimited'
-      : state.tier === 'trial' && planQuota
-        ? 'trial'
-        : 'plan'
-    if (!state.isUnlimited && !planQuota) {
+    let source: QuotaConsumeSource = state.tier === 'trial' && planQuota ? 'trial' : 'plan'
+    if (!planQuota) {
       if (bonus[kind] > 0) {
         source = 'bonus'
         const balance = predict ? 'bonusPredictBalance' : 'bonusTransformBalance'

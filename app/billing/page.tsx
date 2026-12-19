@@ -312,23 +312,20 @@ export default function BillingPage() {
   }
 
   const hasActivePlan = Boolean(
-    entitlement && (entitlement.status === 'ACTIVE' || entitlement.status === 'TRIAL') && !entitlement.isUnlimited,
+    entitlement && (entitlement.status === 'ACTIVE' || entitlement.status === 'TRIAL'),
   )
 
   const planBadgeText = !entitlement
     ? '未订阅'
-    : entitlement.isUnlimited
-      ? '无限会员'
-      : entitlement.status === 'TRIAL'
-        ? `试用中 · 剩余 ${entitlement.daysRemaining} 天`
-        : entitlement.status === 'ACTIVE'
-          ? `${TIER_TITLES[entitlement.tier] ?? entitlement.planName ?? 'AI 会员'} · 已订阅`
-          : entitlement.status === 'EXPIRED'
-            ? '订阅已到期'
-            : '未订阅'
+    : entitlement.status === 'TRIAL'
+      ? `试用中 · 剩余 ${entitlement.daysRemaining} 天`
+      : entitlement.status === 'ACTIVE'
+        ? `${TIER_TITLES[entitlement.tier] ?? entitlement.planName ?? 'AI 会员'} · 已订阅`
+        : entitlement.status === 'EXPIRED'
+          ? '订阅已到期'
+          : '未订阅'
 
-  const planBadgeColor: 'primary' | 'warning' | 'default' = entitlement?.isUnlimited
-    || entitlement?.status === 'ACTIVE'
+  const planBadgeColor: 'primary' | 'warning' | 'default' = entitlement?.status === 'ACTIVE'
     || entitlement?.status === 'TRIAL'
     ? 'primary'
     : entitlement?.status === 'EXPIRED'
@@ -422,8 +419,6 @@ export default function BillingPage() {
 
               {entitlementLoading ? (
                 <div className="py-4"><Spinner size="sm" label="读取 AI 用量…" /></div>
-              ) : entitlement?.isUnlimited ? (
-                <p className="text-sm text-success">AI 服务已激活 · 当前账号不限额度。</p>
               ) : entitlement && (entitlement.status === 'ACTIVE' || entitlement.status === 'TRIAL') ? (
                 <div className="grid grid-cols-1 gap-4 pt-1 sm:grid-cols-2">
                   <div className="space-y-2.5 rounded-xl border border-default-200/70 bg-background/60 p-4">

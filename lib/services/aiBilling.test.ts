@@ -218,14 +218,18 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
     expect((await getUserAiEntitlement(userId)).usage.bonus.predict).toBe(2)
   })
 
-  it('tracks counts and tokens for unlimited allowlisted accounts', async () => {
+  it('does not grant unlimited access via allowlist env or root role and tracks counts/tokens for subscribed users', async () => {
     const userId = await user()
     vi.stubEnv('AI_PREDICT_ALLOWED_USER_IDS', String(userId))
+    expect(await checkAndConsumeAiQuota(userId, 'predict')).toMatchObject({ status: 403, body: { code: 'TRIAL_AVAILABLE' } })
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ isUnlimited: false, tier: 'free', status: 'NONE' })
+    const lite = await plan('lite_monthly')
+    await activateSubscriptionForUser({ userId, planId: lite.id, source: 'ADMIN_GRANT' })
     const result = await checkAndConsumeAiQuota(userId, 'predict')
     expect(result.allowed).toBe(true)
     if (!result.allowed) throw new Error('Missing quota reservation')
     await recordAiUsageTokens(userId, 'predict', 5, 2, result.dateKey)
-    expect(await getUserAiEntitlement(userId)).toMatchObject({ isUnlimited: true, tier: 'unlimited', usage: { today: { predict: 1 } } })
+    expect(await getUserAiEntitlement(userId)).toMatchObject({ isUnlimited: false, tier: 'lite', usage: { today: { predict: 1 } } })
     expect(await prisma.aiUsageDaily.findFirst({ where: { userId } })).toMatchObject({ predictPromptTokens: 5, predictCompletionTokens: 2 })
   })
 

@@ -9,8 +9,8 @@ export const planOptions = {
   max_monthly: '旗舰 Max（月付）', max_yearly: '旗舰 Max（年付）',
 }
 export const tierOptions = {
-  unlimited: ['无限', 'secondary'], max: ['旗舰 Max', 'secondary'], pro: ['专业 Pro', 'primary'],
-  lite: ['轻享 Lite', 'success'], trial: ['试用中', 'warning'], free: ['免费', 'default'], expired: ['已过期', 'danger'],
+  max: ['旗舰 Max', 'secondary'], pro: ['专业 Pro', 'primary'],
+  lite: ['轻享 Lite', 'success'], trial: ['试用中', 'warning'], free: ['未订阅', 'default'], expired: ['已过期', 'danger'],
 } as const
 
 export type Subscription = {
@@ -64,7 +64,6 @@ export const matchesUser = (user: BillingUser, query: string) =>
   [user.id, `#${user.id}`, user.name, user.nickname, user.email].some(value => String(value ?? '').toLowerCase().includes(query.trim().toLowerCase()))
 
 export function subscriptionTier(subscription: Subscription) {
-  if (subscription.isUnlimited) return 'unlimited'
   if (subscription.tier === 'free') return 'free'
   if (subscription.status === 'EXPIRED') return 'expired'
   if (subscription.status === 'ACTIVE' || subscription.status === 'TRIAL') return subscription.tier
