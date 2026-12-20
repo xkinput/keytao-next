@@ -77,6 +77,8 @@ export function subscriptionSummary(subscription: Subscription | null, _user: { 
     trialClaimedAt: subscription?.trialClaimedAt ?? null,
     bonusPredictBalance: subscription?.bonusPredictBalance ?? 0,
     bonusTransformBalance: subscription?.bonusTransformBalance ?? 0,
+    bonusPredictUsed: subscription?.bonusPredictUsed ?? 0,
+    bonusTransformUsed: subscription?.bonusTransformUsed ?? 0,
     isUnlimited: false,
   }
 }
@@ -222,6 +224,12 @@ export async function updateAdminSubscription(userId: number, body: Record<strin
     const status = revoke ? 'REVOKED' : restart ? (tier === 'trial' ? 'TRIAL' : tier === 'free' ? 'EXPIRED' : 'ACTIVE') : existing?.status ?? 'EXPIRED'
     const nextBalance = (input: typeof predict, current = 0) =>
       integer(typeof input === 'number' ? input : current + (input?.increment ?? 0))
+    const nextUsed = (input: typeof predict, currentBalance = 0, currentUsed = 0) => {
+      if (revoke) return 0
+      if (typeof input === 'number') return 0
+      if (input?.increment && input.increment > 0 && currentBalance === 0) return 0
+      return currentUsed
+    }
     const data = {
       tier, status, startsAt, expiresAt,
       planId: assign ? plan?.id ?? null : existing?.planId,
@@ -230,6 +238,8 @@ export async function updateAdminSubscription(userId: number, body: Record<strin
       trialClaimedAt: existing?.trialClaimedAt ?? (tier === 'trial' ? now : null),
       bonusPredictBalance: revoke ? 0 : nextBalance(predict, existing?.bonusPredictBalance),
       bonusTransformBalance: revoke ? 0 : nextBalance(transform, existing?.bonusTransformBalance),
+      bonusPredictUsed: nextUsed(predict, existing?.bonusPredictBalance, existing?.bonusPredictUsed),
+      bonusTransformUsed: nextUsed(transform, existing?.bonusTransformBalance, existing?.bonusTransformUsed),
     } satisfies Prisma.UserSubscriptionUncheckedUpdateInput
     const subscription = await tx.userSubscription.upsert({
       where: { userId }, create: { userId, ...data }, update: data, include: subscriptionInclude,

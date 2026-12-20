@@ -89,6 +89,10 @@ async function snapshot(db: Tx, userId: number, now: Date) {
   const trialExpired = !current && subscription?.status === 'TRIAL' && Boolean(subscription.trialClaimedAt)
   const paidExpired = !current && hasPaidPlan && subscription?.status !== 'REVOKED'
     && Boolean(subscription?.expiresAt && subscription.expiresAt <= now)
+  const bonusPredict = subscription?.bonusPredictBalance ?? 0
+  const bonusTransform = subscription?.bonusTransformBalance ?? 0
+  const bonusPredictUsed = subscription?.bonusPredictUsed ?? 0
+  const bonusTransformUsed = subscription?.bonusTransformUsed ?? 0
   return {
     isUnlimited: false,
     tier: current?.tier ?? 'free' as const,
@@ -111,7 +115,14 @@ async function snapshot(db: Tx, userId: number, now: Date) {
         monthlyPredict: Math.max(0, limits.monthlyPredict - quotaTotal.predict),
         monthlyTransform: Math.max(0, limits.monthlyTransform - quotaTotal.transform),
       },
-      bonus: { predict: subscription?.bonusPredictBalance ?? 0, transform: subscription?.bonusTransformBalance ?? 0 },
+      bonus: {
+        predict: bonusPredict,
+        transform: bonusTransform,
+        predictUsed: bonusPredictUsed,
+        transformUsed: bonusTransformUsed,
+        predictTotal: bonusPredict + bonusPredictUsed,
+        transformTotal: bonusTransform + bonusTransformUsed,
+      },
       resetAt: period.resetAt,
     },
   }
@@ -206,7 +217,11 @@ export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Prom
       if (bonus[kind] > 0) {
         source = 'bonus'
         const balance = predict ? 'bonusPredictBalance' : 'bonusTransformBalance'
-        await tx.userSubscription.update({ where: { userId }, data: { [balance]: { decrement: 1 } } })
+        const used = predict ? 'bonusPredictUsed' : 'bonusTransformUsed'
+        await tx.userSubscription.update({
+          where: { userId },
+          data: { [balance]: { decrement: 1 }, [used]: { increment: 1 } },
+        })
       } else if (state.tier === 'free') {
         const code = state.canClaimTrial
           ? 'TRIAL_AVAILABLE'
@@ -254,8 +269,17 @@ export async function refundAiQuota(userId: number, kind: AiKind, dateKey: strin
     await lockAiAccount(tx, userId)
     const predict = kind === 'predict'
     if (source === 'bonus') {
+      const sub = await tx.userSubscription.findUnique({
+        where: { userId },
+        select: { bonusPredictUsed: true, bonusTransformUsed: true },
+      })
       const balance = predict ? 'bonusPredictBalance' : 'bonusTransformBalance'
-      await tx.userSubscription.updateMany({ where: { userId }, data: { [balance]: { increment: 1 } } })
+      const usedField = predict ? 'bonusPredictUsed' : 'bonusTransformUsed'
+      const nextUsed = Math.max(0, (sub?.[usedField] ?? 0) - 1)
+      await tx.userSubscription.updateMany({
+        where: { userId },
+        data: { [balance]: { increment: 1 }, [usedField]: nextUsed },
+      })
       return
     }
     const row = await tx.aiUsageDaily.findUnique({ where: { userId_dateKey: { userId, dateKey } } })
@@ -339,9 +363,21 @@ async function activateSubscription(tx: Tx, input: Activation) {
     expiresAt: paid ? proratedExpiry(now, paid, plan, days) : new Date(now.getTime() + days * DAY),
     externalSubId: keep ? paid.externalSubId : externalSubId ?? null,
   } : {}
+  const resetPredictUsed = bonusPredict > 0 && (existing?.bonusPredictBalance ?? 0) === 0
+  const resetTransformUsed = bonusTransform > 0 && (existing?.bonusTransformBalance ?? 0) === 0
   return tx.userSubscription.upsert({
     where: { userId },
-    create: { userId, tier: 'free', status: 'EXPIRED', source, startsAt: now, ...data, bonusPredictBalance: bonusPredict, bonusTransformBalance: bonusTransform },
-    update: { ...data, bonusPredictBalance: { increment: bonusPredict }, bonusTransformBalance: { increment: bonusTransform } },
+    create: {
+      userId, tier: 'free', status: 'EXPIRED', source, startsAt: now, ...data,
+      bonusPredictBalance: bonusPredict, bonusTransformBalance: bonusTransform,
+      bonusPredictUsed: 0, bonusTransformUsed: 0,
+    },
+    update: {
+      ...data,
+      bonusPredictBalance: { increment: bonusPredict },
+      bonusTransformBalance: { increment: bonusTransform },
+      ...(resetPredictUsed ? { bonusPredictUsed: 0 } : {}),
+      ...(resetTransformUsed ? { bonusTransformUsed: 0 } : {}),
+    },
   })
 }

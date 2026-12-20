@@ -24,6 +24,8 @@ export type Subscription = {
   isUnlimited: boolean
   bonusPredictBalance: number
   bonusTransformBalance: number
+  bonusPredictUsed?: number
+  bonusTransformUsed?: number
 }
 type Identity = { id: number; name: string | null; nickname: string | null; email?: string | null }
 export type BillingUser = Identity & {

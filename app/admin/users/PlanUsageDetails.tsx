@@ -85,7 +85,7 @@ export default function PlanUsageDetails({
             : '尚未领取试用'}
         </Chip>
         <Chip size="sm" variant="flat" color="secondary">
-          单次可用额度：联想 {subscription.bonusPredictBalance} 次 / 润色 {subscription.bonusTransformBalance} 次
+          单次额度：联想 剩 {subscription.bonusPredictBalance} / 已用 {subscription.bonusPredictUsed ?? 0} · 润色 剩 {subscription.bonusTransformBalance} / 已用 {subscription.bonusTransformUsed ?? 0}
         </Chip>
       </div>
 

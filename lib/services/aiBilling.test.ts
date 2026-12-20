@@ -213,9 +213,14 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
     expect(bonusCall.source).toBe('bonus')
     const afterBonus = await getUserAiEntitlement(userId)
     expect(afterBonus.usage.bonus.predict).toBe(1)
+    expect(afterBonus.usage.bonus.predictUsed).toBe(1)
+    expect(afterBonus.usage.bonus.predictTotal).toBe(2)
     expect(afterBonus.usage.remaining.monthlyPredict).toBe(5700)
     await refundAiQuota(userId, 'predict', bonusCall.dateKey, bonusCall.source)
-    expect((await getUserAiEntitlement(userId)).usage.bonus.predict).toBe(2)
+    const afterRefund = await getUserAiEntitlement(userId)
+    expect(afterRefund.usage.bonus.predict).toBe(2)
+    expect(afterRefund.usage.bonus.predictUsed).toBe(0)
+    expect(afterRefund.usage.bonus.predictTotal).toBe(2)
   })
 
   it('does not grant unlimited access via allowlist env or root role and tracks counts/tokens for subscribed users', async () => {

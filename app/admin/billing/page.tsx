@@ -57,7 +57,7 @@ function UsersUsage({ onOverviewChange }: { onOverviewChange: () => Promise<unkn
         <Table aria-label="用户用量明细">
           <TableHeader>
             <TableColumn>用户</TableColumn><TableColumn>订阅计划</TableColumn><TableColumn>到期时间</TableColumn>
-            <TableColumn>单次额度（联想 / 润色）</TableColumn>
+            <TableColumn>单次额度（剩 / 已用）</TableColumn>
             <TableColumn>今日（联想 / 润色）</TableColumn><TableColumn>本月（联想 / 润色）</TableColumn>
             <TableColumn>总计（联想 / 润色）</TableColumn><TableColumn>累计估算 Token</TableColumn>
             <TableColumn>操作</TableColumn>
@@ -68,7 +68,10 @@ function UsersUsage({ onOverviewChange }: { onOverviewChange: () => Promise<unkn
                 <TableCell>{userName(user)} · #{user.id}</TableCell>
                 <TableCell><PlanChip subscription={user.subscription} /></TableCell>
                 <TableCell>{dateText(user.subscription.expiresAt)}</TableCell>
-                <TableCell>{user.subscription.bonusPredictBalance} / {user.subscription.bonusTransformBalance}</TableCell>
+                <TableCell className="whitespace-nowrap text-xs font-mono">
+                  <div>联想 {user.subscription.bonusPredictBalance} / 已用 {user.subscription.bonusPredictUsed ?? 0}</div>
+                  <div>润色 {user.subscription.bonusTransformBalance} / 已用 {user.subscription.bonusTransformUsed ?? 0}</div>
+                </TableCell>
                 <TableCell>{user.aiUsage.todayPredict} / {user.aiUsage.todayTransform}</TableCell>
                 <TableCell>{user.aiUsage.monthPredict} / {user.aiUsage.monthTransform}</TableCell>
                 <TableCell>{user.aiUsage.totalPredict} / {user.aiUsage.totalTransform}</TableCell>

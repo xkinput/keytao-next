@@ -257,6 +257,8 @@ model UserSubscription {
   expiresAt DateTime?
   bonusPredictBalance Int @default(0)
   bonusTransformBalance Int @default(0)
+  bonusPredictUsed Int @default(0)
+  bonusTransformUsed Int @default(0)
   externalSubId String?
   updatedAt DateTime @updatedAt
   createdAt DateTime @default(now())

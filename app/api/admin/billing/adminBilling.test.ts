@@ -27,7 +27,8 @@ const now = new Date('2026-09-30T16:30:00Z')
 const plan = { id: 3, slug: 'lite_monthly', tier: 'lite', name: 'Lite', enabled: true, durationDays: 30 }
 const existing = {
   planId: plan.id, tier: 'lite', status: 'ACTIVE', source: 'MANUAL_QR', startsAt: new Date('2026-09-01'),
-  expiresAt: new Date('2026-10-05'), trialClaimedAt: new Date('2026-08-01'), bonusPredictBalance: 10, bonusTransformBalance: 1,
+  expiresAt: new Date('2026-10-05'), trialClaimedAt: new Date('2026-08-01'),
+  bonusPredictBalance: 10, bonusTransformBalance: 1, bonusPredictUsed: 5, bonusTransformUsed: 3,
 }
 
 function json(body: unknown, method = 'POST') {
@@ -65,6 +66,7 @@ describe('admin subscription', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ subscription: {
       expiresAt: '2026-10-12T00:00:00.000Z', bonusPredictBalance: 12, bonusTransformBalance: 4,
+      bonusPredictUsed: 5, bonusTransformUsed: 0,
     } })
     expect(db.$queryRaw).toHaveBeenCalledWith(expect.any(Array), 42)
     expect(db.userSubscription.upsert).toHaveBeenCalledWith(expect.objectContaining({
@@ -80,7 +82,11 @@ describe('admin subscription', () => {
     }))
     expect((await PUT(json({ revoke: true }, 'PUT'), { params })).status).toBe(200)
     expect(db.userSubscription.upsert).toHaveBeenLastCalledWith(expect.objectContaining({
-      update: expect.objectContaining({ planId: null, status: 'REVOKED', tier: 'free', bonusPredictBalance: 0, bonusTransformBalance: 0, trialClaimedAt: existing.trialClaimedAt }),
+      update: expect.objectContaining({
+        planId: null, status: 'REVOKED', tier: 'free',
+        bonusPredictBalance: 0, bonusTransformBalance: 0, bonusPredictUsed: 0, bonusTransformUsed: 0,
+        trialClaimedAt: existing.trialClaimedAt,
+      }),
     }))
     expect(db.paymentOrder.create).toHaveBeenLastCalledWith(expect.objectContaining({
       data: expect.objectContaining({
