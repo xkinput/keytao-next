@@ -1,15 +1,17 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Card, CardBody, CardHeader, Button, Input, Divider, Switch } from '@/lib/heroui-compat'
+import { Card, CardBody, CardHeader, Button, Chip, Input, Divider, Switch } from '@/lib/heroui-compat'
 import { useAPI, apiRequest } from '@/lib/hooks/useSWR'
 import { useAuthStore } from '@/lib/store/auth'
-import { IconChartBarPopular, IconFileDescription, IconGitPullRequest, IconLock, IconCalendar, IconClockHour4, IconCircleCheck } from '@tabler/icons-react'
+import { IconChartBarPopular, IconFileDescription, IconGitPullRequest, IconLock, IconCalendar, IconClockHour4, IconCircleCheck, IconSparkles } from '@tabler/icons-react'
 import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/BatchStatusSummary'
 import { ADMIN_BATCH_STATUS } from '@/lib/constants/adminBatchStatus'
 import { PlatformBindingCard } from '@/app/components/PlatformBindingCard'
 import { UserBadges } from '@/app/components/UserBadges'
+import { AiQuotaSummary, type AiQuotaUsage } from '@/app/components/AiQuotaSummary'
 import { batchTitle } from '@/lib/batchDescription'
 
 interface BatchStatus {
@@ -44,6 +46,18 @@ interface UserStats {
   recentBatches: RecentBatch[]
 }
 
+interface ProfileAiEntitlement {
+  tier: string
+  planName: string | null
+  status: string
+  expiresAt: string | null
+  daysRemaining: number
+  canClaimTrial: boolean
+  hasUsedTrial?: boolean
+  trialDays: number
+  usage: AiQuotaUsage
+}
+
 export default function ProfilePage() {
   const router = useRouter()
   const user = useAuthStore(state => state.user)
@@ -67,6 +81,7 @@ export default function ProfilePage() {
   const [profileSuccess, setProfileSuccess] = useState(false)
 
   const { data: stats, isLoading } = useAPI<UserStats>('/api/user/stats')
+  const { data: entitlement } = useAPI<ProfileAiEntitlement>(user ? '/api/ai/entitlement' : null)
 
   const handleEditProfile = () => {
     setEditNickname(user?.nickname || '')
@@ -301,6 +316,70 @@ export default function ProfilePage() {
                   )}
                 </>
               )}
+            </CardBody>
+          </Card>
+
+          {/* AI Quota Summary Card */}
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+                <div className="flex items-center gap-2">
+                  <IconSparkles aria-hidden="true" className="w-5 h-5 text-primary" />
+                  <h2 className="text-xl font-semibold">KeyTao AI 服务与额度</h2>
+                </div>
+                <Button as={Link} href="/billing" size="sm" color="primary" variant="flat">
+                  前往管理与订阅
+                </Button>
+              </div>
+            </CardHeader>
+            <CardBody>
+              {!entitlement ? (
+                <p className="text-sm text-default-500">正在加载 AI 额度…</p>
+              ) : (() => {
+                const hasActive = entitlement.status === 'ACTIVE' || entitlement.status === 'TRIAL'
+                const bonusPredict = entitlement.usage.bonus.predict
+                const bonusTransform = entitlement.usage.bonus.transform
+                const bonusPredictUsed = entitlement.usage.bonus.predictUsed ?? 0
+                const bonusTransformUsed = entitlement.usage.bonus.transformUsed ?? 0
+                const bonusPredictTotal = entitlement.usage.bonus.predictTotal ?? (bonusPredict + bonusPredictUsed)
+                const bonusTransformTotal = entitlement.usage.bonus.transformTotal ?? (bonusTransform + bonusTransformUsed)
+                const hasBonus = bonusPredictTotal > 0 || bonusTransformTotal > 0
+                const planLabel = entitlement.status === 'TRIAL'
+                  ? `试用中 · 剩 ${entitlement.daysRemaining} 天`
+                  : entitlement.status === 'ACTIVE'
+                    ? `${entitlement.planName ?? 'AI 会员'} · 已订阅`
+                    : (bonusPredict > 0 || bonusTransform > 0)
+                      ? '单次额度包'
+                      : entitlement.status === 'EXPIRED'
+                        ? '订阅已到期'
+                        : '未订阅'
+                return (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Chip size="sm" color={hasActive || bonusPredict > 0 || bonusTransform > 0 ? 'primary' : 'default'} variant="flat">
+                        {planLabel}
+                      </Chip>
+                      {hasActive && entitlement.expiresAt && (
+                        <span className="text-xs text-default-500">
+                          到期：{new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(entitlement.expiresAt))}
+                        </span>
+                      )}
+                    </div>
+
+                    {hasActive || hasBonus ? (
+                      <AiQuotaSummary status={entitlement.status} usage={entitlement.usage} />
+                    ) : (
+                      <p className="text-sm text-default-500">
+                        {entitlement.canClaimTrial
+                          ? `当前未订阅，可前往订阅页免费开启 ${entitlement.trialDays} 天试用。`
+                          : entitlement.hasUsedTrial
+                            ? `当前账号尚未开通 AI 服务（已试用过 ${entitlement.trialDays} 天）。`
+                            : '当前账号尚未开通 AI 服务。'}
+                      </p>
+                    )}
+                  </div>
+                )
+              })()}
             </CardBody>
           </Card>
 

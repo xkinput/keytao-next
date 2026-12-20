@@ -79,20 +79,45 @@ function readConfig() {
   }
 }
 
-function parseComposing(value: unknown): PredictionComposition | null {
-  if (!value || typeof value !== 'object' || Object.keys(value).length !== 2
-      || !('input' in value) || typeof value.input !== 'string'
-      || !('candidates' in value) || !Array.isArray(value.candidates)
-      || value.candidates.length < 1 || value.candidates.length > 5) return null
+const ALLOWED_COMPOSING_KEYS = new Set(['input', 'candidates', 'preedit', 'selectedPrefix'])
 
-  const input = value.input.trim()
-  if (!/^[ -~]{1,32}$/.test(input)
-      || !value.candidates.every(candidate => typeof candidate === 'string' && candidate.length > 0
-        && candidate.isWellFormed() && [...candidate].length <= 16
+function parseOptionalComposingText(value: unknown, maxChars: number): string | undefined | null {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || !trimmed.isWellFormed() || [...trimmed].length > maxChars
+      || containsControlCharacters(trimmed)
+      || containsInvisibleOrBidiCharacters(trimmed)) return null
+  return trimmed
+}
+
+function parseComposing(value: unknown): PredictionComposition | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const keys = Object.keys(value)
+  if (keys.length < 2 || keys.length > 4 || !keys.every(key => ALLOWED_COMPOSING_KEYS.has(key))) return null
+  const record = value as Record<string, unknown>
+  if (typeof record.input !== 'string'
+      || !Array.isArray(record.candidates)
+      || record.candidates.length < 1 || record.candidates.length > 5) return null
+
+  const input = record.input.trim()
+  if (!/^[ -~]{1,64}$/.test(input)
+      || !record.candidates.every(candidate => typeof candidate === 'string' && candidate.length > 0
+        && candidate.isWellFormed() && [...candidate].length <= 32
         && !containsControlCharacters(candidate)
         && !containsInvisibleOrBidiCharacters(candidate))) return null
 
-  return { input, candidates: value.candidates }
+  const preedit = parseOptionalComposingText(record.preedit, 64)
+  if (preedit === null) return null
+  const selectedPrefix = parseOptionalComposingText(record.selectedPrefix, 48)
+  if (selectedPrefix === null) return null
+
+  return {
+    input,
+    candidates: record.candidates as string[],
+    ...(preedit ? { preedit } : {}),
+    ...(selectedPrefix ? { selectedPrefix } : {}),
+  }
 }
 
 function hasJsonContentType(request: Request): boolean {

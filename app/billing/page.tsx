@@ -20,6 +20,7 @@ import { useAuthStore } from '@/lib/store/auth'
 import { useClientReady } from '@/lib/hooks/useClientReady'
 import { QrCodeBox } from '@/app/components/QrCodeBox'
 import { SupportContactCard } from '@/app/components/SupportContactCard'
+import { AiQuotaSummary } from '@/app/components/AiQuotaSummary'
 import toast from 'react-hot-toast'
 
 interface AiPlan {
@@ -152,30 +153,6 @@ function formatPrice(fen: number) {
 function formatDate(value: string | null | undefined) {
   if (!value) return '—'
   return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
-}
-
-function QuotaBar({ label, remaining, limit, used }: { label: string; remaining: number; limit: number; used?: number }) {
-  const actualUsed = used ?? Math.max(0, limit - remaining)
-  const ratio = limit > 0 ? Math.min(100, Math.max(0, (remaining / limit) * 100)) : 0
-  const barColor = remaining === 0 ? 'bg-danger' : ratio <= 20 ? 'bg-warning' : 'bg-primary'
-  return (
-    <div className="space-y-1.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-        <span className="text-default-500">{label}</span>
-        <span className="flex items-baseline gap-1.5 font-mono">
-          <span className={`font-semibold ${remaining === 0 ? 'text-danger' : 'text-foreground'}`}>
-            剩 {remaining.toLocaleString('zh-CN')} / {limit.toLocaleString('zh-CN')}
-          </span>
-          <span className="text-[11px] text-default-400">
-            已用 {actualUsed.toLocaleString('zh-CN')}
-          </span>
-        </span>
-      </div>
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-default-200">
-        <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${ratio}%` }} />
-      </div>
-    </div>
-  )
 }
 
 export default function BillingPage() {
@@ -476,38 +453,22 @@ export default function BillingPage() {
 
               {entitlementLoading ? (
                 <div className="py-4"><Spinner size="sm" label="读取 AI 用量…" /></div>
-              ) : entitlement && (entitlement.status === 'ACTIVE' || entitlement.status === 'TRIAL') ? (
-                <div className="grid grid-cols-1 gap-4 pt-1 sm:grid-cols-2">
-                  <div className="space-y-2.5 rounded-xl border border-default-200/70 bg-background/60 p-4">
-                    <div className="text-xs font-semibold text-default-500">今日剩余额度</div>
-                    <QuotaBar
-                      label="云端联想"
-                      remaining={entitlement.usage.remaining.dailyPredict}
-                      limit={entitlement.usage.limits.dailyPredict}
-                    />
-                    <QuotaBar
-                      label="润色与翻译"
-                      remaining={entitlement.usage.remaining.dailyTransform}
-                      limit={entitlement.usage.limits.dailyTransform}
-                    />
-                  </div>
-                  <div className="space-y-2.5 rounded-xl border border-default-200/70 bg-background/60 p-4">
-                    <div className="text-xs font-semibold text-default-500">
-                      {entitlement.status === 'TRIAL' ? '试用总量剩余' : '本月剩余额度'}
-                    </div>
-                    <QuotaBar
-                      label="云端联想"
-                      remaining={entitlement.usage.remaining.monthlyPredict}
-                      limit={entitlement.usage.limits.monthlyPredict}
-                    />
-                    <QuotaBar
-                      label="润色与翻译"
-                      remaining={entitlement.usage.remaining.monthlyTransform}
-                      limit={entitlement.usage.limits.monthlyTransform}
-                    />
-                  </div>
+              ) : entitlement && (hasActivePlan || hasBonusHistory) ? (
+                <div className="space-y-3 pt-1">
+                  {!hasActivePlan && (
+                    <p className="text-xs text-default-500">
+                      {entitlement.canClaimTrial
+                        ? `当前未订阅，可免费开启 ${entitlement.trialDays} 天试用；下方已汇总当前可用单次额度。`
+                        : entitlement.status === 'EXPIRED'
+                          ? '原订阅计划已到期，当前可继续使用剩余单次额度包。'
+                          : entitlement.hasUsedTrial || entitlement.trialExpired
+                            ? `当前未订阅（已试用过 ${entitlement.trialDays ?? 3} 天），当前可继续使用单次额度包。`
+                            : '当前未订阅，正在使用单次额度包。'}
+                    </p>
+                  )}
+                  <AiQuotaSummary status={entitlement.status} usage={entitlement.usage} />
                 </div>
-              ) : !hasBonusHistory ? (
+              ) : (
                 <p className="text-sm text-default-500">
                   {entitlement?.canClaimTrial
                     ? `当前未订阅。新用户可免费领取 ${entitlement.trialDays} 天试用，也可以直接在下方选择套餐扫码开通。`
@@ -517,35 +478,6 @@ export default function BillingPage() {
                         ? `当前账号尚未开通 AI 订阅（已试用过 ${entitlement?.trialDays ?? 3} 天），选择下方方案扫码开通后即可继续使用（App 内也会自动同步）。`
                         : '当前尚未开通 AI 订阅，选择下方方案扫码开通后即可立即使用（App 内也会自动同步）。'}
                 </p>
-              ) : null}
-
-              {entitlement && hasBonusHistory && (
-                <div className="space-y-3 rounded-xl border border-default-200/70 bg-background/60 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-default-600">单次额度包（长期有效）</span>
-                    <span className="text-default-400">
-                      {hasActivePlan ? '周期额度用完后自动扣减' : '未订阅时直接使用，无到期日限制'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    {bonusPredictTotal > 0 && (
-                      <QuotaBar
-                        label="云端联想"
-                        remaining={bonusPredict}
-                        limit={bonusPredictTotal}
-                        used={bonusPredictUsed}
-                      />
-                    )}
-                    {bonusTransformTotal > 0 && (
-                      <QuotaBar
-                        label="润色与翻译"
-                        remaining={bonusTransform}
-                        limit={bonusTransformTotal}
-                        used={bonusTransformUsed}
-                      />
-                    )}
-                  </div>
-                </div>
               )}
             </CardBody>
           </Card>

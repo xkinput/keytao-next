@@ -3,7 +3,7 @@ import { containsControlCharacters } from '@/lib/validation/phraseInput'
 import { isUnsafePredictionOutput } from '@/lib/services/aiPredictSafety'
 
 const systemPrompt = '中文输入法智能联想：先理解上文的真实表达意图与场景（如聊天回复、提问求助、工作沟通、写代码提需求、日程约定、情绪表达等），保持当前说话人视角（勿变成对方回复），预测最想接着打出的3-4条自然衔接内容（2-10字，覆盖最可能的几种意图走向，不重复上文末尾，不单出标点），延续上文标点或空格习惯；诗词名句成语固定搭配优先给准确下句，情绪明显时最多1个emoji。同时检查已上屏文字中是否有明显错别字、同音误字或混合英文单词拼写错误（如权为=>权威、格试=>格式、水国=>水果、documetn=>document、chrom=>Chrome、funciton=>function、pytohn=>Python），有几处明显错误就在开头按顺序各输出1行「~原错词=>正确词」（最多3处；正常通顺词语与未说完半句绝不纠错，无错勿输出~行）。安全底线：仅当上文主体或末尾是人名（如「林建国是」「王伟」等国内姓名/公众人物）或明确政治敏感人物/暴力违法/辱骂诱导时仅输出NONE，日常科技和生活词句正常联想。每行一条，无编号无解释。'
-const composingPrompt = '中文输入法智能云候选：若上文涉人名（尤指国内人名）或敏感恶意内容仅输出NONE。否则先理解上文的真实表达意图与场景，再结合读音与本地候选（第1项选中），站在输入者视角推荐2-3条最想打出的词或短语（2-10字，不与本地候选重复，不单出标点），延续上文标点习惯。优先基于第1候选且贴合当前意图的补全短语及同音近音更合理替代词；若输入明显是混合英文单词或技术名词拼写错误（如documetn→document、funciton→function、chrom→Chrome、pytohn→Python、javascrpt→JavaScript），优先给出正确拼写的英文词；非英文拼写场景勿按非拼音字母猜词；优先诗词成语固定搭配。严禁辱骂低俗敏感内容。每行一条，无编号无解释。'
+const composingPrompt = '中文输入法智能云候选与预编辑纠错：若上文涉人名（尤指国内人名）或敏感恶意内容仅输出NONE。否则先理解上文与已预编辑（下划线未上屏内容）的真实表达意图与场景，再结合读音与本地候选（第1项选中），站在输入者视角完成两件事：1）若已预编辑或第1候选中存在明显错别字、同音误字或混合英文拼写错误（如吃反=>吃饭、我门=>我们、格试=>格式、documetn=>document、chrom=>Chrome），在开头按顺序各输出1行「~原错词=>正确词」（原错词必须逐字出现在已预编辑或第1候选中，最多2处；正常通顺词语与未说完半句绝不纠错，无错勿输出~行）；2）推荐2-3条最想打出的完整替代词或自然补全短语（2-12字，不与本地候选重复，不单出标点），延续上文标点习惯。优先基于第1候选且贴合当前意图的补全短语及同音近音更合理替代词；若输入明显是混合英文单词或技术名词拼写错误（如documetn→document、funciton→function、chrom→Chrome、pytohn→Python、javascrpt→JavaScript），优先给出正确拼写的英文词；非英文拼写场景勿按非拼音字母猜词；优先诗词成语固定搭配。严禁辱骂低俗敏感内容。每行一条，无编号无解释。'
 const englishComposingPrompt = '中英混合输入法英文拼写修正与补全：若上文涉敏感恶意内容仅输出NONE。用户正在中文句子中输入英文单词或技术名词，请结合上文意图检查「英文输入」是否有拼写错误、漏字母、多字母或字母颠倒（如documetn→document、chrom→Chrome、funciton→function、pytohn→Python、javascrpt→JavaScript、recieve→receive、defualt→default、kuberntes→Kubernetes）。优先输出1-3个最可能的正确英文单词（保留常见规范大小写，若拼写已正确可给1-2个贴合上文的常见完整词或短语，不重复原输入）。每行一条，无编号无解释。'
 
 const MAX_UPSTREAM_BODY_BYTES = 32 * 1024
@@ -14,6 +14,8 @@ const MAX_CORRECTION_TAIL_CHARS = 32
 export interface PredictionComposition {
   input: string
   candidates: string[]
+  preedit?: string
+  selectedPrefix?: string
 }
 
 export interface PredictionItem {
@@ -102,6 +104,10 @@ export function extractMixedEnglishComposingWord(composing: PredictionCompositio
 export function buildPredictionMessages(context: string, composing?: PredictionComposition) {
   if (composing) {
     const topCandidates = composing.candidates.slice(0, COMPOSING_PROMPT_CANDIDATE_LIMIT)
+    const preedit = composing.preedit?.trim()
+    const preeditLine = preedit && (preedit !== topCandidates[0] || Boolean(composing.selectedPrefix?.trim()))
+      ? `已预编辑:${preedit}\n`
+      : ''
     const englishWord = extractMixedEnglishComposingWord(composing)
     if (englishWord) {
       const hasOnlyRawEcho = topCandidates.every(
@@ -112,7 +118,7 @@ export function buildPredictionMessages(context: string, composing?: PredictionC
         : `\n候选:${topCandidates.map((candidate, index) => `${index + 1}.${candidate}`).join(' ')}`
       return [
         { role: 'system', content: englishComposingPrompt },
-        { role: 'user', content: `上文:${context || '无'}\n英文输入:${englishWord}${candidatesLine}` },
+        { role: 'user', content: `上文:${context || '无'}\n${preeditLine}英文输入:${englishWord}${candidatesLine}` },
       ] as const
     }
     const candidatePinyins = topCandidates.map(toTonelessPinyin)
@@ -123,7 +129,7 @@ export function buildPredictionMessages(context: string, composing?: PredictionC
         .join(' ')
       return [
         { role: 'system', content: composingPrompt },
-        { role: 'user', content: `上文:${context || '无'}\n编码:${composing.input}\n候选:${candidates}` },
+        { role: 'user', content: `上文:${context || '无'}\n${preeditLine}编码:${composing.input}\n候选:${candidates}` },
       ] as const
     }
     const readings = [...new Set(candidatePinyins.filter(Boolean))].slice(0, 2).join(' / ')
@@ -133,7 +139,7 @@ export function buildPredictionMessages(context: string, composing?: PredictionC
     const readingLine = readings ? `读音:${readings}\n` : ''
     return [
       { role: 'system', content: composingPrompt },
-      { role: 'user', content: `上文:${context || '无'}\n${readingLine}候选:${candidates}` },
+      { role: 'user', content: `上文:${context || '无'}\n${preeditLine}${readingLine}候选:${candidates}` },
     ] as const
   }
   return [
@@ -292,6 +298,7 @@ function isGenuineTypoCorrection(replace: string, text: string): boolean {
 }
 
 const MAX_CORRECTIONS_PER_RESPONSE = 3
+const MAX_COMPOSING_CORRECTIONS_PER_RESPONSE = 2
 const MAX_COMBINED_CORRECTION_SPAN_CHARS = 20
 const MAX_COMBINED_CORRECTION_TAIL_CHARS = 24
 
@@ -299,6 +306,83 @@ interface BuiltCorrection {
   item: PredictionItem
   start: number
   end: number
+}
+
+function buildComposingCorrectionItem(
+  replace: string,
+  text: string,
+  target: string,
+  safetyContext: string,
+): BuiltCorrection | null {
+  if (!replace || !text || replace === text || !target) return null
+  if (!replace.isWellFormed() || !text.isWellFormed()) return null
+  if (containsControlCharacters(replace) || containsControlCharacters(text)) return null
+  if ([...target].length < 2) return null
+  if ([...replace].length > MAX_CORRECTION_SPAN_CHARS || [...text].length > MAX_CORRECTION_REPLACEMENT_CHARS) {
+    return null
+  }
+  const hasCjk = /[\p{Script=Han}]/u.test(replace) || /[\p{Script=Han}]/u.test(text)
+  if (hasCjk && [...replace].length < 2) return null
+  if (!/[\p{L}\p{N}]/u.test(text)) return null
+  if (replace.replace(/[\s\p{P}]+/gu, '') === text.replace(/[\s\p{P}]+/gu, '')) return null
+  if (isUnsafePredictionOutput(text, safetyContext)) return null
+
+  const matchIndex = target.lastIndexOf(replace)
+  if (matchIndex < 0) return null
+  if (!isGenuineTypoCorrection(replace, text)) return null
+
+  const end = matchIndex + replace.length
+  const commitText = target.slice(0, matchIndex) + text + target.slice(end)
+  if (!commitText || commitText === target) return null
+
+  return {
+    item: {
+      text,
+      kind: 'correction',
+      replace,
+      commitText,
+    },
+    start: matchIndex,
+    end,
+  }
+}
+
+function buildCombinedComposingCorrection(
+  corrections: readonly BuiltCorrection[],
+  target: string,
+): PredictionItem | null {
+  if (corrections.length < 2) return null
+  const ordered = [...corrections].sort((a, b) => a.start - b.start)
+  const nonOverlapping: BuiltCorrection[] = []
+  for (const current of ordered) {
+    const prev = nonOverlapping[nonOverlapping.length - 1]
+    if (prev && current.start < prev.end) continue
+    nonOverlapping.push(current)
+  }
+  if (nonOverlapping.length < 2) return null
+
+  const first = nonOverlapping[0]
+  const last = nonOverlapping[nonOverlapping.length - 1]
+  const combinedReplace = target.slice(first.start, last.end)
+  if ([...combinedReplace].length > MAX_COMBINED_CORRECTION_SPAN_CHARS) return null
+
+  let combinedText = ''
+  let cursor = first.start
+  for (const entry of nonOverlapping) {
+    combinedText += target.slice(cursor, entry.start) + entry.item.text
+    cursor = entry.end
+  }
+  if (combinedText === combinedReplace) return null
+
+  const commitText = target.slice(0, first.start) + combinedText + target.slice(last.end)
+  if (!commitText || commitText === target) return null
+
+  return {
+    text: combinedText,
+    kind: 'correction',
+    replace: combinedReplace,
+    commitText,
+  }
 }
 
 function buildCorrectionItem(replace: string, text: string, context: string): BuiltCorrection | null {
@@ -409,7 +493,11 @@ function stripContextTailOverlap(text: string, context: string): string {
   return text
 }
 
-export function parsePrediction(content: unknown, context: string, candidates?: readonly string[]): PredictionItem[] {
+export function parsePrediction(
+  content: unknown,
+  context: string,
+  candidatesOrComposing?: readonly string[] | PredictionComposition,
+): PredictionItem[] {
   if (typeof content !== 'string') return []
   const trimmedWhole = content.trim()
   if (!trimmedWhole || SUPPRESSED_SENTINEL_PATTERN.test(trimmedWhole)) return []
@@ -432,44 +520,77 @@ export function parsePrediction(content: unknown, context: string, candidates?: 
     entries.push(...parsePlainLines(content))
   }
 
+  const composing: PredictionComposition | undefined =
+    candidatesOrComposing && !Array.isArray(candidatesOrComposing)
+      ? candidatesOrComposing as PredictionComposition
+      : undefined
+  const candidates: readonly string[] | undefined =
+    Array.isArray(candidatesOrComposing)
+      ? candidatesOrComposing
+      : composing?.candidates
+  const selectedPrefix = composing?.selectedPrefix?.trim() || ''
+  const composingTarget = composing?.preedit?.trim()
+    || (candidates ? `${selectedPrefix}${candidates[0] ?? ''}` : '')
+  const safetyContext = composingTarget ? `${context}${composingTarget}` : context
+
   const items: PredictionItem[] = []
   const seen = new Set([context, ...(candidates ?? [])])
+  if (composingTarget) seen.add(composingTarget)
   const limit = candidates ? 4 : 5
   const maxLength = candidates ? 40 : 20
+  const maxCorrections = candidates ? MAX_COMPOSING_CORRECTIONS_PER_RESPONSE : MAX_CORRECTIONS_PER_RESPONSE
   const corrections: BuiltCorrection[] = []
   const seenCorrectionKeys = new Set<string>()
+  const seenCorrectionCommits = new Set<string>()
 
   for (const { text, kind, replace } of entries) {
     if (kind === 'correction') {
-      if (candidates || corrections.length >= MAX_CORRECTIONS_PER_RESPONSE || !replace) continue
-      const built = buildCorrectionItem(replace, text, context)
+      if (corrections.length >= maxCorrections || !replace) continue
+      const built = candidates
+        ? buildComposingCorrectionItem(replace, text, composingTarget, safetyContext)
+        : buildCorrectionItem(replace, text, context)
       if (built) {
         const key = `${built.start}:${built.end}:${built.item.text}`
-        if (!seenCorrectionKeys.has(key)) {
+        const commitKey = built.item.commitText ?? built.item.text
+        if (!seenCorrectionKeys.has(key) && !seenCorrectionCommits.has(commitKey)) {
           seenCorrectionKeys.add(key)
+          seenCorrectionCommits.add(commitKey)
           corrections.push(built)
           seen.add(built.item.text)
+          if (built.item.commitText) seen.add(built.item.commitText)
         }
       }
       continue
     }
     let candidateText = text
+    let commitText: string | undefined
     if (!candidates && kind !== 'emoji' && context) {
       candidateText = stripContextTailOverlap(candidateText, context)
+    } else if (candidates && selectedPrefix) {
+      if (candidateText.startsWith(selectedPrefix) && candidateText.length > selectedPrefix.length) {
+        commitText = candidateText
+        candidateText = candidateText.slice(selectedPrefix.length).trim()
+      } else {
+        commitText = `${selectedPrefix}${candidateText}`
+      }
     }
     if (!candidateText || !candidateText.isWellFormed() || containsControlCharacters(candidateText)
         || SUPPRESSED_SENTINEL_PATTERN.test(candidateText)
-        || [...candidateText].length > maxLength || seen.has(candidateText)) continue
+        || [...candidateText].length > maxLength || seen.has(candidateText)
+        || (commitText && seen.has(commitText))) continue
     if (kind === 'emoji' ? /^[\p{P}\s]+$/u.test(candidateText) : !/[\p{L}\p{N}]/u.test(candidateText)) continue
     if (candidates && kind === 'emoji') continue
-    if (isUnsafePredictionOutput(candidateText, context)) continue
+    if (isUnsafePredictionOutput(commitText ?? candidateText, safetyContext)) continue
     seen.add(candidateText)
-    items.push({ text: candidateText, kind })
+    if (commitText) seen.add(commitText)
+    items.push(commitText ? { text: candidateText, kind, commitText } : { text: candidateText, kind })
     if (items.length === limit) break
   }
 
   if (corrections.length > 0) {
-    const combined = buildCombinedCorrection(corrections, context)
+    const combined = candidates
+      ? buildCombinedComposingCorrection(corrections, composingTarget)
+      : buildCombinedCorrection(corrections, context)
     const correctionItems = combined
       ? [combined, ...corrections.map(entry => entry.item)]
       : corrections.map(entry => entry.item)
@@ -535,7 +656,7 @@ export async function predictContinuation(context: string, config: {
         model: config.model,
         messages: buildPredictionMessages(context, composing),
         temperature: 0.3,
-        max_tokens: composing ? 40 : 68,
+        max_tokens: composing ? 72 : 68,
         stream: false,
         ...(config.disableThinking
           ? { thinking: { type: 'disabled' } }
@@ -562,7 +683,7 @@ export async function predictContinuation(context: string, config: {
     }
     const choice: unknown = data.choices[0]
     const message = isRecord(choice) ? choice.message : null
-    return parsePrediction(isRecord(message) ? message.content : null, context, composing?.candidates)
+    return parsePrediction(isRecord(message) ? message.content : null, context, composing)
   } finally {
     clearTimeout(timeoutId)
   }

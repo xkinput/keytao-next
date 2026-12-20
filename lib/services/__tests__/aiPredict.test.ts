@@ -171,14 +171,15 @@ describe('parsePrediction', () => {
     ])
   })
 
-  it('drops hallucinated, identical, or composing-mode corrections', () => {
+  it('drops hallucinated, identical, or non-typo corrections', () => {
     expect(parsePrediction('~不存在=>存在\n继续', '我今天去吃饭')).toEqual([
       { text: '继续', kind: 'word' },
     ])
     expect(parsePrediction('~吃饭=>吃饭\n吧', '我今天去吃饭')).toEqual([
       { text: '吧', kind: 'word' },
     ])
-    expect(parsePrediction('~吃反=>吃饭\n吃饭了', '我今天去吃反', ['吃反'])).toEqual([
+    // In composing mode, corrections matching only post-commit context (not underlined composing text) are dropped.
+    expect(parsePrediction('~格试=>格式\n吃饭了', '这个格试不对', ['去吃'])).toEqual([
       { text: '吃饭了', kind: 'word' },
     ])
     // Rejects spacing/punctuation-only "corrections", unfinished tail truncation, and half-sentence completions.
@@ -299,6 +300,49 @@ describe('parsePrediction', () => {
     ])
     expect(parsePrediction('~想吃=>想吃饭\n火锅', '我今天想吃')).toEqual([
       { text: '火锅', kind: 'word' },
+    ])
+  })
+
+  it('supports underlined preedit and partial-commit composing corrections and completions', () => {
+    const partialComposing = {
+      input: 'womengjintianquchifan',
+      candidates: ['去吃反', '去'],
+      preedit: '我门今天去吃反',
+      selectedPrefix: '我门今天',
+    }
+    const messages = buildPredictionMessages('大家好，', partialComposing)
+    expect(messages[1].content).toContain('已预编辑:我门今天去吃反')
+
+    // Single typo in active segment + continuation preserving selectedPrefix.
+    expect(
+      parsePrediction('~吃反=>吃饭\n去吃饭吧\n我今天去吃火锅', '大家好，', {
+        input: 'jintianquchifan',
+        candidates: ['去吃反', '去'],
+        preedit: '我今天去吃反',
+        selectedPrefix: '我今天',
+      }),
+    ).toEqual([
+      { text: '吃饭', kind: 'correction', replace: '吃反', commitText: '我今天去吃饭' },
+      { text: '去吃饭吧', kind: 'word', commitText: '我今天去吃饭吧' },
+      { text: '去吃火锅', kind: 'phrase', commitText: '我今天去吃火锅' },
+    ])
+
+    // Multiple typos across already-selected prefix and active segment synthesize a combined fix first.
+    expect(
+      parsePrediction('~我门=>我们\n~吃反=>吃饭\n去吃饭吧', '大家好，', partialComposing),
+    ).toEqual([
+      { text: '我们今天去吃饭', kind: 'correction', replace: '我门今天去吃反', commitText: '我们今天去吃饭' },
+      { text: '我们', kind: 'correction', replace: '我门', commitText: '我们今天去吃反' },
+      { text: '吃饭', kind: 'correction', replace: '吃反', commitText: '我门今天去吃饭' },
+      { text: '去吃饭吧', kind: 'word', commitText: '我门今天去吃饭吧' },
+    ])
+
+    // Full-sentence underlined preedit without partial commit.
+    expect(
+      parsePrediction('~吃反=>吃饭\n我今天去吃饭吧', '', ['我今天去吃反', '我今天']),
+    ).toEqual([
+      { text: '吃饭', kind: 'correction', replace: '吃反', commitText: '我今天去吃饭' },
+      { text: '我今天去吃饭吧', kind: 'phrase' },
     ])
   })
 })
