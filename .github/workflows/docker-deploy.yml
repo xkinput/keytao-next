@@ -47,14 +47,24 @@ jobs:
 
   deploy-ecs:
     needs: build-and-push
-    if: ${{ vars.ECS_DEPLOY_ENABLED == 'true' }}
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Trigger rolling update on ECS
+        if: env.HAS_ECS_HOST == 'true'
         uses: appleboy/ssh-action@v1.2.0
+        env:
+          HAS_ECS_HOST: ${{ secrets.ECS_HOST != '' }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           host: ${{ secrets.ECS_HOST }}
           username: ${{ secrets.ECS_USER }}
           key: ${{ secrets.ECS_SSH_KEY }}
           port: 22
-          script: /opt/keytao/deploy/update.sh
+          envs: GHCR_USER,GHCR_TOKEN
+          script: |
+            set -euo pipefail
+            trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null
+            /opt/keytao/deploy/update.sh
