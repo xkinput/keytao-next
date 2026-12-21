@@ -19,7 +19,7 @@ DUMP_FILE="${DUMP_FILE:-./backups/neon-migration-${TS}.dump}"
 
 if [ -n "${SOURCE_DATABASE_URL:-}" ]; then
   echo "[migrate] Dumping source database to ${DUMP_FILE}..."
-  docker run --rm -v "$PWD/backups:/backups" postgres:16-alpine \
+  docker run --rm -v "$PWD/backups:/backups" postgres:17-alpine \
     pg_dump -Fc --no-owner --no-acl "$SOURCE_DATABASE_URL" -f "/backups/$(basename "$DUMP_FILE")"
 fi
 
