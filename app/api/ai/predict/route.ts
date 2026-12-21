@@ -4,6 +4,7 @@ import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody
 import { predictContinuation, type PredictionComposition, type PredictionItem } from '@/lib/services/aiPredict'
 import {
   acquireUserSlot,
+  allowAbortRefund,
   checkDuplicateSpam,
   checkPreAuthIpGuard,
   checkUserBurstAndBan,
@@ -250,6 +251,10 @@ export async function POST(request: Request) {
       }
     }
 
+    if (request.signal.aborted) {
+      return respond({ items: [] }, 499)
+    }
+
     const quota = await checkAndConsumeAiQuota(session.id, 'predict').catch(() => null)
     if (!quota) return respond({ error: 'AI 服务暂不可用' }, 503)
     if (!quota.allowed) {
@@ -261,8 +266,29 @@ export async function POST(request: Request) {
 
     stages.modelStarted = performance.now()
     try {
-      return respond({ items: await predictContinuation(context, { ...config, onUsage }, composing) })
+      const items = await predictContinuation(
+        context,
+        { ...config, onUsage, signal: request.signal },
+        composing,
+      )
+      if (request.signal.aborted) {
+        if (allowAbortRefund(session.id)) {
+          await refundAiQuota(session.id, 'predict', quota.dateKey, quota.source)
+        }
+        return respond({ items: [] }, 499)
+      }
+      if (items.length === 0) {
+        await refundAiQuota(session.id, 'predict', quota.dateKey, quota.source)
+        return respond({ items: [] })
+      }
+      return respond({ items })
     } catch {
+      if (request.signal.aborted) {
+        if (allowAbortRefund(session.id)) {
+          await refundAiQuota(session.id, 'predict', quota.dateKey, quota.source)
+        }
+        return respond({ items: [] }, 499)
+      }
       await refundAiQuota(session.id, 'predict', quota.dateKey, quota.source)
       return respond({ items: [] }, 502)
     }

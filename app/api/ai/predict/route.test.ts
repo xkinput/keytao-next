@@ -76,7 +76,8 @@ function deferred<T>() {
 
 beforeEach(async () => {
   vi.resetModules()
-  checkAndConsumeAiQuota.mockReset().mockResolvedValue({ allowed: true, dateKey: '2026-12-06' })
+  checkAndConsumeAiQuota.mockReset().mockResolvedValue({ allowed: true, dateKey: '2026-12-06', source: 'plan' })
+  refundAiQuota.mockReset().mockResolvedValue(undefined)
   recordAiUsageTokens.mockReset().mockResolvedValue(undefined)
   getSession.mockReset().mockResolvedValue({ id: 7, name: 'test-user' })
   consumeRateLimit.mockReset().mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
@@ -169,7 +170,7 @@ describe('POST /api/ai/predict', () => {
     ...[
       { input: '中文' },
       { input: 'ab\tcd' },
-      { input: 'a'.repeat(33) },
+      { input: 'a'.repeat(65) },
       { input: '   ' },
       { input: 12 },
       { candidates: '今天' },
@@ -177,7 +178,7 @@ describe('POST /api/ai/predict', () => {
       { candidates: Array(6).fill('今天') },
       { candidates: [12] },
       { candidates: [''] },
-      { candidates: ['𠮷'.repeat(17)] },
+      { candidates: ['𠮷'.repeat(33)] },
       { candidates: ['今\u0085天'] },
       { candidates: ['\ud800'] },
       { extra: true },
@@ -259,7 +260,7 @@ describe('POST /api/ai/predict', () => {
         { role: 'user', content: '上文:无\n读音:jin tian\n候选:1.今天 2.金田' },
       ],
       temperature: 0.3,
-      max_tokens: 40,
+      max_tokens: 72,
       stream: false,
     })
   })
@@ -381,11 +382,17 @@ describe('POST /api/ai/predict', () => {
     expect((await post(wrongType)).status).toBe(415)
     expect(getSession).not.toHaveBeenCalled()
 
-    const crossSite = new Request('http://localhost/api/ai/predict', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: authorization, 'Sec-Fetch-Site': 'cross-site' },
-      body: JSON.stringify({ context }),
+    const crossSiteHeaders = new Headers({
+      'Content-Type': 'application/json',
+      Authorization: authorization,
+      'Sec-Fetch-Site': 'cross-site',
     })
+    const crossSite = {
+      headers: crossSiteHeaders,
+      signal: new AbortController().signal,
+      json: async () => ({ context }),
+      text: async () => JSON.stringify({ context }),
+    } as unknown as Request
     expect((await post(crossSite)).status).toBe(403)
     expect(getSession).not.toHaveBeenCalled()
 
@@ -490,5 +497,68 @@ describe('POST /api/ai/predict', () => {
     expect(await failed.json()).toEqual({ items: [] })
     const logged = spies.flatMap(spy => spy.mock.calls).map(call => inspect(call, { depth: null })).join('\n')
     for (const value of privateValues) expect(logged).not.toContain(value)
+  })
+
+  it('refunds quota when upstream returns empty or suppressed NONE results so nothing displayed costs zero', async () => {
+    upstream.mockResolvedValueOnce(completion('NONE'))
+    const suppressed = await post(request({ context: '测试空联想退额' }))
+    expect(suppressed.status).toBe(200)
+    expect(await suppressed.json()).toEqual({ items: [] })
+    expect(refundAiQuota).toHaveBeenCalledTimes(1)
+    expect(refundAiQuota).toHaveBeenCalledWith(7, 'predict', '2026-12-06', 'plan')
+
+    refundAiQuota.mockClear()
+    upstream.mockResolvedValueOnce(completion())
+    const displayed = await post(request({ context: '测试有效联想扣额' }))
+    expect(displayed.status).toBe(200)
+    expect(await displayed.json()).toEqual({ items })
+    expect(refundAiQuota).not.toHaveBeenCalled()
+  })
+
+  it('aborts upstream LLM and refunds quota when client cancels mid-flight, while capping abort-spam abuse', async () => {
+    vi.stubEnv('AI_PREDICT_USER_BURST_MAX', '60')
+    const abortController = new AbortController()
+    let upstreamSignal: AbortSignal | undefined
+    upstream.mockImplementationOnce((_input, init) => {
+      upstreamSignal = init?.signal ?? undefined
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+      })
+    })
+    const req = new Request('http://localhost/api/ai/predict', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: authorization },
+      body: JSON.stringify({ context: '正在输入时取消请求' }),
+      signal: abortController.signal,
+    })
+    const pending = post(req)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    abortController.abort()
+    const aborted = await pending
+    expect(aborted.status).toBe(499)
+    expect(await aborted.json()).toEqual({ items: [] })
+    expect(upstreamSignal?.aborted).toBe(true)
+    expect(refundAiQuota).toHaveBeenCalledTimes(1)
+
+    // Spamming mid-flight aborts beyond the per-minute refund cap stops refunding to prevent free LLM burn.
+    refundAiQuota.mockClear()
+    for (let i = 0; i < 8; i++) {
+      const ac = new AbortController()
+      upstream.mockImplementationOnce((_input, init) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+      }))
+      const r = new Request('http://localhost/api/ai/predict', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: authorization },
+        body: JSON.stringify({ context: `连续中止测试${i}` }),
+        signal: ac.signal,
+      })
+      const p = post(r)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      ac.abort()
+      expect((await p).status).toBe(499)
+    }
+    // 1 initial + 7 more = 8 refunded total; the 9th abort in the same window must NOT be refunded.
+    expect(refundAiQuota).toHaveBeenCalledTimes(7)
   })
 })

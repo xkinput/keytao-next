@@ -20,10 +20,13 @@ const IP_BAN_MS = 5 * 60 * 1000
 const USER_VIOLATION_WINDOW_MS = 5 * 60 * 1000
 const USER_VIOLATION_LIMIT = 8
 const USER_BAN_MS = 5 * 60 * 1000
+const ABORT_REFUND_WINDOW_MS = 60_000
+const ABORT_REFUND_LIMIT = 8
 
 const ipBurstBuckets = new Map<string, number[]>()
 const userBurstBuckets = new Map<number, number[]>()
 const repeatPayloadBuckets = new Map<string, number[]>()
+const abortRefundBuckets = new Map<number, number[]>()
 const ipAuthFailures = new Map<string, number[]>()
 const ipBanUntil = new Map<string, number>()
 const userViolations = new Map<number, number[]>()
@@ -224,10 +227,24 @@ export function checkDuplicateSpam(
   return { allowed: true, retryAfterSec: 0 }
 }
 
+export function allowAbortRefund(userId: number, now = Date.now()): boolean {
+  const result = consumeSlidingWindow(abortRefundBuckets, userId, now, {
+    max: ABORT_REFUND_LIMIT,
+    windowMs: ABORT_REFUND_WINDOW_MS,
+    maxKeys: 10_000,
+  })
+  if (!result.allowed) {
+    recordUserViolation(userId, now)
+    return false
+  }
+  return true
+}
+
 export function resetPredictionGuardState() {
   ipBurstBuckets.clear()
   userBurstBuckets.clear()
   repeatPayloadBuckets.clear()
+  abortRefundBuckets.clear()
   ipAuthFailures.clear()
   ipBanUntil.clear()
   userViolations.clear()

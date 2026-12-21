@@ -642,8 +642,14 @@ export async function predictContinuation(context: string, config: {
   onUsage?: (prompt: unknown, completion: unknown) => Promise<void>
   disableThinking?: boolean
   effort?: 'low' | 'high' | 'max'
+  signal?: AbortSignal
 }, composing?: PredictionComposition): Promise<PredictionItem[]> {
+  if (config.signal?.aborted) {
+    throw config.signal.reason ?? new DOMException('Aborted', 'AbortError')
+  }
   const controller = new AbortController()
+  const onExternalAbort = () => controller.abort(config.signal?.reason)
+  config.signal?.addEventListener('abort', onExternalAbort, { once: true })
   const timeoutId = setTimeout(() => controller.abort(), config.timeoutMs)
   try {
     const response = await fetch(config.baseUrl + '/chat/completions', {
@@ -686,5 +692,6 @@ export async function predictContinuation(context: string, config: {
     return parsePrediction(isRecord(message) ? message.content : null, context, composing)
   } finally {
     clearTimeout(timeoutId)
+    config.signal?.removeEventListener('abort', onExternalAbort)
   }
 }
