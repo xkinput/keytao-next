@@ -1,0 +1,16 @@
+.git
+.gitignore
+.next
+.vercel
+.cache
+node_modules
+coverage
+playwright-report
+test-results
+deploy
+.env
+.env.*
+!.env.example
+*.log
+*.sql
+*.dump

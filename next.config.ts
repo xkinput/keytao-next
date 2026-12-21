@@ -2,9 +2,12 @@ import { spawnSync } from 'node:child_process'
 import withSerwistInit from '@serwist/next'
 import type { NextConfig } from 'next'
 
-const offlineRevision = spawnSync('git', ['rev-parse', 'HEAD'], {
-  encoding: 'utf-8',
-}).stdout.trim() || crypto.randomUUID()
+const offlineRevision =
+  process.env.GIT_SHA?.trim() ||
+  spawnSync('git', ['rev-parse', 'HEAD'], {
+    encoding: 'utf-8',
+  }).stdout.trim() ||
+  crypto.randomUUID()
 
 const withSerwist = withSerwistInit({
   swSrc: 'app/sw.ts',
@@ -24,6 +27,7 @@ const securityHeaders = [
 ]
 
 const nextConfig: NextConfig = {
+  ...(process.env.NEXT_OUTPUT_STANDALONE === '1' ? { output: 'standalone' as const } : {}),
   reactCompiler: true,
   async headers() {
     return [

@@ -1,0 +1,127 @@
+name: keytao
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: keytao-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-keytao}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-keytao}
+      TZ: Asia/Shanghai
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=512MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - max_connections=80
+      - -c
+      - log_min_duration_statement=1000
+    ports:
+      # Bind localhost by default so Postgres is never exposed to the public internet.
+      - "${POSTGRES_BIND_ADDR:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backups:/backups
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-keytao} -d ${POSTGRES_DB:-keytao}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - keytao-net
+
+  pg-backup:
+    image: postgres:16-alpine
+    container_name: keytao-pg-backup
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: ${POSTGRES_USER:-keytao}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PGDATABASE: ${POSTGRES_DB:-keytao}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./backups:/backups
+    mem_limit: 128m
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "[pg-backup] started, retention=${BACKUP_RETENTION_DAYS}d"
+        while true; do
+          TS=$$(date +%Y%m%d-%H%M%S)
+          OUT="/backups/keytao-$${TS}.dump"
+          if pg_dump -Fc --no-owner --no-acl -f "$$OUT"; then
+            echo "[pg-backup] wrote $$OUT ($$(du -h "$$OUT" | cut -f1))"
+            find /backups -name "keytao-*.dump" -mtime +"$${BACKUP_RETENTION_DAYS}" -delete
+          else
+            echo "[pg-backup] backup failed at $$TS" >&2
+            rm -f "$$OUT"
+          fi
+          sleep 86400
+        done
+    networks:
+      - keytao-net
+
+  keytao-next:
+    image: ${KEYTAO_NEXT_IMAGE:-ghcr.io/xkinput/keytao-next:latest}
+    container_name: keytao-next
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env.app
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      RUN_MIGRATIONS: ${RUN_MIGRATIONS:-1}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-keytao}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-keytao}?schema=public
+    mem_limit: 768m
+    networks:
+      - keytao-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: keytao-caddy
+    restart: unless-stopped
+    depends_on:
+      - keytao-next
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-keytao.rea.ink}
+      ACME_EMAIL: ${ACME_EMAIL:-hi@rea.ink}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 128m
+    networks:
+      - keytao-net
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  keytao-net:
+    driver: bridge

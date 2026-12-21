@@ -50,6 +50,9 @@ yarn-error.log*
 .env.local
 .env.test
 .env*.local
+/deploy/.env
+/deploy/.env.app
+/deploy/backups/
 
 # vercel
 .vercel

@@ -1,0 +1,19 @@
+{
+	email {$ACME_EMAIL:hi@rea.ink}
+}
+
+{$APP_DOMAIN:keytao.rea.ink} {
+	encode zstd gzip
+
+	@static {
+		path /_next/static/* /librime-wasm/* /icons/* /images/*
+	}
+	header @static Cache-Control "public, max-age=31536000, immutable"
+
+	reverse_proxy keytao-next:3000 {
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
