@@ -3,6 +3,16 @@ import { parseISO } from 'date-fns'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyBotToken } from '@/lib/botAuth'
 import { prisma } from '@/lib/prisma'
+import {
+  clearDbOutage,
+  getDbOutageRetryAfterSeconds,
+  getEmptyPollRetrySeconds,
+  isDatabaseUnavailableError,
+  recordDbOutage,
+  recordEmptyPoll,
+} from '@/lib/services/botPollGuard'
+
+const IDLE_DRAFTS_EMPTY_CACHE_KEY = 'bot-idle-drafts'
 
 type IdleDraft = {
   batchId: string
@@ -61,6 +71,22 @@ export async function GET(request: NextRequest) {
     const validExcludeIds = excludeIds.length > 0 && excludeIds.length <= MAX_EXCLUDE_IDS &&
       excludeIds.every(id => id.trim() && !/\p{Cc}/u.test(id))
 
+    const outageRetry = getDbOutageRetryAfterSeconds()
+    if (outageRetry !== null) {
+      return NextResponse.json(
+        { success: false, message: '数据库服务暂不可用，请稍后再试' },
+        { status: 503, headers: { 'Retry-After': String(outageRetry) } },
+      )
+    }
+
+    const canUseEmptyCache = afterId === null && !validExcludeIds
+    if (canUseEmptyCache && getEmptyPollRetrySeconds(IDLE_DRAFTS_EMPTY_CACHE_KEY) !== null) {
+      return NextResponse.json(
+        { success: true, drafts: [] },
+        { headers: { 'Cache-Control': 'private, no-store', 'X-Idle-Drafts-Cache': 'hit' } },
+      )
+    }
+
     const cutoff = new Date(Date.now() - idleMinutes * 60_000)
     const lastModifiedAt = Prisma.sql`GREATEST(b."updateAt", MAX(pr."updateAt"))`
     let cursorFilter = Prisma.empty
@@ -83,6 +109,10 @@ export async function GET(request: NextRequest) {
       ORDER BY "lastModifiedAt" ASC, b.id ASC
       LIMIT ${limit}
     `
+    clearDbOutage()
+    if (canUseEmptyCache && rows.length === 0) {
+      recordEmptyPoll(IDLE_DRAFTS_EMPTY_CACHE_KEY)
+    }
     const baseUrl = publicBaseUrl()
     const drafts = rows.map(draft => ({
       ...draft,
@@ -92,6 +122,13 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ success: true, drafts }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (error) {
     console.error('[Bot API] Idle draft lookup failed:', error)
+    if (isDatabaseUnavailableError(error)) {
+      const retryAfter = recordDbOutage()
+      return NextResponse.json(
+        { success: false, message: '数据库服务暂不可用，请稍后再试' },
+        { status: 503, headers: { 'Retry-After': String(retryAfter) } },
+      )
+    }
     return NextResponse.json({ success: false, message: '无法获取闲置草稿' }, { status: 500 })
   }
 }
