@@ -37,6 +37,8 @@ jobs:
           push: true
           build-args: |
             GIT_SHA=${{ github.sha }}
+            NEXT_PUBLIC_TURNSTILE_SITE_KEY=${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
+            NEXT_PUBLIC_LIVE2D_MODEL=${{ vars.NEXT_PUBLIC_LIVE2D_MODEL }}
           tags: |
             ghcr.io/${{ github.repository }}:latest
             ghcr.io/${{ github.repository }}:${{ github.sha }}

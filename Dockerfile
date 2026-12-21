@@ -21,13 +21,17 @@ RUN pnpm_config_strict_dep_builds=false pnpm install --frozen-lockfile
 FROM base AS builder
 WORKDIR /app
 ARG GIT_SHA=""
+ARG NEXT_PUBLIC_TURNSTILE_SITE_KEY=""
+ARG NEXT_PUBLIC_LIVE2D_MODEL=""
 ENV GIT_SHA=$GIT_SHA
+ENV NEXT_PUBLIC_TURNSTILE_SITE_KEY=$NEXT_PUBLIC_TURNSTILE_SITE_KEY
+ENV NEXT_PUBLIC_LIVE2D_MODEL=$NEXT_PUBLIC_LIVE2D_MODEL
 ENV NEXT_OUTPUT_STANDALONE=1
 ENV NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN pnpm run prepare:librime-wasm \
-  && pnpm exec next build --webpack
+  && JWT_SECRET="docker-build-placeholder-not-used-at-runtime" pnpm exec next build --webpack
 
 FROM node:22-bookworm-slim AS prisma-cli
 WORKDIR /prisma-cli
