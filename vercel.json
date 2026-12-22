@@ -1,3 +1,31 @@
 {
-  "regions": ["sin1"]
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "true",
+  "buildCommand": "mkdir -p .vercel-redirect-out && echo 'Moved permanently to https://keytao.rea.ink' > .vercel-redirect-out/moved.txt",
+  "outputDirectory": ".vercel-redirect-out",
+  "redirects": [
+    {
+      "source": "/",
+      "missing": [
+        {
+          "type": "host",
+          "value": "keytao\\.rea\\.ink"
+        }
+      ],
+      "destination": "https://keytao.rea.ink/",
+      "permanent": true
+    },
+    {
+      "source": "/:path+",
+      "missing": [
+        {
+          "type": "host",
+          "value": "keytao\\.rea\\.ink"
+        }
+      ],
+      "destination": "https://keytao.rea.ink/:path+",
+      "permanent": true
+    }
+  ]
 }
