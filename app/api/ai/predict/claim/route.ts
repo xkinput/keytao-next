@@ -112,7 +112,10 @@ export async function POST(request: Request) {
     return respond({ items: [] }, 499)
   }
 
-  const claimed = await claimAiPredictionQuota(session.id, opened.jti).catch(() => null)
+  const claimed = await claimAiPredictionQuota(session.id, opened.jti).catch(error => {
+    console.error('[ai/predict/claim] claimAiPredictionQuota failed:', error instanceof Error ? error.message : String(error))
+    return null
+  })
   if (!claimed) {
     return respond({ error: 'AI 服务暂不可用', items: [] }, 503)
   }

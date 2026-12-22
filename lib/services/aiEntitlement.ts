@@ -52,29 +52,75 @@ export function isActiveSubscription(subscription: { status: string; startsAt: D
     && subscription.startsAt <= now && (!subscription.expiresAt || subscription.expiresAt > now)
 }
 
-async function snapshot(db: Tx, userId: number, now: Date) {
+interface UsageRollupRow {
+  todayPredict: number
+  todayTransform: number
+  trialTodayPredict: number
+  trialTodayTransform: number
+  monthPredict: number
+  monthTransform: number
+  trialMonthPredict: number
+  trialMonthTransform: number
+  trialTotalPredict: number
+  trialTotalTransform: number
+  globalPredict: number
+  globalTransform: number
+}
+
+async function fetchUsageRollup(
+  db: Tx,
+  userId: number,
+  dateKey: string,
+  monthKey: string,
+  trialKey: string | null,
+): Promise<UsageRollupRow> {
+  const monthPrefix = `${monthKey}%`
+  const rows = await db.$queryRaw<UsageRollupRow[]>`
+    SELECT
+      COALESCE(SUM(CASE WHEN "userId" = ${userId} AND "dateKey" = ${dateKey} THEN "predictCount" ELSE 0 END), 0)::int AS "todayPredict",
+      COALESCE(SUM(CASE WHEN "userId" = ${userId} AND "dateKey" = ${dateKey} THEN "transformCount" ELSE 0 END), 0)::int AS "todayTransform",
+      COALESCE(SUM(CASE WHEN "userId" = ${userId} AND "dateKey" = ${dateKey} THEN "trialPredictCount" ELSE 0 END), 0)::int AS "trialTodayPredict",
+      COALESCE(SUM(CASE WHEN "userId" = ${userId} AND "dateKey" = ${dateKey} THEN "trialTransformCount" ELSE 0 END), 0)::int AS "trialTodayTransform",
+      COALESCE(SUM(CASE WHEN "userId" = ${userId} AND "dateKey" LIKE ${monthPrefix} THEN "predictCount" ELSE 0 END), 0)::int AS "monthPredict",
+      COALESCE(SUM(CASE WHEN "userId" = ${userId} AND "dateKey" LIKE ${monthPrefix} THEN "transformCount" ELSE 0 END), 0)::int AS "monthTransform",
+      COALESCE(SUM(CASE WHEN "userId" = ${userId} AND "dateKey" LIKE ${monthPrefix} THEN "trialPredictCount" ELSE 0 END), 0)::int AS "trialMonthPredict",
+      COALESCE(SUM(CASE WHEN "userId" = ${userId} AND "dateKey" LIKE ${monthPrefix} THEN "trialTransformCount" ELSE 0 END), 0)::int AS "trialMonthTransform",
+      COALESCE(SUM(CASE WHEN "userId" = ${userId} AND ${trialKey}::text IS NOT NULL AND "dateKey" >= ${trialKey}::text THEN "trialPredictCount" ELSE 0 END), 0)::int AS "trialTotalPredict",
+      COALESCE(SUM(CASE WHEN "userId" = ${userId} AND ${trialKey}::text IS NOT NULL AND "dateKey" >= ${trialKey}::text THEN "trialTransformCount" ELSE 0 END), 0)::int AS "trialTotalTransform",
+      COALESCE(SUM(CASE WHEN "dateKey" = ${dateKey} THEN "predictCount" ELSE 0 END), 0)::int AS "globalPredict",
+      COALESCE(SUM(CASE WHEN "dateKey" = ${dateKey} THEN "transformCount" ELSE 0 END), 0)::int AS "globalTransform"
+    FROM "AiUsageDaily"
+    WHERE "dateKey" = ${dateKey} OR "userId" = ${userId}
+  `
+  return rows[0] ?? {
+    todayPredict: 0,
+    todayTransform: 0,
+    trialTodayPredict: 0,
+    trialTodayTransform: 0,
+    monthPredict: 0,
+    monthTransform: 0,
+    trialMonthPredict: 0,
+    trialMonthTransform: 0,
+    trialTotalPredict: 0,
+    trialTotalTransform: 0,
+    globalPredict: 0,
+    globalTransform: 0,
+  }
+}
+
+async function snapshotWithGlobal(db: Tx, userId: number, now: Date) {
   const period = aiCalendar(now)
   const subscription = await db.userSubscription.findUnique({ where: { userId }, include: { plan: true } })
   const current = isActiveSubscription(subscription, now) ? subscription : null
   const plan = current?.plan
   const trialWindowStart = current?.tier === 'trial' ? current.startsAt : subscription?.trialClaimedAt ?? null
   const trialKey = trialWindowStart ? aiCalendar(trialWindowStart).dateKey : null
-  const [daily, month, trial] = await Promise.all([
-    db.aiUsageDaily.findUnique({ where: { userId_dateKey: { userId, dateKey: period.dateKey } } }),
-    db.aiUsageDaily.aggregate({
-      where: { userId, dateKey: { startsWith: period.monthKey } },
-      _sum: { predictCount: true, transformCount: true, trialPredictCount: true, trialTransformCount: true },
-    }),
-    trialKey ? db.aiUsageDaily.aggregate({
-      where: { userId, dateKey: { gte: trialKey } },
-      _sum: { trialPredictCount: true, trialTransformCount: true },
-    }) : null,
-  ])
-  const today = { predict: daily?.predictCount ?? 0, transform: daily?.transformCount ?? 0 }
-  const trialToday = { predict: daily?.trialPredictCount ?? 0, transform: daily?.trialTransformCount ?? 0 }
-  const monthUsage = { predict: month._sum.predictCount ?? 0, transform: month._sum.transformCount ?? 0 }
-  const trialMonth = { predict: month._sum.trialPredictCount ?? 0, transform: month._sum.trialTransformCount ?? 0 }
-  const trialTotal = { predict: trial?._sum.trialPredictCount ?? 0, transform: trial?._sum.trialTransformCount ?? 0 }
+  const rollup = await fetchUsageRollup(db, userId, period.dateKey, period.monthKey, trialKey)
+  const today = { predict: rollup.todayPredict, transform: rollup.todayTransform }
+  const trialToday = { predict: rollup.trialTodayPredict, transform: rollup.trialTodayTransform }
+  const monthUsage = { predict: rollup.monthPredict, transform: rollup.monthTransform }
+  const trialMonth = { predict: rollup.trialMonthPredict, transform: rollup.trialMonthTransform }
+  const trialTotal = { predict: rollup.trialTotalPredict, transform: rollup.trialTotalTransform }
   const quotaToday = current?.tier === 'trial'
     ? trialToday
     : { predict: Math.max(0, today.predict - trialToday.predict), transform: Math.max(0, today.transform - trialToday.transform) }
@@ -94,38 +140,45 @@ async function snapshot(db: Tx, userId: number, now: Date) {
   const bonusPredictUsed = subscription?.bonusPredictUsed ?? 0
   const bonusTransformUsed = subscription?.bonusTransformUsed ?? 0
   return {
-    isUnlimited: false,
-    tier: current?.tier ?? 'free' as const,
-    planSlug: plan?.slug ?? null,
-    planName: plan?.name ?? null,
-    status: current?.status ?? (paidExpired ? 'EXPIRED' : 'NONE'),
-    startsAt: current?.startsAt ?? null,
-    expiresAt: current?.expiresAt ?? null,
-    daysRemaining: current?.expiresAt ? Math.max(0, Math.ceil((current.expiresAt.getTime() - now.getTime()) / DAY)) : 0,
-    canClaimTrial: !current && !subscription?.trialClaimedAt,
-    hasUsedTrial: Boolean(subscription?.trialClaimedAt),
-    trialClaimedAt: subscription?.trialClaimedAt ?? null,
-    trialExpired,
-    trialDays: TRIAL.durationDays, trialPredictTotal: TRIAL.monthlyPredictLimit, trialTransformTotal: TRIAL.monthlyTransformLimit,
-    usage: {
-      today, month: monthUsage, trialTotal, limits,
-      remaining: {
-        dailyPredict: Math.max(0, limits.dailyPredict - quotaToday.predict),
-        dailyTransform: Math.max(0, limits.dailyTransform - quotaToday.transform),
-        monthlyPredict: Math.max(0, limits.monthlyPredict - quotaTotal.predict),
-        monthlyTransform: Math.max(0, limits.monthlyTransform - quotaTotal.transform),
+    globalToday: { predict: rollup.globalPredict, transform: rollup.globalTransform },
+    state: {
+      isUnlimited: false,
+      tier: current?.tier ?? 'free' as const,
+      planSlug: plan?.slug ?? null,
+      planName: plan?.name ?? null,
+      status: current?.status ?? (paidExpired ? 'EXPIRED' : 'NONE'),
+      startsAt: current?.startsAt ?? null,
+      expiresAt: current?.expiresAt ?? null,
+      daysRemaining: current?.expiresAt ? Math.max(0, Math.ceil((current.expiresAt.getTime() - now.getTime()) / DAY)) : 0,
+      canClaimTrial: !current && !subscription?.trialClaimedAt,
+      hasUsedTrial: Boolean(subscription?.trialClaimedAt),
+      trialClaimedAt: subscription?.trialClaimedAt ?? null,
+      trialExpired,
+      trialDays: TRIAL.durationDays, trialPredictTotal: TRIAL.monthlyPredictLimit, trialTransformTotal: TRIAL.monthlyTransformLimit,
+      usage: {
+        today, month: monthUsage, trialTotal, limits,
+        remaining: {
+          dailyPredict: Math.max(0, limits.dailyPredict - quotaToday.predict),
+          dailyTransform: Math.max(0, limits.dailyTransform - quotaToday.transform),
+          monthlyPredict: Math.max(0, limits.monthlyPredict - quotaTotal.predict),
+          monthlyTransform: Math.max(0, limits.monthlyTransform - quotaTotal.transform),
+        },
+        bonus: {
+          predict: bonusPredict,
+          transform: bonusTransform,
+          predictUsed: bonusPredictUsed,
+          transformUsed: bonusTransformUsed,
+          predictTotal: bonusPredict + bonusPredictUsed,
+          transformTotal: bonusTransform + bonusTransformUsed,
+        },
+        resetAt: period.resetAt,
       },
-      bonus: {
-        predict: bonusPredict,
-        transform: bonusTransform,
-        predictUsed: bonusPredictUsed,
-        transformUsed: bonusTransformUsed,
-        predictTotal: bonusPredict + bonusPredictUsed,
-        transformTotal: bonusTransform + bonusTransformUsed,
-      },
-      resetAt: period.resetAt,
     },
   }
+}
+
+async function snapshot(db: Tx, userId: number, now: Date) {
+  return (await snapshotWithGlobal(db, userId, now)).state
 }
 
 export async function getUserAiEntitlement(userId: number) {
@@ -241,14 +294,8 @@ async function consumeQuotaInTx(tx: Tx, userId: number, kind: AiKind, now: Date)
   await lockAiAccount(tx, userId)
   const period = aiCalendar(now)
   const predict = kind === 'predict'
-  const [state, globalTotals] = await Promise.all([
-    snapshot(tx, userId, now),
-    tx.aiUsageDaily.aggregate({
-      where: { dateKey: period.dateKey },
-      _sum: { predictCount: true, transformCount: true },
-    }),
-  ])
-  const globalUsed = predict ? (globalTotals._sum.predictCount ?? 0) : (globalTotals._sum.transformCount ?? 0)
+  const { state, globalToday } = await snapshotWithGlobal(tx, userId, now)
+  const globalUsed = predict ? globalToday.predict : globalToday.transform
   const decision = evaluateQuotaEligibility(state, globalUsed, kind, period)
   if (!decision.allowed) return decision
 
@@ -259,18 +306,10 @@ async function consumeQuotaInTx(tx: Tx, userId: number, kind: AiKind, now: Date)
   if (source === 'bonus') {
     const balance = predict ? 'bonusPredictBalance' : 'bonusTransformBalance'
     const used = predict ? 'bonusPredictUsed' : 'bonusTransformUsed'
-    await Promise.all([
-      tx.userSubscription.update({
-        where: { userId },
-        data: { [balance]: { decrement: 1 }, [used]: { increment: 1 } },
-      }),
-      // Ensure the daily row exists for token accounting without charging paid daily/monthly counters.
-      tx.aiUsageDaily.upsert({
-        where: { userId_dateKey: { userId, dateKey } },
-        create: { userId, dateKey },
-        update: {},
-      }),
-    ])
+    await tx.userSubscription.update({
+      where: { userId },
+      data: { [balance]: { decrement: 1 }, [used]: { increment: 1 } },
+    })
   } else {
     const isTrial = source === 'trial'
     await tx.aiUsageDaily.upsert({
@@ -290,21 +329,18 @@ export async function checkAiQuotaAvailable(userId: number, kind: AiKind): Promi
   const now = new Date()
   const period = aiCalendar(now)
   const predict = kind === 'predict'
-  const [state, globalTotals] = await Promise.all([
-    snapshot(prisma, userId, now),
-    prisma.aiUsageDaily.aggregate({
-      where: { dateKey: period.dateKey },
-      _sum: { predictCount: true, transformCount: true },
-    }),
-  ])
-  const globalUsed = predict ? (globalTotals._sum.predictCount ?? 0) : (globalTotals._sum.transformCount ?? 0)
+  const { state, globalToday } = await snapshotWithGlobal(prisma, userId, now)
+  const globalUsed = predict ? globalToday.predict : globalToday.transform
   const decision = evaluateQuotaEligibility(state, globalUsed, kind, period)
   if (!decision.allowed) return decision
   return { allowed: true, dateKey: period.dateKey, source: decision.source }
 }
 
 export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Promise<QuotaResult> {
-  return prisma.$transaction(tx => consumeQuotaInTx(tx, userId, kind, new Date()))
+  return prisma.$transaction(
+    tx => consumeQuotaInTx(tx, userId, kind, new Date()),
+    { maxWait: 4_000, timeout: 8_000 },
+  )
 }
 
 export type ClaimQuotaResult =
@@ -335,7 +371,7 @@ export async function claimAiPredictionQuota(userId: number, jti: string): Promi
       return { status: 'denied', result: quota }
     }
     return { status: 'ok', dateKey: quota.dateKey, source: quota.source }
-  })
+  }, { maxWait: 4_000, timeout: 8_000 })
 }
 
 export async function refundAiQuota(userId: number, kind: AiKind, dateKey: string, source: QuotaConsumeSource) {
