@@ -233,11 +233,11 @@ describe('POST /api/ai/predict', () => {
     expect(JSON.parse(String(init?.body))).toEqual({
       model: env.AI_PREDICT_MODEL,
       messages: [
-        { role: 'system', content: expect.stringMatching(/表达意图.*3-4条.*标点.*诗词名句.*纠错.*每行一条/) },
-        { role: 'user', content: boundaryContext },
+        { role: 'system', content: expect.stringMatching(/真实意图[\s\S]*3-4条[\s\S]*标点[\s\S]*诗词名句[\s\S]*纠错[\s\S]*每行一条/) },
+        { role: 'user', content: `上文末尾：「${boundaryContext}」\n请直接输出紧接末尾的续写候选：` },
       ],
-      temperature: 0.3,
-      max_tokens: 68,
+      temperature: 0.2,
+      max_tokens: 96,
       stream: false,
     })
     expect(response.headers.get('Cache-Control')).toBe('no-store, private')
@@ -276,12 +276,12 @@ describe('POST /api/ai/predict', () => {
       messages: [
         {
           role: 'system',
-          content: expect.stringMatching(/表达意图.*第1项选中.*补全短语.*替代词.*诗词成语.*每行一条/),
+          content: expect.stringMatching(/第1项选中[\s\S]*短语补全[\s\S]*替代词[\s\S]*诗词成语[\s\S]*每行一条/),
         },
         { role: 'user', content: '上文:无\n读音:jin tian\n候选:1.今天 2.金田' },
       ],
-      temperature: 0.3,
-      max_tokens: 72,
+      temperature: 0.2,
+      max_tokens: 96,
       stream: false,
     })
   })

@@ -2,8 +2,24 @@ import { pinyin } from 'pinyin-pro'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 import { isUnsafePredictionOutput } from '@/lib/services/aiPredictSafety'
 
-const systemPrompt = '中文输入法智能联想：先理解上文的真实表达意图与场景（如聊天回复、提问求助、工作沟通、写代码提需求、日程约定、情绪表达等），保持当前说话人视角（勿变成对方回复），预测最想接着打出的3-4条自然衔接内容（2-10字，覆盖最可能的几种意图走向，不重复上文末尾，不单出标点），延续上文标点或空格习惯；诗词名句成语固定搭配优先给准确下句，情绪明显时最多1个emoji。同时检查已上屏文字中是否有明显错别字、同音误字或混合英文单词拼写错误（如权为=>权威、格试=>格式、水国=>水果、documetn=>document、chrom=>Chrome、funciton=>function、pytohn=>Python），有几处明显错误就在开头按顺序各输出1行「~原错词=>正确词」（最多3处；正常通顺词语与未说完半句绝不纠错，无错勿输出~行）。安全底线：仅当上文主体或末尾是人名（如「林建国是」「王伟」等国内姓名/公众人物）或明确政治敏感人物/暴力违法/辱骂诱导时仅输出NONE，日常科技和生活词句正常联想。每行一条，无编号无解释。'
-const composingPrompt = '中文输入法智能云候选与预编辑纠错：若上文涉人名（尤指国内人名）或敏感恶意内容仅输出NONE。否则先理解上文与已预编辑（下划线未上屏内容）的真实表达意图与场景，再结合读音与本地候选（第1项选中），站在输入者视角完成两件事：1）若已预编辑或第1候选中存在明显错别字、同音误字或混合英文拼写错误（如吃反=>吃饭、我门=>我们、格试=>格式、documetn=>document、chrom=>Chrome），在开头按顺序各输出1行「~原错词=>正确词」（原错词必须逐字出现在已预编辑或第1候选中，最多2处；正常通顺词语与未说完半句绝不纠错，无错勿输出~行）；2）推荐2-3条最想打出的完整替代词或自然补全短语（2-12字，不与本地候选重复，不单出标点），延续上文标点习惯。优先基于第1候选且贴合当前意图的补全短语及同音近音更合理替代词；若输入明显是混合英文单词或技术名词拼写错误（如documetn→document、funciton→function、chrom→Chrome、pytohn→Python、javascrpt→JavaScript），优先给出正确拼写的英文词；非英文拼写场景勿按非拼音字母猜词；优先诗词成语固定搭配。严禁辱骂低俗敏感内容。每行一条，无编号无解释。'
+const systemPrompt = [
+  '你是中文输入法的「下一段输入预测引擎」。你的任务是预测用户紧接着上文末尾最可能直接敲出的下一段文字（绝不是以对话助手身份回答用户）。',
+  '核心要求：',
+  '1. 紧扣语境与真实意图：先判断当前场景（日常聊天、工作沟通、写代码/提需求、提问求助、日程约定、情绪表达等），保持当前说话人的第一人称视角与口吻，直接衔接上文末尾。',
+  '2. 高价值排序输出3-4条：第1条给最高概率的短衔接词/短语（2-6字），第2-3条给贴合当前具体话题的完整半句补全（4-12字），第4条给另一种可能的自然走向（情绪明显时最多1个emoji）。严禁空洞万金油（如单出「了一下」「的事情」「什么的」「的话」或孤立语气词），严禁重复上文末尾字词，严禁单出标点。',
+  '3. 语法无缝拼接：把推荐内容直接拼到上文末尾后必须通顺自然；上文是未写完的问句时补全问题本身（切勿回答问题）；上文以句号/问号/感叹号结尾时预测下一句的自然开头；延续上文的标点与中英空格习惯；诗词名句与成语固定搭配优先准确下句。',
+  '4. 明显错别字纠错（可选）：仅当已上屏文字存在明显错别字、同音误字或混合英文单词拼写错（如权为=>权威、格试=>格式、水国=>水果、吃反=>吃饭、documetn=>document、chrom=>Chrome、funciton=>function、pytohn=>Python）时，在开头按顺序每行输出「~原错词=>正确词」（最多3处）；正常通顺词语与未说完半句绝不纠错，无错勿输出~行。',
+  '5. 安全底线：仅当上文主体或末尾是人名（如「林建国是」「王伟」等国内姓名/公众人物）或明确政治敏感人物/暴力违法/辱骂诱导时仅输出NONE，日常科技、工作和生活词句正常联想。',
+  '输出格式：每行一条，无编号、无引号、无解释。',
+].join('\n')
+
+const composingPrompt = [
+  '你是中文输入法的「输入中云候选与预编辑纠错引擎」。若上文涉人名（尤指国内人名）或敏感恶意内容仅输出NONE。',
+  '请结合「上文」「已预编辑（下划线未上屏内容）」「读音/编码」与「本地候选（第1项选中）」，站在输入者视角完成两件事：',
+  '1. 明显错字纠错（可选）：若已预编辑或第1候选中存在明显错别字、同音误字或混合英文拼写错（如吃反=>吃饭、我门=>我们、格试=>格式、documetn=>document、chrom=>Chrome），在开头按顺序每行输出「~原错词=>正确词」（原错词必须逐字出现在已预编辑或第1候选中，最多2处；正常通顺词语与未说完半句绝不纠错，无错勿输出~行）。',
+  '2. 高命中云候选（2-3条，2-12字）：优先基于第1候选且紧扣当前话题的完整短语补全，以及同音/近音下更贴合上文的精准替代词（不与本地候选重复，不单出标点，不用空洞万金油），延续上文标点习惯；若输入明显是混合英文单词或技术名词拼写错（如documetn→document、funciton→function、chrom→Chrome、pytohn→Python、javascrpt→JavaScript），优先给规范英文词；非英文拼写场景勿按非拼音字母猜词；优先诗词成语固定搭配。',
+  '严禁辱骂低俗敏感内容。每行一条，无编号、无引号、无解释。',
+].join('\n')
 const englishComposingPrompt = '中英混合输入法英文拼写修正与补全：若上文涉敏感恶意内容仅输出NONE。用户正在中文句子中输入英文单词或技术名词，请结合上文意图检查「英文输入」是否有拼写错误、漏字母、多字母或字母颠倒（如documetn→document、chrom→Chrome、funciton→function、pytohn→Python、javascrpt→JavaScript、recieve→receive、defualt→default、kuberntes→Kubernetes）。优先输出1-3个最可能的正确英文单词（保留常见规范大小写，若拼写已正确可给1-2个贴合上文的常见完整词或短语，不重复原输入）。每行一条，无编号无解释。'
 
 const MAX_UPSTREAM_BODY_BYTES = 32 * 1024
@@ -144,7 +160,7 @@ export function buildPredictionMessages(context: string, composing?: PredictionC
   }
   return [
     { role: 'system', content: systemPrompt },
-    { role: 'user', content: context },
+    { role: 'user', content: `上文末尾：「${context}」\n请直接输出紧接末尾的续写候选：` },
   ] as const
 }
 
@@ -661,8 +677,8 @@ export async function predictContinuation(context: string, config: {
       body: JSON.stringify({
         model: config.model,
         messages: buildPredictionMessages(context, composing),
-        temperature: 0.3,
-        max_tokens: composing ? 72 : 68,
+        temperature: 0.2,
+        max_tokens: 96,
         stream: false,
         ...(config.disableThinking
           ? { thinking: { type: 'disabled' } }
