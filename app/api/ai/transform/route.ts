@@ -1,4 +1,10 @@
-import { checkAndConsumeAiQuota, recordAiUsageTokens, refundAiQuota } from '@/lib/services/aiEntitlement'
+import { after } from 'next/server'
+import {
+  checkAiQuotaAvailable,
+  checkAndConsumeAiQuota,
+  recordAiUsageTokens,
+} from '@/lib/services/aiEntitlement'
+import { checkAiClientCompatibility } from '@/lib/services/aiCompatibility'
 import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import {
@@ -41,6 +47,14 @@ const DEFAULT_USER_BURST_MAX = 8
 const DEFAULT_USER_RPM = 30
 const DEFAULT_IP_RPM = 60
 const DEFAULT_USER_CONCURRENCY = 2
+
+function scheduleBackground(task: () => Promise<unknown>) {
+  try {
+    after(() => task().catch(() => undefined))
+  } catch {
+    void task().catch(() => undefined)
+  }
+}
 
 function positiveInteger(value: string) {
   const parsed = Number(value)
@@ -102,7 +116,7 @@ export async function POST(request: Request) {
   const started = performance.now()
   const stages: { authEnded?: number; modelStarted?: number } = {}
 
-  function respond(body: { error: string } | AiTransformResult, status = 200, retryAfter?: number) {
+  function respond(body: unknown, status = 200, retryAfter?: number) {
     const finished = performance.now()
     const { authEnded, modelStarted } = stages
     const timings = [`auth;dur=${((authEnded ?? finished) - started).toFixed(2)}`]
@@ -116,6 +130,11 @@ export async function POST(request: Request) {
     })
     if (retryAfter !== undefined) headers.set('Retry-After', String(retryAfter))
     return Response.json(body, { status, headers })
+  }
+
+  const compatibility = checkAiClientCompatibility(request)
+  if (compatibility.upgradeRequired) {
+    return respond(compatibility.body, compatibility.status)
   }
 
   if (request.headers.get('sec-fetch-site')?.trim().toLowerCase() === 'cross-site') {
@@ -221,35 +240,43 @@ export async function POST(request: Request) {
   }
 
   try {
-    const rpmLimit = await consumeRateLimit(`ai:transform:rpm:${session.id}`, {
-      limit: config.userRpm,
-      windowMs: 60_000,
-    }).catch(() => null)
-    if (!rpmLimit) return respond({ error: 'AI 服务暂不可用' }, 503)
+    const [rpmLimit, ipRpmLimit, quotaCheck] = await Promise.all([
+      consumeRateLimit(`ai:transform:rpm:${session.id}`, {
+        limit: config.userRpm,
+        windowMs: 60_000,
+      }).catch(() => null),
+      clientIp
+        ? consumeRateLimit(`ai:transform:ip:${hashIp(clientIp)}`, {
+            limit: config.ipRpm,
+            windowMs: 60_000,
+          }).catch(() => null)
+        : Promise.resolve({ allowed: true, retryAfterMs: 0, count: 0 }),
+      checkAiQuotaAvailable(session.id, 'transform').catch(() => null),
+    ])
+    if (!rpmLimit || !ipRpmLimit) return respond({ error: 'AI 服务暂不可用' }, 503)
     if (!rpmLimit.allowed) {
       recordUserViolation(session.id)
       return respond({ error: '请求过于频繁，请稍后重试' }, 429, Math.ceil(rpmLimit.retryAfterMs / 1000))
     }
-
-    if (clientIp) {
-      const ipRpmLimit = await consumeRateLimit(`ai:transform:ip:${hashIp(clientIp)}`, {
-        limit: config.ipRpm,
-        windowMs: 60_000,
-      }).catch(() => null)
-      if (!ipRpmLimit) return respond({ error: 'AI 服务暂不可用' }, 503)
-      if (!ipRpmLimit.allowed) {
-        return respond({ error: '请求过于频繁，请稍后重试' }, 429, Math.ceil(ipRpmLimit.retryAfterMs / 1000))
-      }
+    if (!ipRpmLimit.allowed) {
+      return respond({ error: '请求过于频繁，请稍后重试' }, 429, Math.ceil(ipRpmLimit.retryAfterMs / 1000))
+    }
+    if (!quotaCheck) return respond({ error: 'AI 服务暂不可用' }, 503)
+    if (!quotaCheck.allowed) {
+      const resetAt = quotaCheck.body.resetAt
+      return respond(
+        quotaCheck.body,
+        quotaCheck.status,
+        resetAt ? Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000)) : undefined,
+      )
+    }
+    if (request.signal.aborted) {
+      return respond({ error: '请求已取消' }, 499)
     }
 
-    const quota = await checkAndConsumeAiQuota(session.id, 'transform').catch(() => null)
-    if (!quota) return respond({ error: 'AI 服务暂不可用' }, 503)
-    if (!quota.allowed) {
-      const resetAt = quota.body.resetAt
-      return respond(quota.body, quota.status, resetAt ? Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000)) : undefined)
+    const onUsage = (prompt: unknown, completion: unknown) => {
+      scheduleBackground(() => recordAiUsageTokens(session.id, 'transform', prompt, completion, quotaCheck.dateKey))
     }
-    const onUsage = (prompt: unknown, completion: unknown) =>
-      recordAiUsageTokens(session.id, 'transform', prompt, completion, quota.dateKey)
 
     stages.modelStarted = performance.now()
     try {
@@ -257,15 +284,29 @@ export async function POST(request: Request) {
         record.mode === 'translate'
           ? { mode: 'translate', text, targetLang: targetLang ?? DEFAULT_TRANSLATE_TARGET }
           : { mode: 'polish', text, style: style ?? DEFAULT_POLISH_STYLE },
-        { ...config, onUsage },
+        { ...config, onUsage, signal: request.signal },
       )
+      if (request.signal.aborted) {
+        return respond({ error: '请求已取消' }, 499)
+      }
       if (!transformed) {
-        await refundAiQuota(session.id, 'transform', quota.dateKey, quota.source)
         return respond({ error: 'AI 未返回有效结果，请重试' }, 502)
+      }
+      const consumed = await checkAndConsumeAiQuota(session.id, 'transform').catch(() => null)
+      if (!consumed) return respond({ error: 'AI 服务暂不可用' }, 503)
+      if (!consumed.allowed) {
+        const resetAt = consumed.body.resetAt
+        return respond(
+          consumed.body,
+          consumed.status,
+          resetAt ? Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000)) : undefined,
+        )
       }
       return respond(transformed)
     } catch {
-      await refundAiQuota(session.id, 'transform', quota.dateKey, quota.source)
+      if (request.signal.aborted) {
+        return respond({ error: '请求已取消' }, 499)
+      }
       return respond({ error: 'AI 服务暂时不可用，请稍后重试' }, 502)
     }
   } finally {

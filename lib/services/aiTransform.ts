@@ -60,9 +60,10 @@ export interface AiTransformModelConfig {
   apiKey: string
   model: string
   timeoutMs: number
-  onUsage?: (prompt: unknown, completion: unknown) => Promise<void>
+  onUsage?: (prompt: unknown, completion: unknown) => Promise<void> | void
   disableThinking?: boolean
   effort?: 'low' | 'high' | 'max'
+  signal?: AbortSignal
 }
 
 export function isAiTransformMode(value: unknown): value is AiTransformMode {
@@ -250,6 +251,14 @@ export async function transformText(
   const controller = new AbortController()
   const timeoutMs = Math.min(15_000, Math.max(config.timeoutMs, 8_000))
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
+  const onParentAbort = () => controller.abort()
+  if (config.signal) {
+    if (config.signal.aborted) {
+      clearTimeout(timeoutId)
+      throw new DOMException('Aborted', 'AbortError')
+    }
+    config.signal.addEventListener('abort', onParentAbort, { once: true })
+  }
   try {
     const response = await fetch(config.baseUrl + '/chat/completions', {
       method: 'POST',
@@ -291,5 +300,6 @@ export async function transformText(
     return parseTransformOutput(isRecord(message) ? message.content : null, input)
   } finally {
     clearTimeout(timeoutId)
+    config.signal?.removeEventListener('abort', onParentAbort)
   }
 }

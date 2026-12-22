@@ -184,83 +184,157 @@ function globalDailyCap(kind: AiKind) {
   return kind === 'predict' ? 50_000 : 5_000
 }
 
-export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Promise<QuotaResult> {
-  return prisma.$transaction(async tx => {
-    await lockAiAccount(tx, userId)
-    const now = new Date()
-    const period = aiCalendar(now)
-    const state = await snapshot(tx, userId, now)
-    const { remaining, bonus } = state.usage
-    const predict = kind === 'predict'
-    const count = predict ? 'predictCount' : 'transformCount'
-    const globalTotals = await tx.aiUsageDaily.aggregate({
+function evaluateQuotaEligibility(
+  state: Awaited<ReturnType<typeof snapshot>>,
+  globalUsed: number,
+  kind: AiKind,
+  period: ReturnType<typeof aiCalendar>,
+): { allowed: true; source: QuotaConsumeSource } | Extract<QuotaResult, { allowed: false }> {
+  const { remaining, bonus } = state.usage
+  const predict = kind === 'predict'
+  if (globalUsed >= globalDailyCap(kind)) {
+    return {
+      allowed: false,
+      status: 503,
+      body: {
+        error: '今日全站 AI 调用已达到安全预算上限，请明日再试',
+        code: 'GLOBAL_BUDGET_EXCEEDED',
+        resetAt: period.resetAt,
+      },
+    }
+  }
+  const daily = predict ? remaining.dailyPredict : remaining.dailyTransform
+  const monthly = predict ? remaining.monthlyPredict : remaining.monthlyTransform
+  const planQuota = daily > 0 && monthly > 0
+  if (planQuota) {
+    return { allowed: true, source: state.tier === 'trial' ? 'trial' : 'plan' }
+  }
+  if (bonus[kind] > 0) {
+    return { allowed: true, source: 'bonus' }
+  }
+  if (state.tier === 'free') {
+    const code = state.canClaimTrial
+      ? 'TRIAL_AVAILABLE'
+      : state.trialExpired
+        ? 'TRIAL_EXPIRED'
+        : 'SUBSCRIPTION_REQUIRED'
+    const error = state.canClaimTrial
+      ? '请先领取试用'
+      : state.trialExpired
+        ? '3 天免费体验已结束'
+        : '需要 AI 订阅'
+    return { allowed: false, status: 403, body: { error, code, canClaimTrial: state.canClaimTrial } }
+  }
+  const isTrialTotal = daily > 0 && state.tier === 'trial'
+  return {
+    allowed: false,
+    status: 429,
+    body: {
+      error: isTrialTotal ? '体验用量已用完' : daily ? '已达到 AI 总额度' : '已达到每日 AI 额度',
+      code: isTrialTotal ? 'TRIAL_EXHAUSTED' : daily ? 'MONTHLY_QUOTA_EXCEEDED' : 'DAILY_QUOTA_EXCEEDED',
+      resetAt: daily ? (state.tier === 'trial' ? state.expiresAt ?? period.monthResetAt : period.monthResetAt) : period.resetAt,
+    },
+  }
+}
+
+async function consumeQuotaInTx(tx: Tx, userId: number, kind: AiKind, now: Date): Promise<QuotaResult> {
+  await lockAiAccount(tx, userId)
+  const period = aiCalendar(now)
+  const predict = kind === 'predict'
+  const [state, globalTotals] = await Promise.all([
+    snapshot(tx, userId, now),
+    tx.aiUsageDaily.aggregate({
       where: { dateKey: period.dateKey },
       _sum: { predictCount: true, transformCount: true },
-    })
-    const globalUsed = predict ? (globalTotals._sum.predictCount ?? 0) : (globalTotals._sum.transformCount ?? 0)
-    if (globalUsed >= globalDailyCap(kind)) {
-      return {
-        allowed: false,
-        status: 503,
-        body: {
-          error: '今日全站 AI 调用已达到安全预算上限，请明日再试',
-          code: 'GLOBAL_BUDGET_EXCEEDED',
-          resetAt: period.resetAt,
-        },
-      }
-    }
-    const daily = predict ? remaining.dailyPredict : remaining.dailyTransform
-    const monthly = predict ? remaining.monthlyPredict : remaining.monthlyTransform
-    const planQuota = daily > 0 && monthly > 0
-    let source: QuotaConsumeSource = state.tier === 'trial' && planQuota ? 'trial' : 'plan'
-    if (!planQuota) {
-      if (bonus[kind] > 0) {
-        source = 'bonus'
-        const balance = predict ? 'bonusPredictBalance' : 'bonusTransformBalance'
-        const used = predict ? 'bonusPredictUsed' : 'bonusTransformUsed'
-        await tx.userSubscription.update({
-          where: { userId },
-          data: { [balance]: { decrement: 1 }, [used]: { increment: 1 } },
-        })
-      } else if (state.tier === 'free') {
-        const code = state.canClaimTrial
-          ? 'TRIAL_AVAILABLE'
-          : state.trialExpired
-            ? 'TRIAL_EXPIRED'
-            : 'SUBSCRIPTION_REQUIRED'
-        const error = state.canClaimTrial
-          ? '请先领取试用'
-          : state.trialExpired
-            ? '3 天免费体验已结束'
-            : '需要 AI 订阅'
-        return { allowed: false, status: 403, body: { error, code, canClaimTrial: state.canClaimTrial } }
-      } else {
-        const isTrialTotal = daily > 0 && state.tier === 'trial'
-        return { allowed: false, status: 429, body: {
-          error: isTrialTotal ? '体验用量已用完' : daily ? '已达到 AI 总额度' : '已达到每日 AI 额度',
-          code: isTrialTotal ? 'TRIAL_EXHAUSTED' : daily ? 'MONTHLY_QUOTA_EXCEEDED' : 'DAILY_QUOTA_EXCEEDED',
-          resetAt: daily ? (state.tier === 'trial' ? state.expiresAt ?? period.monthResetAt : period.monthResetAt) : period.resetAt,
-        } }
-      }
-    }
-    const trialCount = predict ? 'trialPredictCount' : 'trialTransformCount'
-    const { dateKey } = period
-    if (source === 'bonus') {
+    }),
+  ])
+  const globalUsed = predict ? (globalTotals._sum.predictCount ?? 0) : (globalTotals._sum.transformCount ?? 0)
+  const decision = evaluateQuotaEligibility(state, globalUsed, kind, period)
+  if (!decision.allowed) return decision
+
+  const { source } = decision
+  const count = predict ? 'predictCount' : 'transformCount'
+  const trialCount = predict ? 'trialPredictCount' : 'trialTransformCount'
+  const { dateKey } = period
+  if (source === 'bonus') {
+    const balance = predict ? 'bonusPredictBalance' : 'bonusTransformBalance'
+    const used = predict ? 'bonusPredictUsed' : 'bonusTransformUsed'
+    await Promise.all([
+      tx.userSubscription.update({
+        where: { userId },
+        data: { [balance]: { decrement: 1 }, [used]: { increment: 1 } },
+      }),
       // Ensure the daily row exists for token accounting without charging paid daily/monthly counters.
-      await tx.aiUsageDaily.upsert({
+      tx.aiUsageDaily.upsert({
         where: { userId_dateKey: { userId, dateKey } },
         create: { userId, dateKey },
         update: {},
-      })
-    } else {
-      const isTrial = source === 'trial'
-      await tx.aiUsageDaily.upsert({
-        where: { userId_dateKey: { userId, dateKey } },
-        create: { userId, dateKey, [count]: 1, ...(isTrial && { [trialCount]: 1 }) },
-        update: { [count]: { increment: 1 }, ...(isTrial && { [trialCount]: { increment: 1 } }) },
-      })
+      }),
+    ])
+  } else {
+    const isTrial = source === 'trial'
+    await tx.aiUsageDaily.upsert({
+      where: { userId_dateKey: { userId, dateKey } },
+      create: { userId, dateKey, [count]: 1, ...(isTrial && { [trialCount]: 1 }) },
+      update: { [count]: { increment: 1 }, ...(isTrial && { [trialCount]: { increment: 1 } }) },
+    })
+  }
+  return { allowed: true, dateKey, source }
+}
+
+/**
+ * Fast read-only eligibility check (no row lock or write transaction) used by
+ * two-phase prediction preparation before calling the upstream LLM.
+ */
+export async function checkAiQuotaAvailable(userId: number, kind: AiKind): Promise<QuotaResult> {
+  const now = new Date()
+  const period = aiCalendar(now)
+  const predict = kind === 'predict'
+  const [state, globalTotals] = await Promise.all([
+    snapshot(prisma, userId, now),
+    prisma.aiUsageDaily.aggregate({
+      where: { dateKey: period.dateKey },
+      _sum: { predictCount: true, transformCount: true },
+    }),
+  ])
+  const globalUsed = predict ? (globalTotals._sum.predictCount ?? 0) : (globalTotals._sum.transformCount ?? 0)
+  const decision = evaluateQuotaEligibility(state, globalUsed, kind, period)
+  if (!decision.allowed) return decision
+  return { allowed: true, dateKey: period.dateKey, source: decision.source }
+}
+
+export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Promise<QuotaResult> {
+  return prisma.$transaction(tx => consumeQuotaInTx(tx, userId, kind, new Date()))
+}
+
+export type ClaimQuotaResult =
+  | { status: 'ok'; dateKey: string; source: QuotaConsumeSource }
+  | { status: 'replay' }
+  | { status: 'denied'; result: Extract<QuotaResult, { allowed: false }> }
+
+/**
+ * Atomically marks a sealed prediction claim `jti` as single-use and deducts
+ * 1 predict quota inside the same database transaction.
+ */
+export async function claimAiPredictionQuota(userId: number, jti: string): Promise<ClaimQuotaResult> {
+  const claimKey = `ai:claim:${jti}`
+  return prisma.$transaction(async tx => {
+    const now = new Date()
+    const inserted = await tx.$queryRaw<{ key: string }[]>`
+      INSERT INTO "rate_limit_buckets" ("key", "windowStart", "count")
+      VALUES (${claimKey}, ${now}, 1)
+      ON CONFLICT ("key") DO NOTHING
+      RETURNING "key"
+    `
+    if (inserted.length === 0) {
+      return { status: 'replay' }
     }
-    return { allowed: true, dateKey, source }
+    const quota = await consumeQuotaInTx(tx, userId, 'predict', now)
+    if (!quota.allowed) {
+      await tx.$executeRaw`DELETE FROM "rate_limit_buckets" WHERE "key" = ${claimKey}`
+      return { status: 'denied', result: quota }
+    }
+    return { status: 'ok', dateKey: quota.dateKey, source: quota.source }
   })
 }
 
@@ -300,9 +374,10 @@ export async function recordAiUsageTokens(userId: number, kind: AiKind, promptTo
   const prompt = tokens(promptTokens)
   const completion = tokens(completionTokens)
   if (!prompt && !completion) return
-  await prisma.aiUsageDaily.updateMany({
-    where: { userId, dateKey },
-    data: { [`${kind}PromptTokens`]: { increment: prompt }, [`${kind}CompletionTokens`]: { increment: completion } },
+  await prisma.aiUsageDaily.upsert({
+    where: { userId_dateKey: { userId, dateKey } },
+    create: { userId, dateKey, [`${kind}PromptTokens`]: prompt, [`${kind}CompletionTokens`]: completion },
+    update: { [`${kind}PromptTokens`]: { increment: prompt }, [`${kind}CompletionTokens`]: { increment: completion } },
   }).catch(() => undefined)
 }
 

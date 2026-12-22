@@ -1,10 +1,23 @@
-import { checkAndConsumeAiQuota, recordAiUsageTokens, refundAiQuota } from '@/lib/services/aiEntitlement'
+import { randomUUID } from 'node:crypto'
+import { after } from 'next/server'
+import {
+  checkAiQuotaAvailable,
+  checkAndConsumeAiQuota,
+  recordAiUsageTokens,
+} from '@/lib/services/aiEntitlement'
+import {
+  checkAiClientCompatibility,
+  LATEST_PREDICT_PROTOCOL,
+  LEGACY_V1_DEADLINE_MS,
+  parsePredictDeadlineHeader,
+  parsePredictProtocolHeader,
+} from '@/lib/services/aiCompatibility'
 import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { predictContinuation, type PredictionComposition, type PredictionItem } from '@/lib/services/aiPredict'
+import { sealPredictionClaim } from '@/lib/services/aiPredictClaim'
 import {
   acquireUserSlot,
-  allowAbortRefund,
   checkDuplicateSpam,
   checkPreAuthIpGuard,
   checkUserBurstAndBan,
@@ -18,7 +31,7 @@ import {
   containsInvisibleOrBidiCharacters,
   isBlockedInputContext,
 } from '@/lib/services/aiPredictSafety'
-import { consumeRateLimit } from '@/lib/sharedRateLimit'
+import { consumeRateLimit, decrementRateLimit } from '@/lib/sharedRateLimit'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 
 export const runtime = 'nodejs'
@@ -30,6 +43,20 @@ const DEFAULT_USER_BURST_MAX = 8
 const DEFAULT_USER_RPM = 45
 const DEFAULT_IP_RPM = 90
 const DEFAULT_USER_CONCURRENCY = 2
+const DEFAULT_UNCLAIMED_PREPARE_LIMIT = 20
+const UNCLAIMED_PREPARE_WINDOW_MS = 5 * 60_000
+const MIN_DEADLINE_MS = 500
+const MAX_DEADLINE_MS = 10_000
+const MIN_MODEL_BUDGET_MS = 250
+const DEADLINE_HEADROOM_MS = 150
+
+function scheduleBackground(task: () => Promise<unknown>) {
+  try {
+    after(() => task().catch(() => undefined))
+  } catch {
+    void task().catch(() => undefined)
+  }
+}
 
 function positiveInteger(value: string) {
   const parsed = Number(value)
@@ -77,9 +104,16 @@ function readConfig() {
     userRpm: optionalPositiveInteger(process.env.AI_PREDICT_USER_RPM, DEFAULT_USER_RPM, 5, 600),
     ipRpm: optionalPositiveInteger(process.env.AI_PREDICT_IP_RPM, DEFAULT_IP_RPM, 10, 1200),
     userConcurrency: optionalPositiveInteger(process.env.AI_PREDICT_USER_CONCURRENCY, DEFAULT_USER_CONCURRENCY, 1, 8),
+    unclaimedPrepareLimit: optionalPositiveInteger(
+      process.env.AI_PREDICT_UNCLAIMED_LIMIT,
+      DEFAULT_UNCLAIMED_PREPARE_LIMIT,
+      4,
+      120,
+    ),
   }
 }
 
+const ALLOWED_BODY_KEYS = new Set(['context', 'composing', 'deadlineMs'])
 const ALLOWED_COMPOSING_KEYS = new Set(['input', 'candidates', 'preedit', 'selectedPrefix'])
 
 function parseOptionalComposingText(value: unknown, maxChars: number): string | undefined | null {
@@ -121,16 +155,30 @@ function parseComposing(value: unknown): PredictionComposition | null {
   }
 }
 
+function parseDeadlineMs(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null
+  return Math.min(MAX_DEADLINE_MS, Math.max(MIN_DEADLINE_MS, Math.floor(value)))
+}
+
 function hasJsonContentType(request: Request): boolean {
   const contentType = request.headers.get('content-type')?.trim().toLowerCase() ?? ''
   return contentType === 'application/json' || contentType.startsWith('application/json;')
 }
 
+type PredictResponseBody =
+  | { error: string; code?: string; minProtocol?: number; latestProtocol?: number; minClientVersion?: string }
+  | { items: PredictionItem[] }
+  | { ready: false; items: [] }
+  | { ready: true; claimToken: string; count: number }
+
 export async function POST(request: Request) {
   const started = performance.now()
   const stages: { authEnded?: number; modelStarted?: number } = {}
+  const protocolVersion = parsePredictProtocolHeader(request)
+  const useTwoPhase = protocolVersion >= 2
 
-  function respond(body: { error: string } | { items: PredictionItem[] }, status = 200, retryAfter?: number) {
+  function respond(body: PredictResponseBody, status = 200, retryAfter?: number) {
     const finished = performance.now()
     const { authEnded, modelStarted } = stages
     const timings = [`auth;dur=${((authEnded ?? finished) - started).toFixed(2)}`]
@@ -141,9 +189,16 @@ export async function POST(request: Request) {
       'Cache-Control': 'no-store, private',
       Pragma: 'no-cache',
       'X-Content-Type-Options': 'nosniff',
+      'X-KeyTao-Predict-Latest-Protocol': String(LATEST_PREDICT_PROTOCOL),
     })
+    if (!useTwoPhase) headers.set('X-KeyTao-Upgrade-Recommended', '1')
     if (retryAfter !== undefined) headers.set('Retry-After', String(retryAfter))
     return Response.json(body, { status, headers })
+  }
+
+  const compatibility = checkAiClientCompatibility(request, { predictProtocol: protocolVersion })
+  if (compatibility.upgradeRequired) {
+    return respond(compatibility.body, compatibility.status)
   }
 
   // Pre-auth header & IP flood protection (rejects abuse before touching JWT/DB).
@@ -194,15 +249,19 @@ export async function POST(request: Request) {
     if (error instanceof RequestBodyTooLargeError) return respond({ error: error.message }, error.status)
     return respond({ error: '请求格式错误' }, 400)
   }
-  if (!body || typeof body !== 'object' || !('context' in body)
-      || Object.keys(body).some(key => key !== 'context' && key !== 'composing')
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !('context' in body)
+      || Object.keys(body).some(key => !ALLOWED_BODY_KEYS.has(key))
       || typeof body.context !== 'string'
       || containsControlCharacters(body.context)
       || containsInvisibleOrBidiCharacters(body.context)
       || !body.context.isWellFormed()) return respond({ error: '请求格式错误' }, 400)
-  const composing = 'composing' in body ? parseComposing(body.composing) : undefined
-  const context = body.context.trim()
-  if (composing === null || (!composing && !context) || [...context].length > 64) {
+  const record = body as Record<string, unknown>
+  const composing = 'composing' in record ? parseComposing(record.composing) : undefined
+  const headerDeadlineMs = parsePredictDeadlineHeader(request)
+  const bodyDeadlineMs = 'deadlineMs' in record ? parseDeadlineMs(record.deadlineMs) : undefined
+  const deadlineMs = headerDeadlineMs !== undefined ? headerDeadlineMs : bodyDeadlineMs
+  const context = (record.context as string).trim()
+  if (composing === null || deadlineMs === null || (!composing && !context) || [...context].length > 64) {
     return respond({ error: '请求格式错误' }, 400)
   }
 
@@ -220,7 +279,7 @@ export async function POST(request: Request) {
 
   // Content safety & prompt-injection pre-screening: short-circuit cleanly with empty list.
   if (isBlockedInputContext(context, composing?.candidates)) {
-    return respond({ items: [] })
+    return respond(useTwoPhase ? { ready: false, items: [] } : { items: [] })
   }
 
   // Cap concurrent in-flight model calls per user before touching DB quota or upstream.
@@ -229,67 +288,217 @@ export async function POST(request: Request) {
   }
 
   try {
-    // Shared distributed rate limits: per-minute user/IP RPM first, then daily cap.
-    const rpmLimit = await consumeRateLimit(`ai:predict:rpm:${session.id}`, {
-      limit: config.userRpm,
-      windowMs: 60_000,
-    }).catch(() => null)
-    if (!rpmLimit) return respond({ error: '预测服务暂不可用' }, 503)
-    if (!rpmLimit.allowed) {
-      recordUserViolation(session.id)
-      return respond({ error: '请求过于频繁，请稍后重试' }, 429, Math.ceil(rpmLimit.retryAfterMs / 1000))
-    }
+    const unclaimedKey = `ai:predict:unclaimed:${session.id}`
 
-    if (clientIp) {
-      const ipRpmLimit = await consumeRateLimit(`ai:predict:ip:${hashIp(clientIp)}`, {
-        limit: config.ipRpm,
-        windowMs: 60_000,
-      }).catch(() => null)
-      if (!ipRpmLimit) return respond({ error: '预测服务暂不可用' }, 503)
+    if (useTwoPhase) {
+      // Protocol v2 (Prepare): run RPM, IP RPM, unclaimed-prepare anti-abuse cap,
+      // and read-only quota eligibility check in parallel so DB latency stays ~1 RTT.
+      const [rpmLimit, ipRpmLimit, unclaimedLimit, quota] = await Promise.all([
+        consumeRateLimit(`ai:predict:rpm:${session.id}`, {
+          limit: config.userRpm,
+          windowMs: 60_000,
+        }).catch(() => null),
+        clientIp
+          ? consumeRateLimit(`ai:predict:ip:${hashIp(clientIp)}`, {
+              limit: config.ipRpm,
+              windowMs: 60_000,
+            }).catch(() => null)
+          : Promise.resolve({ allowed: true, retryAfterMs: 0, count: 0 }),
+        consumeRateLimit(unclaimedKey, {
+          limit: config.unclaimedPrepareLimit,
+          windowMs: UNCLAIMED_PREPARE_WINDOW_MS,
+        }).catch(() => null),
+        checkAiQuotaAvailable(session.id, 'predict').catch(() => null),
+      ])
+
+      if (!rpmLimit || !ipRpmLimit || !unclaimedLimit) {
+        return respond({ error: '预测服务暂不可用' }, 503)
+      }
+      if (!rpmLimit.allowed) {
+        recordUserViolation(session.id)
+        scheduleBackground(() => decrementRateLimit(unclaimedKey))
+        return respond({ error: '请求过于频繁，请稍后重试' }, 429, Math.ceil(rpmLimit.retryAfterMs / 1000))
+      }
       if (!ipRpmLimit.allowed) {
+        scheduleBackground(() => decrementRateLimit(unclaimedKey))
         return respond({ error: '请求过于频繁，请稍后重试' }, 429, Math.ceil(ipRpmLimit.retryAfterMs / 1000))
+      }
+      if (!unclaimedLimit.allowed) {
+        recordUserViolation(session.id)
+        return respond({ error: '请求过于频繁，请稍后重试' }, 429, Math.ceil(unclaimedLimit.retryAfterMs / 1000))
+      }
+      if (!quota) {
+        scheduleBackground(() => decrementRateLimit(unclaimedKey))
+        return respond({ error: 'AI 服务暂不可用' }, 503)
+      }
+      if (!quota.allowed) {
+        scheduleBackground(() => decrementRateLimit(unclaimedKey))
+        const resetAt = quota.body.resetAt
+        return respond(
+          quota.body,
+          quota.status,
+          resetAt ? Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000)) : undefined,
+        )
+      }
+
+      const remainingBudgetMs = deadlineMs !== undefined
+        ? Math.floor(deadlineMs - (performance.now() - started) - DEADLINE_HEADROOM_MS)
+        : config.timeoutMs
+      if (request.signal.aborted || remainingBudgetMs < MIN_MODEL_BUDGET_MS) {
+        scheduleBackground(() => decrementRateLimit(unclaimedKey))
+        return respond({ ready: false, items: [] }, 499)
+      }
+
+      const onUsage = async (prompt: unknown, completion: unknown) => {
+        scheduleBackground(() => recordAiUsageTokens(session.id, 'predict', prompt, completion, quota.dateKey))
+      }
+      stages.modelStarted = performance.now()
+      try {
+        const items = await predictContinuation(
+          context,
+          {
+            ...config,
+            timeoutMs: Math.min(config.timeoutMs, remainingBudgetMs),
+            onUsage,
+            signal: request.signal,
+          },
+          composing,
+        )
+        if (request.signal.aborted) {
+          return respond({ ready: false, items: [] }, 499)
+        }
+        if (items.length === 0) {
+          scheduleBackground(() => decrementRateLimit(unclaimedKey))
+          return respond({ ready: false, items: [] })
+        }
+        if (deadlineMs !== undefined && performance.now() - started >= deadlineMs) {
+          // Missed the client's display window; do not even issue a claim token.
+          scheduleBackground(() => decrementRateLimit(unclaimedKey))
+          return respond({ ready: false, items: [] }, 499)
+        }
+        const claimToken = sealPredictionClaim({
+          userId: session.id,
+          jti: randomUUID(),
+          items,
+        })
+        return respond({ ready: true, claimToken, count: items.length })
+      } catch {
+        if (request.signal.aborted) {
+          return respond({ ready: false, items: [] }, 499)
+        }
+        scheduleBackground(() => decrementRateLimit(unclaimedKey))
+        return respond({ ready: false, items: [] }, 502)
       }
     }
 
-    if (request.signal.aborted) {
+    // Legacy Protocol v1 (backward-compatible zero-false-charge mode):
+    // 1. Apply a conservative default deadline (2.6s) inside legacy clients' 3s timeout.
+    // 2. Check RPM, IP RPM, abandoned-prepare anti-abuse cap, and read-only quota in parallel.
+    // 3. Only charge quota AFTER non-empty items succeed within the delivery window;
+    //    any timeout, upstream failure, empty output, or abort charges strictly 0 credits.
+    const [rpmLimit, ipRpmLimit, unclaimedLimit, quotaCheck] = await Promise.all([
+      consumeRateLimit(`ai:predict:rpm:${session.id}`, {
+        limit: config.userRpm,
+        windowMs: 60_000,
+      }).catch(() => null),
+      clientIp
+        ? consumeRateLimit(`ai:predict:ip:${hashIp(clientIp)}`, {
+            limit: config.ipRpm,
+            windowMs: 60_000,
+          }).catch(() => null)
+        : Promise.resolve({ allowed: true, retryAfterMs: 0, count: 0 }),
+      consumeRateLimit(unclaimedKey, {
+        limit: config.unclaimedPrepareLimit,
+        windowMs: UNCLAIMED_PREPARE_WINDOW_MS,
+      }).catch(() => null),
+      checkAiQuotaAvailable(session.id, 'predict').catch(() => null),
+    ])
+    if (!rpmLimit || !ipRpmLimit || !unclaimedLimit) {
+      return respond({ error: '预测服务暂不可用' }, 503)
+    }
+    if (!rpmLimit.allowed) {
+      recordUserViolation(session.id)
+      scheduleBackground(() => decrementRateLimit(unclaimedKey))
+      return respond({ error: '请求过于频繁，请稍后重试' }, 429, Math.ceil(rpmLimit.retryAfterMs / 1000))
+    }
+    if (!ipRpmLimit.allowed) {
+      scheduleBackground(() => decrementRateLimit(unclaimedKey))
+      return respond({ error: '请求过于频繁，请稍后重试' }, 429, Math.ceil(ipRpmLimit.retryAfterMs / 1000))
+    }
+    if (!unclaimedLimit.allowed) {
+      recordUserViolation(session.id)
+      return respond({ error: '请求过于频繁，请稍后重试' }, 429, Math.ceil(unclaimedLimit.retryAfterMs / 1000))
+    }
+    if (!quotaCheck) {
+      scheduleBackground(() => decrementRateLimit(unclaimedKey))
+      return respond({ error: 'AI 服务暂不可用' }, 503)
+    }
+    if (!quotaCheck.allowed) {
+      scheduleBackground(() => decrementRateLimit(unclaimedKey))
+      const resetAt = quotaCheck.body.resetAt
+      return respond(
+        quotaCheck.body,
+        quotaCheck.status,
+        resetAt ? Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000)) : undefined,
+      )
+    }
+
+    const effectiveLegacyDeadlineMs = deadlineMs ?? Math.max(LEGACY_V1_DEADLINE_MS, config.timeoutMs + DEADLINE_HEADROOM_MS)
+    const remainingBudgetMs = deadlineMs !== undefined
+      ? Math.floor(deadlineMs - (performance.now() - started) - DEADLINE_HEADROOM_MS)
+      : config.timeoutMs
+    if (request.signal.aborted || remainingBudgetMs < MIN_MODEL_BUDGET_MS) {
+      if (!request.signal.aborted) {
+        scheduleBackground(() => decrementRateLimit(unclaimedKey))
+      }
       return respond({ items: [] }, 499)
     }
 
-    const quota = await checkAndConsumeAiQuota(session.id, 'predict').catch(() => null)
-    if (!quota) return respond({ error: 'AI 服务暂不可用' }, 503)
-    if (!quota.allowed) {
-      const resetAt = quota.body.resetAt
-      return respond(quota.body, quota.status, resetAt ? Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000)) : undefined)
+    const onUsage = async (prompt: unknown, completion: unknown) => {
+      scheduleBackground(() => recordAiUsageTokens(session.id, 'predict', prompt, completion, quotaCheck.dateKey))
     }
-    const onUsage = (prompt: unknown, completion: unknown) =>
-      recordAiUsageTokens(session.id, 'predict', prompt, completion, quota.dateKey)
 
     stages.modelStarted = performance.now()
     try {
       const items = await predictContinuation(
         context,
-        { ...config, onUsage, signal: request.signal },
+        {
+          ...config,
+          timeoutMs: Math.min(config.timeoutMs, remainingBudgetMs),
+          onUsage,
+          signal: request.signal,
+        },
         composing,
       )
       if (request.signal.aborted) {
-        if (allowAbortRefund(session.id)) {
-          await refundAiQuota(session.id, 'predict', quota.dateKey, quota.source)
-        }
         return respond({ items: [] }, 499)
       }
       if (items.length === 0) {
-        await refundAiQuota(session.id, 'predict', quota.dateKey, quota.source)
+        scheduleBackground(() => decrementRateLimit(unclaimedKey))
         return respond({ items: [] })
+      }
+      if (performance.now() - started >= effectiveLegacyDeadlineMs) {
+        // Missed legacy client's 3s window; never charge for an unseen prediction.
+        scheduleBackground(() => decrementRateLimit(unclaimedKey))
+        return respond({ items: [] }, 499)
+      }
+      const consumed = await checkAndConsumeAiQuota(session.id, 'predict').catch(() => null)
+      scheduleBackground(() => decrementRateLimit(unclaimedKey))
+      if (!consumed) return respond({ error: 'AI 服务暂不可用' }, 503)
+      if (!consumed.allowed) {
+        const resetAt = consumed.body.resetAt
+        return respond(
+          consumed.body,
+          consumed.status,
+          resetAt ? Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000)) : undefined,
+        )
       }
       return respond({ items })
     } catch {
       if (request.signal.aborted) {
-        if (allowAbortRefund(session.id)) {
-          await refundAiQuota(session.id, 'predict', quota.dateKey, quota.source)
-        }
         return respond({ items: [] }, 499)
       }
-      await refundAiQuota(session.id, 'predict', quota.dateKey, quota.source)
+      scheduleBackground(() => decrementRateLimit(unclaimedKey))
       return respond({ items: [] }, 502)
     }
   } finally {

@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getSession, consumeRateLimit, checkAndConsumeAiQuota, recordAiUsageTokens, refundAiQuota } = vi.hoisted(() => ({
+const { getSession, consumeRateLimit, checkAiQuotaAvailable, checkAndConsumeAiQuota, recordAiUsageTokens } = vi.hoisted(() => ({
   getSession: vi.fn(),
+  checkAiQuotaAvailable: vi.fn(),
   checkAndConsumeAiQuota: vi.fn(),
   recordAiUsageTokens: vi.fn(),
-  refundAiQuota: vi.fn(),
   consumeRateLimit: vi.fn<typeof import('@/lib/sharedRateLimit').consumeRateLimit>(),
 }))
 vi.mock('@/lib/auth', async importOriginal => ({
@@ -13,7 +13,7 @@ vi.mock('@/lib/auth', async importOriginal => ({
   getSession,
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: {} }))
-vi.mock('@/lib/services/aiEntitlement', () => ({ checkAndConsumeAiQuota, recordAiUsageTokens, refundAiQuota }))
+vi.mock('@/lib/services/aiEntitlement', () => ({ checkAiQuotaAvailable, checkAndConsumeAiQuota, recordAiUsageTokens }))
 vi.mock('@/lib/sharedRateLimit', () => ({ consumeRateLimit }))
 
 const env = {
@@ -48,7 +48,8 @@ function completion(content: string) {
 
 beforeEach(async () => {
   vi.resetModules()
-  checkAndConsumeAiQuota.mockReset().mockResolvedValue({ allowed: true, dateKey: '2026-12-06' })
+  checkAiQuotaAvailable.mockReset().mockResolvedValue({ allowed: true, dateKey: '2026-12-06', source: 'plan' })
+  checkAndConsumeAiQuota.mockReset().mockResolvedValue({ allowed: true, dateKey: '2026-12-06', source: 'plan' })
   recordAiUsageTokens.mockReset().mockResolvedValue(undefined)
   getSession.mockReset().mockResolvedValue({ id: 7, name: 'test-user' })
   consumeRateLimit.mockReset().mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
@@ -105,7 +106,7 @@ describe('POST /api/ai/transform', () => {
     [429, 'DAILY_QUOTA_EXCEEDED'], [429, 'MONTHLY_QUOTA_EXCEEDED'],
   ])('returns %s with %s from entitlement', async (status, code) => {
     const resetAt = new Date(Date.now() + 60_000)
-    checkAndConsumeAiQuota.mockResolvedValueOnce({
+    checkAiQuotaAvailable.mockResolvedValueOnce({
       allowed: false, status, body: { error: '额度受限', code, ...(status === 429 && { resetAt }) },
     })
     const response = await post(makeRequest({ mode: 'polish', text: '你好' }))
@@ -113,7 +114,8 @@ describe('POST /api/ai/transform', () => {
     expect(await response.json()).toEqual({
       error: '额度受限', code, ...(status === 429 && { resetAt: resetAt.toISOString() }),
     })
-    expect(checkAndConsumeAiQuota).toHaveBeenCalledWith(7, 'transform')
+    expect(checkAiQuotaAvailable).toHaveBeenCalledWith(7, 'transform')
+    expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
     expect(upstream).not.toHaveBeenCalled()
   })
 
@@ -169,11 +171,26 @@ describe('POST /api/ai/transform', () => {
     expect(upstream).not.toHaveBeenCalled()
   })
 
-  it('returns 502 when upstream fails or returns NONE', async () => {
+  it('returns 502 without charging quota when upstream fails or returns NONE', async () => {
     upstream.mockResolvedValueOnce(completion('NONE'))
     expect((await post(makeRequest({ mode: 'polish', text: '今天状态不错' }))).status).toBe(502)
 
     upstream.mockResolvedValueOnce(new Response('error', { status: 500 }))
     expect((await post(makeRequest({ mode: 'polish', text: '今天状态不错' }))).status).toBe(502)
+    expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
+  })
+
+  it('returns 426 UPGRADE_REQUIRED when client version is below AI_MIN_CLIENT_VERSION', async () => {
+    vi.stubEnv('AI_MIN_CLIENT_VERSION', '3.1.0')
+    const response = await post(makeRequest({ mode: 'polish', text: '测试升级提示' }, {
+      'X-KeyTao-Client-Version': '3.0.4',
+    }))
+    expect(response.status).toBe(426)
+    expect(await response.json()).toMatchObject({
+      code: 'UPGRADE_REQUIRED',
+      minClientVersion: '3.1.0',
+    })
+    expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
+    expect(upstream).not.toHaveBeenCalled()
   })
 })

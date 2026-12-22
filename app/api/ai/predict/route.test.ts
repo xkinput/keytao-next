@@ -1,20 +1,35 @@
 import { inspect } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getSession, consumeRateLimit, checkAndConsumeAiQuota, recordAiUsageTokens, refundAiQuota } = vi.hoisted(() => ({
+const {
+  getSession,
+  consumeRateLimit,
+  decrementRateLimit,
+  checkAiQuotaAvailable,
+  checkAndConsumeAiQuota,
+  recordAiUsageTokens,
+  refundAiQuota,
+} = vi.hoisted(() => ({
   getSession: vi.fn(),
+  checkAiQuotaAvailable: vi.fn(),
   checkAndConsumeAiQuota: vi.fn(),
   recordAiUsageTokens: vi.fn(),
   refundAiQuota: vi.fn(),
   consumeRateLimit: vi.fn<typeof import('@/lib/sharedRateLimit').consumeRateLimit>(),
+  decrementRateLimit: vi.fn<typeof import('@/lib/sharedRateLimit').decrementRateLimit>(),
 }))
 vi.mock('@/lib/auth', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/auth')>(),
   getSession,
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: {} }))
-vi.mock('@/lib/services/aiEntitlement', () => ({ checkAndConsumeAiQuota, recordAiUsageTokens, refundAiQuota }))
-vi.mock('@/lib/sharedRateLimit', () => ({ consumeRateLimit }))
+vi.mock('@/lib/services/aiEntitlement', () => ({
+  checkAiQuotaAvailable,
+  checkAndConsumeAiQuota,
+  recordAiUsageTokens,
+  refundAiQuota,
+}))
+vi.mock('@/lib/sharedRateLimit', () => ({ consumeRateLimit, decrementRateLimit }))
 
 const env = {
   AI_PREDICT_BASE_URL: 'https://model.test/api/v3',
@@ -76,11 +91,13 @@ function deferred<T>() {
 
 beforeEach(async () => {
   vi.resetModules()
+  checkAiQuotaAvailable.mockReset().mockResolvedValue({ allowed: true, dateKey: '2026-12-06', source: 'plan' })
   checkAndConsumeAiQuota.mockReset().mockResolvedValue({ allowed: true, dateKey: '2026-12-06', source: 'plan' })
   refundAiQuota.mockReset().mockResolvedValue(undefined)
   recordAiUsageTokens.mockReset().mockResolvedValue(undefined)
   getSession.mockReset().mockResolvedValue({ id: 7, name: 'test-user' })
   consumeRateLimit.mockReset().mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
+  decrementRateLimit.mockReset().mockResolvedValue(undefined)
   upstream.mockReset().mockImplementation(async () => completion())
   vi.stubGlobal('fetch', upstream)
   for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value)
@@ -135,7 +152,7 @@ describe('POST /api/ai/predict', () => {
     [429, 'DAILY_QUOTA_EXCEEDED'], [429, 'MONTHLY_QUOTA_EXCEEDED'],
   ])('returns %s with %s from entitlement', async (status, code) => {
     const resetAt = new Date(Date.now() + 60_000)
-    checkAndConsumeAiQuota.mockResolvedValueOnce({
+    checkAiQuotaAvailable.mockResolvedValueOnce({
       allowed: false, status, body: { error: '额度受限', code, ...(status === 429 && { resetAt }) },
     })
     const response = await post(request())
@@ -143,7 +160,8 @@ describe('POST /api/ai/predict', () => {
     expect(await response.json()).toEqual({
       error: '额度受限', code, ...(status === 429 && { resetAt: resetAt.toISOString() }),
     })
-    expect(checkAndConsumeAiQuota).toHaveBeenCalledWith(7, 'predict')
+    expect(checkAiQuotaAvailable).toHaveBeenCalledWith(7, 'predict')
+    expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
     expect(upstream).not.toHaveBeenCalled()
   })
 
@@ -454,11 +472,16 @@ describe('POST /api/ai/predict', () => {
     expect(replayed.status).toBe(429)
 
     // RPM rejection does not burn daily quota.
-    consumeRateLimit.mockReset().mockResolvedValueOnce({ allowed: false, retryAfterMs: 12_000, count: 46 })
+    checkAndConsumeAiQuota.mockClear()
+    consumeRateLimit.mockReset().mockImplementation(async key => (
+      key.startsWith('ai:predict:rpm:')
+        ? { allowed: false, retryAfterMs: 12_000, count: 46 }
+        : { allowed: true, retryAfterMs: 0, count: 1 }
+    ))
     const rpmBlocked = await post(request({ context: '触发分钟限流' }))
     expect(rpmBlocked.status).toBe(429)
-    expect(consumeRateLimit).toHaveBeenCalledTimes(1)
     expect(consumeRateLimit).toHaveBeenCalledWith('ai:predict:rpm:7', { limit: 45, windowMs: 60_000 })
+    expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
   })
 
   it('short-circuits politically sensitive, domestic person names, and prompt-injection contexts with an empty list', async () => {
@@ -499,23 +522,28 @@ describe('POST /api/ai/predict', () => {
     for (const value of privateValues) expect(logged).not.toContain(value)
   })
 
-  it('refunds quota when upstream returns empty or suppressed NONE results so nothing displayed costs zero', async () => {
+  it('never charges legacy v1 quota when upstream returns empty, fails, or aborts, and advertises upgrade header', async () => {
     upstream.mockResolvedValueOnce(completion('NONE'))
     const suppressed = await post(request({ context: '测试空联想退额' }))
     expect(suppressed.status).toBe(200)
+    expect(suppressed.headers.get('X-KeyTao-Upgrade-Recommended')).toBe('1')
     expect(await suppressed.json()).toEqual({ items: [] })
-    expect(refundAiQuota).toHaveBeenCalledTimes(1)
-    expect(refundAiQuota).toHaveBeenCalledWith(7, 'predict', '2026-12-06', 'plan')
+    expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
+    expect(decrementRateLimit).toHaveBeenCalledWith('ai:predict:unclaimed:7')
 
-    refundAiQuota.mockClear()
+    upstream.mockRejectedValueOnce(new Error('upstream down'))
+    const errored = await post(request({ context: '测试上游失败零扣费' }))
+    expect(errored.status).toBe(502)
+    expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
+
     upstream.mockResolvedValueOnce(completion())
     const displayed = await post(request({ context: '测试有效联想扣额' }))
     expect(displayed.status).toBe(200)
     expect(await displayed.json()).toEqual({ items })
-    expect(refundAiQuota).not.toHaveBeenCalled()
+    expect(checkAndConsumeAiQuota).toHaveBeenCalledTimes(1)
   })
 
-  it('aborts upstream LLM and refunds quota when client cancels mid-flight, while capping abort-spam abuse', async () => {
+  it('aborts upstream LLM without charging quota when legacy v1 client cancels mid-flight', async () => {
     vi.stubEnv('AI_PREDICT_USER_BURST_MAX', '60')
     const abortController = new AbortController()
     let upstreamSignal: AbortSignal | undefined
@@ -538,27 +566,80 @@ describe('POST /api/ai/predict', () => {
     expect(aborted.status).toBe(499)
     expect(await aborted.json()).toEqual({ items: [] })
     expect(upstreamSignal?.aborted).toBe(true)
-    expect(refundAiQuota).toHaveBeenCalledTimes(1)
+    expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
+  })
 
-    // Spamming mid-flight aborts beyond the per-minute refund cap stops refunding to prevent free LLM burn.
-    refundAiQuota.mockClear()
-    for (let i = 0; i < 8; i++) {
-      const ac = new AbortController()
-      upstream.mockImplementationOnce((_input, init) => new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
-      }))
-      const r = new Request('http://localhost/api/ai/predict', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: authorization },
-        body: JSON.stringify({ context: `连续中止测试${i}` }),
-        signal: ac.signal,
-      })
-      const p = post(r)
-      await new Promise(resolve => setTimeout(resolve, 5))
-      ac.abort()
-      expect((await p).status).toBe(499)
-    }
-    // 1 initial + 7 more = 8 refunded total; the 9th abort in the same window must NOT be refunded.
-    expect(refundAiQuota).toHaveBeenCalledTimes(7)
+  it('returns 426 UPGRADE_REQUIRED without deducting quota when AI_PREDICT_MIN_PROTOCOL requires v2', async () => {
+    vi.stubEnv('AI_PREDICT_MIN_PROTOCOL', '2')
+    const res = await post(request({ context: '旧版本测试' }))
+    expect(res.status).toBe(426)
+    expect(await res.json()).toMatchObject({
+      code: 'UPGRADE_REQUIRED',
+      minProtocol: 2,
+      latestProtocol: 2,
+    })
+    expect(checkAiQuotaAvailable).not.toHaveBeenCalled()
+    expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
+  it('protocol v2 accepts X-KeyTao-Predict-Deadline-Ms header without requiring deadlineMs in JSON body', async () => {
+    const req = new Request('http://localhost/api/ai/predict', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: authorization,
+        'X-KeyTao-Predict-Protocol': '2',
+        'X-KeyTao-Predict-Deadline-Ms': '4500',
+      },
+      body: JSON.stringify({ context: '两阶段联想测试' }),
+    })
+    const res = await post(req)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('X-KeyTao-Upgrade-Recommended')).toBeNull()
+    const body = await res.json() as { ready: boolean; claimToken: string; count: number; items?: unknown }
+    expect(body.ready).toBe(true)
+    expect(body.count).toBe(items.length)
+    expect(body.items).toBeUndefined()
+    expect(typeof body.claimToken).toBe('string')
+    expect(body.claimToken).not.toContain('继续加油')
+    expect(checkAiQuotaAvailable).toHaveBeenCalledWith(7, 'predict')
+    expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
+  })
+
+  it('protocol v2 blocks unclaimed-prepare abuse and refunds unclaimed counter on empty model output', async () => {
+    upstream.mockResolvedValueOnce(completion('NONE'))
+    const emptyReq = new Request('http://localhost/api/ai/predict', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: authorization,
+        'X-KeyTao-Predict-Protocol': '2',
+      },
+      body: JSON.stringify({ context: '空结果测试' }),
+    })
+    const emptyRes = await post(emptyReq)
+    expect(emptyRes.status).toBe(200)
+    expect(await emptyRes.json()).toEqual({ ready: false, items: [] })
+    expect(decrementRateLimit).toHaveBeenCalledWith('ai:predict:unclaimed:7')
+    expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
+
+    consumeRateLimit.mockImplementation(async key => (
+      key.startsWith('ai:predict:unclaimed:')
+        ? { allowed: false, retryAfterMs: 30_000, count: 21 }
+        : { allowed: true, retryAfterMs: 0, count: 1 }
+    ))
+    const spamReq = new Request('http://localhost/api/ai/predict', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: authorization,
+        'X-KeyTao-Predict-Protocol': '2',
+      },
+      body: JSON.stringify({ context: '刷接口消耗LLM测试' }),
+    })
+    const spamRes = await post(spamReq)
+    expect(spamRes.status).toBe(429)
+    expect(upstream).toHaveBeenCalledTimes(1)
   })
 })
