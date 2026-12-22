@@ -3,6 +3,7 @@ import { after } from 'next/server'
 import {
   checkAiQuotaAvailable,
   checkAndConsumeAiQuota,
+  claimAiPredictionQuota,
   recordAiUsageTokens,
 } from '@/lib/services/aiEntitlement'
 import {
@@ -15,7 +16,7 @@ import {
 import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { predictContinuation, type PredictionComposition, type PredictionItem } from '@/lib/services/aiPredict'
-import { sealPredictionClaim } from '@/lib/services/aiPredictClaim'
+import { openPredictionClaim, sealPredictionClaim } from '@/lib/services/aiPredictClaim'
 import {
   acquireUserSlot,
   checkDuplicateSpam,
@@ -244,12 +245,57 @@ export async function POST(request: Request) {
   if (!config) return respond({ error: 'not_found' }, 404)
   let body: unknown
   try {
-    body = await readLimitedJson(request, 2 * 1024)
+    body = await readLimitedJson(request, 20 * 1024)
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) return respond({ error: error.message }, error.status)
     return respond({ error: '请求格式错误' }, 400)
   }
-  if (!body || typeof body !== 'object' || Array.isArray(body) || !('context' in body)
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return respond({ error: '请求格式错误' }, 400)
+  }
+
+  // Protocol v2 inline claim on the same endpoint (shares the warm Lambda & DB pool with Phase 1).
+  if (
+    useTwoPhase
+    && 'claimToken' in body
+    && Object.keys(body).length === 1
+    && typeof (body as Record<string, unknown>).claimToken === 'string'
+  ) {
+    const claimToken = (body as { claimToken: string }).claimToken.trim()
+    const opened = openPredictionClaim(claimToken, session.id)
+    if (!opened) {
+      return respond({ error: 'claim_expired', items: [] } as PredictResponseBody, 410)
+    }
+    if (request.signal.aborted) {
+      return respond({ items: [] }, 499)
+    }
+    const claimed = await claimAiPredictionQuota(session.id, opened.jti).catch(error => {
+      console.error('[ai/predict] inline claim failed:', error instanceof Error ? error.message : String(error))
+      return null
+    })
+    if (!claimed) {
+      return respond({ error: 'AI 服务暂不可用' }, 503)
+    }
+    if (claimed.status === 'replay') {
+      recordUserViolation(session.id)
+      return respond({ error: 'claim_used' }, 409)
+    }
+    if (claimed.status === 'denied') {
+      const resetAt = claimed.result.body.resetAt
+      return respond(
+        claimed.result.body,
+        claimed.result.status,
+        resetAt ? Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000)) : undefined,
+      )
+    }
+    scheduleBackground(() => decrementRateLimit(`ai:predict:unclaimed:${session.id}`))
+    return respond({ items: opened.items })
+  }
+
+  if (Buffer.byteLength(JSON.stringify(body), 'utf8') > 2 * 1024) {
+    return respond({ error: '请求体过大' }, 413)
+  }
+  if (!('context' in body)
       || Object.keys(body).some(key => !ALLOWED_BODY_KEYS.has(key))
       || typeof body.context !== 'string'
       || containsControlCharacters(body.context)

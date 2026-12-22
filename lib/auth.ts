@@ -202,6 +202,20 @@ export async function verifyToken(
   } catch (error) {
     if (error instanceof ReauthRequiredError) throw error
     if (error instanceof errors.JOSEError) return null
+    const err = error as { name?: string; message?: string; code?: string; cause?: { name?: string; message?: string; code?: string; errno?: unknown; syscall?: string; address?: string; port?: number } }
+    console.error('[auth/verifyToken] DB error:', JSON.stringify({
+      name: err?.name,
+      code: err?.code,
+      message: err?.message?.slice(0, 200),
+      cause: err?.cause ? {
+        name: err.cause.name,
+        code: err.cause.code,
+        syscall: err.cause.syscall,
+        address: err.cause.address,
+        port: err.cause.port,
+        message: err.cause.message?.slice(0, 200),
+      } : undefined,
+    }))
     throw new AuthInfrastructureError('Authentication unavailable', { cause: error })
   }
 }

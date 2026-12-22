@@ -7,12 +7,14 @@ const {
   decrementRateLimit,
   checkAiQuotaAvailable,
   checkAndConsumeAiQuota,
+  claimAiPredictionQuota,
   recordAiUsageTokens,
   refundAiQuota,
 } = vi.hoisted(() => ({
   getSession: vi.fn(),
   checkAiQuotaAvailable: vi.fn(),
   checkAndConsumeAiQuota: vi.fn(),
+  claimAiPredictionQuota: vi.fn(),
   recordAiUsageTokens: vi.fn(),
   refundAiQuota: vi.fn(),
   consumeRateLimit: vi.fn<typeof import('@/lib/sharedRateLimit').consumeRateLimit>(),
@@ -26,6 +28,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {} }))
 vi.mock('@/lib/services/aiEntitlement', () => ({
   checkAiQuotaAvailable,
   checkAndConsumeAiQuota,
+  claimAiPredictionQuota,
   recordAiUsageTokens,
   refundAiQuota,
 }))
