@@ -1,12 +1,30 @@
 'use client'
 
-import { Card, CardBody, CardHeader, Spinner } from '@/lib/heroui-compat'
+import { Card, CardBody, CardHeader, Chip, Spinner } from '@/lib/heroui-compat'
 import { useAPI } from '@/lib/hooks/useSWR'
 import { getPhraseTypeLabel, type PhraseType } from '@/lib/constants/phraseTypes'
 import BatchStatusSummary from '@/app/components/BatchStatusSummary'
 import { summarizeBatchStatuses } from '@/lib/batchPublished'
 import type { BatchDisplayStatus } from '@/lib/constants/adminBatchStatus'
 import Link from 'next/link'
+
+interface AdoptionSummary {
+  wordCommits: number
+  spaceWordCommits: number
+  tabWordCommits: number
+  aiShownCount: number
+  aiAcceptedCount: number
+  aiAcceptedTabCount: number
+  aiAcceptedSpaceCount: number
+  aiAcceptedOtherCount: number
+  aiCorrectionShownCount: number
+  aiCorrectionAcceptedCount: number
+  adoptionRate: number | null
+  correctionAdoptionRate: number | null
+  aiContributionRate: number | null
+  qualityLevel: 'insufficient_data' | 'excellent' | 'good' | 'needs_tuning'
+  qualityLabel: string
+}
 
 interface Stats {
   totalPhrases: number
@@ -22,6 +40,27 @@ interface Stats {
   recentStats: {
     submittedBatches: number
     approvedBatches: number
+  }
+  aiQuality?: {
+    today: AdoptionSummary
+    last7Days: AdoptionSummary
+    last30Days: AdoptionSummary
+    total: AdoptionSummary
+    activeReportingUsers30d: number
+  }
+}
+
+function formatPct(rate: number | null | undefined) {
+  if (rate === null || rate === undefined) return '—'
+  return `${(rate * 100).toFixed(1)}%`
+}
+
+function qualityColor(level?: AdoptionSummary['qualityLevel']): 'success' | 'primary' | 'danger' | 'default' {
+  switch (level) {
+    case 'excellent': return 'success'
+    case 'good': return 'primary'
+    case 'needs_tuning': return 'danger'
+    default: return 'default'
   }
 }
 
@@ -42,9 +81,75 @@ export default function DashboardPage() {
         <h1 className="text-3xl font-bold mb-8">数据概览</h1>
 
         <Link href="/admin/billing" className="mb-8 block rounded-lg border border-default-200 px-5 py-4 hover:border-primary">
-          <span className="font-semibold text-primary">AI 订阅与用量中心</span>
-          <span className="mt-1 block text-sm text-default-600">查看 AI 用量、核对订单与管理兑换码</span>
+          <span className="font-semibold text-primary">AI 订阅、准确度与用量中心</span>
+          <span className="mt-1 block text-sm text-default-600">查看 AI 推荐采用率趋势、总输入量、用户明细、订单与兑换码</span>
         </Link>
+
+        {/* 输入量与 AI 推荐准确度 */}
+        {stats?.aiQuality && (() => {
+          const q30 = stats.aiQuality.last30Days
+          const qTotal = stats.aiQuality.total
+          const qToday = stats.aiQuality.today
+          return (
+            <section className="mb-8">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-xl font-semibold">总输入量与 AI 推荐准确度</h2>
+                  <p className="text-xs text-default-500">仅统计客户端纯计数，绝不收集任何词条文本 · 近30天活跃上报用户 {stats.aiQuality.activeReportingUsers30d} 人</p>
+                </div>
+                <Chip color={qualityColor(q30.qualityLevel)} variant="flat" size="sm">
+                  近30天评估：{q30.qualityLabel}
+                </Chip>
+              </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+                <Card>
+                  <CardHeader>
+                    <h3 className="text-sm font-medium text-default-600">累计总输入词次</h3>
+                  </CardHeader>
+                  <CardBody className="pt-0">
+                    <p className="text-3xl font-bold tabular-nums text-primary">{qTotal.wordCommits.toLocaleString('zh-CN')}</p>
+                    <p className="mt-1 text-xs text-default-500">
+                      空格 {qTotal.spaceWordCommits.toLocaleString('zh-CN')} · Tab {qTotal.tabWordCommits.toLocaleString('zh-CN')} · 今日 {qToday.wordCommits.toLocaleString('zh-CN')}
+                    </p>
+                  </CardBody>
+                </Card>
+                <Card>
+                  <CardHeader>
+                    <h3 className="text-sm font-medium text-default-600">近30天 AI 推荐采用率</h3>
+                  </CardHeader>
+                  <CardBody className="pt-0">
+                    <p className="text-3xl font-bold tabular-nums text-success">{formatPct(q30.adoptionRate)}</p>
+                    <p className="mt-1 text-xs text-default-500">
+                      采用 {q30.aiAcceptedCount.toLocaleString('zh-CN')} / 展示 {q30.aiShownCount.toLocaleString('zh-CN')} · 累计 {formatPct(qTotal.adoptionRate)}
+                    </p>
+                  </CardBody>
+                </Card>
+                <Card>
+                  <CardHeader>
+                    <h3 className="text-sm font-medium text-default-600">AI 纠错采用率（近30天）</h3>
+                  </CardHeader>
+                  <CardBody className="pt-0">
+                    <p className="text-3xl font-bold tabular-nums text-secondary">{formatPct(q30.correctionAdoptionRate)}</p>
+                    <p className="mt-1 text-xs text-default-500">
+                      采用 {q30.aiCorrectionAcceptedCount.toLocaleString('zh-CN')} / 展示 {q30.aiCorrectionShownCount.toLocaleString('zh-CN')}
+                    </p>
+                  </CardBody>
+                </Card>
+                <Card>
+                  <CardHeader>
+                    <h3 className="text-sm font-medium text-default-600">AI 输入贡献占比</h3>
+                  </CardHeader>
+                  <CardBody className="pt-0">
+                    <p className="text-3xl font-bold tabular-nums text-warning">{formatPct(q30.aiContributionRate)}</p>
+                    <p className="mt-1 text-xs text-default-500">
+                      Tab {q30.aiAcceptedTabCount} · 空格 {q30.aiAcceptedSpaceCount} · 点选/数字 {q30.aiAcceptedOtherCount}
+                    </p>
+                  </CardBody>
+                </Card>
+              </div>
+            </section>
+          )
+        })()}
 
         {/* 基础统计 */}
         <h2 className="text-xl font-semibold mb-4">总览</h2>

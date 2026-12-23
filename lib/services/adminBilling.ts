@@ -3,6 +3,7 @@ import type { Prisma, SubscriptionTier } from '@prisma/client'
 import { checkAdminPermission, checkRootAdminPermission } from '@/lib/adminAuth'
 import { prisma } from '@/lib/prisma'
 import { aiCalendar, ensureDefaultSubscriptionPlans, isActiveSubscription, lockAiAccount } from './aiEntitlement'
+import { ADOPTION_SUM_FIELDS, getGlobalAdoptionOverview, summarizeAdoption } from './aiAdoptionMetrics'
 import { billingJson, billingResponse } from './billingHttp'
 import { BillingError, redemptionCodeHash } from './billingProviders'
 
@@ -103,17 +104,27 @@ export async function adminUsageByUser(now: Date) {
   const [today, month, total] = await Promise.all([
     prisma.aiUsageDaily.findMany({ where: { dateKey }, select: { userId: true, ...counts } }),
     prisma.aiUsageDaily.groupBy({ by: ['userId'], where: { dateKey: { startsWith: monthKey } }, _sum: counts }),
-    prisma.aiUsageDaily.groupBy({ by: ['userId'], _sum: { ...counts, ...tokenCounts } }),
+    prisma.aiUsageDaily.groupBy({ by: ['userId'], _sum: { ...counts, ...tokenCounts, ...ADOPTION_SUM_FIELDS } }),
   ])
   const daily = new Map(today.map(row => [row.userId, usageTotals(row)]))
   const monthly = new Map(month.map(row => [row.userId, usageTotals(row._sum)]))
-  const lifetime = new Map(total.map(row => [row.userId, usageTotals(row._sum)]))
-  return (userId: number) => ({
-    todayPredict: daily.get(userId)?.predict ?? 0, todayTransform: daily.get(userId)?.transform ?? 0,
-    monthPredict: monthly.get(userId)?.predict ?? 0, monthTransform: monthly.get(userId)?.transform ?? 0,
-    totalPredict: lifetime.get(userId)?.predict ?? 0, totalTransform: lifetime.get(userId)?.transform ?? 0,
-    totalTokens: lifetime.get(userId)?.tokens ?? 0,
-  })
+  const lifetime = new Map(total.map(row => [row.userId, { ...usageTotals(row._sum), adoption: summarizeAdoption(row._sum) }]))
+  return (userId: number) => {
+    const life = lifetime.get(userId)
+    const adoption = life?.adoption ?? summarizeAdoption(null)
+    return {
+      todayPredict: daily.get(userId)?.predict ?? 0, todayTransform: daily.get(userId)?.transform ?? 0,
+      monthPredict: monthly.get(userId)?.predict ?? 0, monthTransform: monthly.get(userId)?.transform ?? 0,
+      totalPredict: life?.predict ?? 0, totalTransform: life?.transform ?? 0,
+      totalTokens: life?.tokens ?? 0,
+      wordCommits: adoption.wordCommits,
+      spaceWordCommits: adoption.spaceWordCommits,
+      tabWordCommits: adoption.tabWordCommits,
+      aiShownCount: adoption.aiShownCount,
+      aiAcceptedCount: adoption.aiAcceptedCount,
+      adoptionRate: adoption.adoptionRate,
+    }
+  }
 }
 
 function recentUsage(now: Date) {
@@ -138,7 +149,7 @@ export async function adminOverview(now = new Date()) {
   const monthStart = new Date(`${monthKey}-01T00:00:00+08:00`)
   const sums = { ...counts, ...tokenCounts }
   const activeWhere = { startsAt: { lte: now }, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }
-  const [subscribers, activeTrials, today, last30Days, revenue, monthRevenue, recentOrders, usage] = await Promise.all([
+  const [subscribers, activeTrials, today, last30Days, revenue, monthRevenue, recentOrders, usage, aiQuality] = await Promise.all([
     prisma.userSubscription.groupBy({
       by: ['tier'], where: { ...activeWhere, status: 'ACTIVE', tier: { in: ['lite', 'pro', 'max'] } }, _count: true,
     }),
@@ -149,6 +160,7 @@ export async function adminOverview(now = new Date()) {
     prisma.paymentOrder.aggregate({ where: { status: 'PAID', paidAt: { gte: monthStart, lte: now } }, _sum: { amountFen: true } }),
     prisma.paymentOrder.findMany({ select: orderSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 10 }),
     prisma.aiUsageDaily.groupBy({ by: ['userId'], where: { dateKey: recentUsage(now) }, _sum: sums }),
+    getGlobalAdoptionOverview(now),
   ])
   const activeByTier = { lite: 0, pro: 0, max: 0 }
   for (const { tier, _count } of subscribers) {
@@ -163,6 +175,7 @@ export async function adminOverview(now = new Date()) {
     today: usageTotals(today._sum), last30Days: usageTotals(last30Days._sum),
     paidRevenueFen: revenue._sum.amountFen ?? 0, monthRevenueFen: monthRevenue._sum.amountFen ?? 0,
     recentOrders, topUsers: top.map(row => ({ ...row, user: users.get(row.userId) ?? null })),
+    aiQuality,
   }
 }
 

@@ -2,6 +2,7 @@ import type { Prisma, SubscriptionSource, SubscriptionTier } from '@prisma/clien
 import { prisma } from '@/lib/prisma'
 import { billingChannels } from './billingChannels'
 import { storeAccountTokens } from './storeBilling'
+import { getUserAdoptionSummary } from './aiAdoptionMetrics'
 
 const DAY = 86_400_000
 const SHANGHAI_OFFSET = 8 * 3_600_000
@@ -183,11 +184,13 @@ async function snapshot(db: Tx, userId: number, now: Date) {
 
 export async function getUserAiEntitlement(userId: number) {
   await ensureDefaultSubscriptionPlans()
-  const [state, plans] = await Promise.all([
-    snapshot(prisma, userId, new Date()),
+  const now = new Date()
+  const [state, adoption, plans] = await Promise.all([
+    snapshot(prisma, userId, now),
+    getUserAdoptionSummary(userId, now),
     prisma.subscriptionPlan.findMany({ where: { enabled: true, tier: { in: ['lite', 'pro', 'max'] } }, orderBy: { sortOrder: 'asc' } }),
   ])
-  return { ...state, plans, channels: billingChannels(), storeAccountTokens: storeAccountTokens(userId) }
+  return { ...state, adoption, plans, channels: billingChannels(), storeAccountTokens: storeAccountTokens(userId) }
 }
 
 export async function claimFreeTrial(userId: number) {

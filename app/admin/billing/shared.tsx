@@ -35,6 +35,8 @@ export type BillingUser = Identity & {
     todayPredict: number; todayTransform: number
     monthPredict: number; monthTransform: number
     totalPredict: number; totalTransform: number; totalTokens: number
+    wordCommits?: number; spaceWordCommits?: number; tabWordCommits?: number
+    aiShownCount?: number; aiAcceptedCount?: number; adoptionRate?: number | null
   }
 }
 export type Order = {

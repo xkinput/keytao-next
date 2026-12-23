@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { checkAdminPermission } from '@/lib/adminAuth'
 import { PUBLISHED_BATCH_WHERE, summarizeBatchStatuses } from '@/lib/batchPublished'
+import { getGlobalAdoptionOverview } from '@/lib/services/aiAdoptionMetrics'
 
 export async function GET() {
   // 验证管理员权限
@@ -28,6 +29,7 @@ export async function GET() {
       recentSubmittedBatches,
       recentApprovedBatches,
       publishedBatches,
+      aiQuality,
     ] = await Promise.all([
       prisma.phrase.count(),
       prisma.issue.count(),
@@ -60,6 +62,7 @@ export async function GET() {
         },
       }),
       prisma.batch.count({ where: PUBLISHED_BATCH_WHERE }),
+      getGlobalAdoptionOverview(now),
     ])
 
     // 转换词条类型统计为对象
@@ -90,6 +93,7 @@ export async function GET() {
         submittedBatches: recentSubmittedBatches,
         approvedBatches: recentApprovedBatches,
       },
+      aiQuality,
       isRootAdmin,
     })
   } catch (error) {

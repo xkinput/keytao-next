@@ -330,6 +330,16 @@ model AiUsageDaily {
   predictCompletionTokens Int @default(0)
   transformPromptTokens Int @default(0)
   transformCompletionTokens Int @default(0)
+  wordCommits Int @default(0)
+  spaceWordCommits Int @default(0)
+  tabWordCommits Int @default(0)
+  aiShownCount Int @default(0)
+  aiAcceptedCount Int @default(0)
+  aiAcceptedTabCount Int @default(0)
+  aiAcceptedSpaceCount Int @default(0)
+  aiAcceptedOtherCount Int @default(0)
+  aiCorrectionShownCount Int @default(0)
+  aiCorrectionAcceptedCount Int @default(0)
   updatedAt DateTime @updatedAt
 
   @@unique([userId, dateKey])
