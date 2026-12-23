@@ -63,13 +63,14 @@ export async function POST(request: Request) {
     return jsonNoStore({ error: '登录态已失效，请重新登录' }, 401)
   }
 
+  const jti = randomUUID()
   const code = await signAppPkceCode({
     userId: user.id,
     tv: user.tokenVersion,
     codeChallenge,
-    jti: randomUUID(),
+    jti,
     authTime: session.auth_time,
   })
   const callbackUrl = `keytao://ime/auth-callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`
-  return jsonNoStore({ code, callbackUrl, expiresIn: 60 })
+  return jsonNoStore({ code, callbackUrl, jti, expiresIn: 60 })
 }

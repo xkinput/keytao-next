@@ -84,6 +84,11 @@ export async function POST(request: Request) {
       tv: user.tokenVersion,
       auth_time: verified.authTime,
     })
+    await consumeRateLimit(`auth:pkce:done:${user.id}:${verified.jti}`, {
+      limit: 1,
+      windowMs: 300_000,
+      windowStart: new Date(),
+    }).catch(() => null)
     return jsonNoStore({
       user: {
         id: user.id,

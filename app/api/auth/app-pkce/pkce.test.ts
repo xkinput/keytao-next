@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST as authorize } from './authorize/route'
 import { POST as exchange } from './exchange/route'
+import { GET as status } from './status/route'
 
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   findUser: vi.fn(),
   consumeRateLimit: vi.fn(),
+  peekRateLimit: vi.fn(),
   getUserLevelAndBadges: vi.fn(),
 }))
 
@@ -21,6 +23,7 @@ vi.mock('@/lib/prisma', () => ({
 }))
 vi.mock('@/lib/sharedRateLimit', () => ({
   consumeRateLimit: mocks.consumeRateLimit,
+  peekRateLimit: mocks.peekRateLimit,
 }))
 vi.mock('@/lib/userBadges', () => ({
   getUserLevelAndBadges: mocks.getUserLevelAndBadges,
@@ -45,19 +48,26 @@ beforeEach(() => {
   mocks.findUser.mockResolvedValue(sampleUser)
   mocks.getUserLevelAndBadges.mockResolvedValue({ level: null, badges: [] })
   mocks.consumeRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
+  mocks.peekRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 0 })
 })
 
 describe('App PKCE system-browser login', () => {
-  it('authorizes a 60s S256 code, exchanges it once with matching verifier, and blocks replay/wrong verifier', async () => {
+  it('authorizes a 60s S256 code, exchanges it once with matching verifier, reports completion status, and blocks replay/wrong verifier', async () => {
     const authRes = await authorize(new Request('https://keytao.rea.ink/api/auth/app-pkce/authorize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ codeChallenge: challenge, state }),
     }))
     expect(authRes.status).toBe(200)
-    const { code, callbackUrl } = await authRes.json() as { code: string; callbackUrl: string }
+    const { code, callbackUrl, jti } = await authRes.json() as { code: string; callbackUrl: string; jti: string }
     expect(callbackUrl).toContain('keytao://ime/auth-callback?code=')
     expect(callbackUrl).toContain(`&state=${state}`)
+    expect(jti).toMatch(/^[0-9a-f-]{36}$/i)
+
+    // Before exchange completes, status reports completed: false
+    const pendingStatus = await status(new Request(`https://keytao.rea.ink/api/auth/app-pkce/status?jti=${jti}`))
+    expect(pendingStatus.status).toBe(200)
+    expect(await pendingStatus.json()).toEqual({ completed: false })
 
     // Wrong verifier must fail 401
     const badRes = await exchange(new Request('https://keytao.rea.ink/api/auth/app-pkce/exchange', {
@@ -67,7 +77,7 @@ describe('App PKCE system-browser login', () => {
     }))
     expect(badRes.status).toBe(401)
 
-    // Matching verifier succeeds
+    // Matching verifier succeeds and records completion marker
     const okRes = await exchange(new Request('https://keytao.rea.ink/api/auth/app-pkce/exchange', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -77,6 +87,16 @@ describe('App PKCE system-browser login', () => {
     const body = await okRes.json() as { token: string; user: { id: number; name: string } }
     expect(body.token).toBeTruthy()
     expect(body.user).toMatchObject({ id: 7, name: 'rea' })
+    expect(mocks.consumeRateLimit).toHaveBeenCalledWith(
+      `auth:pkce:done:7:${jti}`,
+      expect.objectContaining({ limit: 1, windowMs: 300_000 })
+    )
+
+    // After exchange completes, status reports completed: true
+    mocks.peekRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterMs: 0, count: 1 })
+    const doneStatus = await status(new Request(`https://keytao.rea.ink/api/auth/app-pkce/status?jti=${jti}`))
+    expect(doneStatus.status).toBe(200)
+    expect(await doneStatus.json()).toEqual({ completed: true })
 
     // Replaying the same authorization code fails 401 when single-use bucket rejects
     mocks.consumeRateLimit
@@ -87,6 +107,15 @@ describe('App PKCE system-browser login', () => {
       body: JSON.stringify({ code, codeVerifier: verifier }),
     }))
     expect(replayRes.status).toBe(401)
+  })
+
+  it('rejects invalid jti or unauthenticated status queries', async () => {
+    const badJti = await status(new Request('https://keytao.rea.ink/api/auth/app-pkce/status?jti=not-a-uuid'))
+    expect(badJti.status).toBe(400)
+
+    mocks.getSession.mockResolvedValueOnce(null)
+    const unauth = await status(new Request('https://keytao.rea.ink/api/auth/app-pkce/status?jti=00000000-0000-4000-8000-000000000000'))
+    expect(unauth.status).toBe(401)
   })
 
   it('rejects cross-site authorize requests', async () => {
