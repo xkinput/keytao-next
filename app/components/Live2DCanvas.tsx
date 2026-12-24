@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 const CUBISM2_RUNTIME_URL = 'https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js'
 const MODEL_URL =
   process.env.NEXT_PUBLIC_LIVE2D_MODEL ||
-  '/live2d/tororo/tororo.model.json'
+  '/live2d/haruto/haruto.model.json'
 
 let cubism2RuntimePromise: Promise<void> | null = null
 
