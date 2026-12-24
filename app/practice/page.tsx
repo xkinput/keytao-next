@@ -2469,7 +2469,7 @@ export default function KeyTaoPracticePage() {
                 </div>
                 {schemeStatus === 'loading' && (
                   <div className="text-right text-tiny text-default-500 lg:max-w-120">
-                    加载需要等待，如有梯子请打开可加速。
+                    首次加载需下载方案包，下载后将缓存到本地。
                   </div>
                 )}
                 {practiceSource === 'custom' && (

@@ -10,9 +10,13 @@ interface ReleaseAssetSchemeSource {
   assetName?: string
   label: string
   releaseChannel?: 'latest' | 'prerelease'
+  giteeRepo?: { owner: string; repo: string }
 }
 
 type PracticeSchemeSource = ReleaseAssetSchemeSource
+
+const FETCH_TIMEOUT_MS = 12_000
+const FETCH_ATTEMPTS = 2
 
 const PRACTICE_SCHEME_SOURCES: Record<PracticeSchemeKey, PracticeSchemeSource> = {
   keytao: {
@@ -21,6 +25,7 @@ const PRACTICE_SCHEME_SOURCES: Record<PracticeSchemeKey, PracticeSchemeSource> =
     repo: 'KeyTao',
     assetName: 'keytao-linux',
     label: '键道6',
+    giteeRepo: { owner: 'xkinput', repo: 'KeyTao' },
   },
   xmjd: {
     type: 'release-asset',
@@ -84,17 +89,60 @@ function findAsset(
   })
 }
 
-async function fetchGithubJson(url: string) {
-  const response = await fetch(url, {
-    headers: { Accept: 'application/vnd.github.v3+json', 'User-Agent': 'KeyTao-Next' },
-    next: { revalidate: 600 },
-  })
+async function fetchJsonWithRetry(url: string, headers: Record<string, string>) {
+  for (let attempt = 0; attempt < FETCH_ATTEMPTS; attempt++) {
+    try {
+      const response = await fetch(url, {
+        headers,
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        next: { revalidate: 600 },
+      })
+      if (response.ok) {
+        return await response.json()
+      }
+    } catch {
+      // Retry on transient timeout / network error
+    }
+  }
+  return null
+}
 
-  if (!response.ok) return null
-  return await response.json()
+async function fetchGithubJson(url: string) {
+  return await fetchJsonWithRetry(url, {
+    Accept: 'application/vnd.github.v3+json',
+    'User-Agent': 'KeyTao-Next',
+  })
+}
+
+async function fetchGiteeJson(url: string) {
+  return await fetchJsonWithRetry(url, {
+    'User-Agent': 'KeyTao-Next',
+  })
 }
 
 async function getReleaseAsset(scheme: PracticeSchemeKey, source: ReleaseAssetSchemeSource) {
+  // Prefer Gitee mirror when available (fast & reliable from China mainland ECS), fall back to GitHub.
+  if (source.giteeRepo && source.releaseChannel !== 'prerelease') {
+    const giteeRelease = await fetchGiteeJson(
+      `https://gitee.com/api/v5/repos/${source.giteeRepo.owner}/${source.giteeRepo.repo}/releases/latest`
+    )
+    if (giteeRelease) {
+      const giteeAsset = findAsset(scheme, giteeRelease.assets ?? [], source)
+      if (giteeAsset) {
+        return NextResponse.json({
+          scheme,
+          sourceType: source.type,
+          label: source.label,
+          version: giteeRelease.tag_name ?? '',
+          name: giteeRelease.name ?? '',
+          publishedAt: giteeRelease.created_at ?? '',
+          downloadUrl: giteeAsset.browser_download_url,
+          assetName: giteeAsset.name,
+        })
+      }
+    }
+  }
+
   const release = source.releaseChannel === 'prerelease'
     ? await (async () => {
       const releases = await fetchGithubJson(`https://api.github.com/repos/${source.owner}/${source.repo}/releases`)
