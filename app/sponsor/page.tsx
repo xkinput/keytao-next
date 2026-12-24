@@ -491,7 +491,7 @@ export default function SponsorPage() {
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-default-500">
                   <span className="font-semibold">我最近的赞助订单</span>
-                  <NextLink href="/billing#orders" className="text-primary hover:underline">查看全部订单 →</NextLink>
+                  <NextLink href="/ai#orders" className="text-primary hover:underline">查看全部订单 →</NextLink>
                 </div>
                 <div className="divide-y divide-default-100 rounded-xl border border-default-200/70">
                   {mySponsorOrders.map(order => (
@@ -519,8 +519,8 @@ export default function SponsorPage() {
           <div className="text-sm text-default-600">
             想升级 KeyTao AI 云端联想与润色额度？
           </div>
-          <Button as={NextLink} href="/billing" size="sm" color="primary" variant="flat">
-            前往 AI 订阅中心 →
+          <Button as={NextLink} href="/ai" size="sm" color="primary" variant="flat">
+            前往 KeyTao AI →
           </Button>
         </div>
 

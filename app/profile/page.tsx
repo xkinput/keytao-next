@@ -327,7 +327,7 @@ export default function ProfilePage() {
                   <IconSparkles aria-hidden="true" className="w-5 h-5 text-primary" />
                   <h2 className="text-xl font-semibold">KeyTao AI 服务与额度</h2>
                 </div>
-                <Button as={Link} href="/billing" size="sm" color="primary" variant="flat">
+                <Button as={Link} href="/ai" size="sm" color="primary" variant="flat">
                   前往管理与订阅
                 </Button>
               </div>

@@ -150,12 +150,12 @@ export default function RegisterPage() {
             </Button>
             <Button
               as={Link}
-              href="/billing?from=app"
+              href="/ai?from=app"
               variant="bordered"
               size="md"
               className="w-full"
             >
-              继续前往网页 AI 订阅中心
+              继续前往网页 KeyTao AI 中心
             </Button>
           </CardBody>
         </Card>

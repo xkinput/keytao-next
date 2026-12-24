@@ -186,8 +186,8 @@ export default function AppAuthCallbackPage() {
                 <a href="keytao://ime/open" className="text-primary hover:underline">
                   返回 KeyTao App
                 </a>
-                <Link href="/billing?from=app" className="hover:underline">
-                  前往 AI 订阅中心
+                <Link href="/ai?from=app" className="hover:underline">
+                  前往 KeyTao AI 订阅中心
                 </Link>
               </div>
             </div>
@@ -247,8 +247,8 @@ export default function AppAuthCallbackPage() {
                 >
                   切换其他账号
                 </button>
-                <Link href="/billing?from=app" className="hover:underline">
-                  前往 AI 订阅中心
+                <Link href="/ai?from=app" className="hover:underline">
+                  前往 KeyTao AI 订阅中心
                 </Link>
               </div>
             </div>

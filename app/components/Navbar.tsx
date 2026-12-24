@@ -147,11 +147,11 @@ function Navbar() {
       ]
     },
     {
-      key: 'billing',
-      label: 'AI 订阅',
+      key: 'ai',
+      label: 'KeyTao AI',
       icon: IconSparkles,
       items: [
-        { label: 'AI 订阅与订单', href: '/billing' },
+        { label: 'KeyTao AI 与订阅', href: '/ai' },
       ]
     },
     {

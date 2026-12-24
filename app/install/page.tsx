@@ -1,34 +1,32 @@
 'use client'
 
-import { useState, useEffect } from 'react'
-import { Button, Card, CardBody, Code, Listbox, ListboxItem, Progress, Alert, Link } from '@/lib/heroui-compat'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import Link from 'next/link'
 import {
-  IconFolderOpen,
-  IconFile,
+  IconArrowDown,
+  IconBrandAndroid,
   IconBrandApple,
-  IconDeviceDesktop,
+  IconBrandGithub,
+  IconBrandWindows,
   IconCheck,
-  IconDownload,
-  IconRefresh,
+  IconCopy,
   IconDeviceMobile,
-  IconDevices,
-  IconBulb,
+  IconDownload,
+  IconExternalLink,
   IconPackage,
-  IconClipboardList,
+  IconSparkles,
+  IconTerminal2,
 } from '@tabler/icons-react'
-import { unzip } from 'fflate'
 import LinuxGuide from './LinuxGuide'
+import { InstallShowcase } from './InstallShowcase'
 
-const INSTALLER_RELEASES_URL = 'https://github.com/xkinput/keytao-app/releases'
+const APP_RELEASES_URL = 'https://github.com/xkinput/keytao-app/releases'
+const IOS_INSTALL_DOC_URL = 'https://github.com/xkinput/keytao-app/blob/main/docs/ios-install.md'
+const SCHEME_GITHUB_RELEASES_URL = 'https://github.com/xkinput/KeyTao/releases/latest'
+const SCHEME_GITEE_RELEASES_URL = 'https://gitee.com/xkinput/KeyTao/releases'
 
-type OSType = 'windows' | 'macos' | 'linux' | 'android' | 'ios' | 'unknown'
-
-interface FileItem {
-  name: string
-  kind: 'file' | 'directory'
-}
-
-type DownloadSource = 'github' | 'gitee'
+type PlatformId = 'macos' | 'windows' | 'linux' | 'android' | 'ios'
+type OSType = PlatformId | 'unknown'
 
 interface PlatformRelease {
   version: string
@@ -45,977 +43,423 @@ interface ReleaseInfo {
   gitee: PlatformRelease | null
 }
 
-interface RimeDownloadInfo {
+interface PlatformItem {
+  id: PlatformId
   name: string
-  description: string
-  url: string
-  installMethod: string
-  command?: string
-  commands?: string[]
-  nixosNote?: string
-  nixosUrl?: string
-  configPath?: string
-  appStoreNote?: string
+  engine: string
+  artifact: string
+  tip: string
+  icon: React.ComponentType<{ className?: string }>
+  extraLink?: { label: string; href: string; external?: boolean }
 }
 
+const PLATFORMS: PlatformItem[] = [
+  {
+    id: 'macos',
+    name: 'macOS',
+    engine: 'IMKit 原生输入法',
+    artifact: 'macos-arm64.dmg · macos-x86_64.dmg',
+    tip: 'Apple 芯片选 arm64，Intel 芯片选 x86_64。打开 DMG 运行安装包后，在系统输入源中添加 KeyTao。',
+    icon: IconBrandApple,
+  },
+  {
+    id: 'windows',
+    name: 'Windows',
+    engine: 'TSF 原生输入法',
+    artifact: 'windows-x64-setup.exe',
+    tip: '运行安装程序即可自动注册系统输入法与桌面工作台，支持开机自启与在线更新。',
+    icon: IconBrandWindows,
+  },
+  {
+    id: 'linux',
+    name: 'Linux',
+    engine: 'Wayland / XIM / IBus',
+    artifact: 'linux-{x64,arm64}.{deb,rpm}',
+    tip: '包内自带 librime、OpenCC 与 keytao-ime 守护进程，支持 KDE Plasma、GNOME 及主流桌面。',
+    icon: IconTerminal2,
+    extraLink: { label: '查看 Linux 启用指南 ↓', href: '#linux-guide' },
+  },
+  {
+    id: 'android',
+    name: 'Android',
+    engine: 'InputMethodService',
+    artifact: 'android-arm64-release.apk',
+    tip: '安装 APK 后按应用内引导在系统设置中启用 KeyTao 键盘，支持悬浮键盘、自定义布局与语音听写。',
+    icon: IconBrandAndroid,
+  },
+  {
+    id: 'ios',
+    name: 'iOS / iPadOS',
+    engine: '原生键盘扩展',
+    artifact: 'ios-arm64-unsigned.ipa',
+    tip: '支持竖屏单手与横屏分离键盘，提供未签名 IPA，可参考官方说明完成签名与安装。',
+    icon: IconDeviceMobile,
+    extraLink: { label: 'iOS 签名与安装说明', href: IOS_INSTALL_DOC_URL, external: true },
+  },
+]
+
+function detectClientOS(): OSType {
+  if (typeof window === 'undefined') return 'unknown'
+  const ua = window.navigator.userAgent.toLowerCase()
+  const platform = window.navigator.platform.toLowerCase()
+  if (ua.includes('android')) return 'android'
+  if (ua.includes('iphone') || ua.includes('ipad') || ua.includes('ipod')) return 'ios'
+  if (platform.includes('mac') || ua.includes('mac')) return 'macos'
+  if (platform.includes('win') || ua.includes('win')) return 'windows'
+  if (platform.includes('linux') || ua.includes('linux')) return 'linux'
+  return 'unknown'
+}
+
+const emptySubscribe = () => () => {}
+
 export default function InstallPage() {
-  const [osType, setOsType] = useState<OSType>('unknown')
-  const [defaultPath, setDefaultPath] = useState<string>('')
-  const [selectedDirectory, setSelectedDirectory] = useState<FileSystemDirectoryHandle | null>(null)
-  const [files, setFiles] = useState<FileItem[]>([])
-  const [isLoading, setIsLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [browserInfo, setBrowserInfo] = useState<string>('')
+  const detectedOS = useSyncExternalStore<OSType>(emptySubscribe, detectClientOS, () => 'unknown')
+  const [manualPlatform, setManualPlatform] = useState<PlatformId | null>(null)
   const [releaseInfo, setReleaseInfo] = useState<ReleaseInfo | null>(null)
-  const [downloadSource, setDownloadSource] = useState<DownloadSource>('gitee')
-  const [isInstalling, setIsInstalling] = useState(false)
-  const [installProgress, setInstallProgress] = useState(0)
-  const [installStatus, setInstallStatus] = useState<string>('')
-  const [installSuccess, setInstallSuccess] = useState(false)
-  const [hasWriteSupport, setHasWriteSupport] = useState(true)
+  const [loadingRelease, setLoadingRelease] = useState(true)
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+
+  const selectedPlatformId: PlatformId =
+    manualPlatform ?? (detectedOS === 'unknown' ? 'macos' : detectedOS)
+  const selectedPlatform = PLATFORMS.find(p => p.id === selectedPlatformId) ?? PLATFORMS[0]
 
   useEffect(() => {
-    detectOS()
-    detectBrowser()
-    fetchLatestRelease()
+    let active = true
+    fetch('/api/install/latest-release')
+      .then(res => (res.ok ? res.json() : null))
+      .then((data: ReleaseInfo | null) => {
+        if (active && data) setReleaseInfo(data)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingRelease(false)
+      })
+    return () => { active = false }
   }, [])
 
-  const detectOS = () => {
-    const userAgent = window.navigator.userAgent.toLowerCase()
-    const platform = window.navigator.platform.toLowerCase()
+  const giteeDirectUrl = releaseInfo?.gitee?.downloadUrl
+    || releaseInfo?.gitee?.downloadUrls?.macos
+    || null
+  const githubDirectUrl = releaseInfo?.github?.downloadUrl
+    || releaseInfo?.github?.downloadUrls?.macos
+    || null
 
-    let detectedOS: OSType = 'unknown'
-    let path = ''
+  const giteeDownloadHref = giteeDirectUrl
+    ? `/api/install/download?url=${encodeURIComponent(giteeDirectUrl)}`
+    : SCHEME_GITEE_RELEASES_URL
+  const githubDownloadHref = githubDirectUrl
+    ? `/api/install/download?url=${encodeURIComponent(githubDirectUrl)}`
+    : SCHEME_GITHUB_RELEASES_URL
 
-    if (userAgent.includes('android')) {
-      detectedOS = 'android'
-      path = '/sdcard/rime 或内部存储/rime'
-    } else if (userAgent.includes('iphone') || userAgent.includes('ipad') || userAgent.includes('ipod')) {
-      detectedOS = 'ios'
-      path = '元书输入法 RimeUserData 目录'
-    } else if (platform.includes('mac') || userAgent.includes('mac')) {
-      detectedOS = 'macos'
-      path = '~/Library/Rime'
-    } else if (platform.includes('win') || userAgent.includes('win')) {
-      detectedOS = 'windows'
-      path = '%APPDATA%\\Rime'
-    } else if (platform.includes('linux') || userAgent.includes('linux')) {
-      detectedOS = 'linux'
-      path = '~/.local/share/keytao'
-    }
+  const latestVersion = releaseInfo?.github?.version || releaseInfo?.gitee?.version || releaseInfo?.version || ''
+  const publishedText = releaseInfo?.publishedAt
+    ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(releaseInfo.publishedAt))
+    : null
 
-    setOsType(detectedOS)
-    setDefaultPath(path)
-  }
-
-  const detectBrowser = () => {
-    const ua = window.navigator.userAgent
-    let browser = 'Unknown'
-
-    if (ua.includes('Edg/')) {
-      const version = ua.match(/Edg\/(\d+)/)?.[1]
-      browser = `Edge ${version}`
-    } else if (ua.includes('Chrome/') && !ua.includes('Edg/')) {
-      const version = ua.match(/Chrome\/(\d+)/)?.[1]
-      browser = `Chrome ${version}`
-    } else if (ua.includes('Safari/') && !ua.includes('Chrome')) {
-      const version = ua.match(/Version\/(\d+)/)?.[1]
-      browser = `Safari ${version}`
-    } else if (ua.includes('Firefox/')) {
-      const version = ua.match(/Firefox\/(\d+)/)?.[1]
-      browser = `Firefox ${version}`
-    }
-
-    // Check File System API support with write capability
-    let apiSupport = '✗ 不支持'
-    let writeSupport = false
-    if ('showDirectoryPicker' in window) {
-      // Check if createWritable is available on FileSystemFileHandle
-      writeSupport = typeof FileSystemFileHandle !== 'undefined' &&
-        'createWritable' in FileSystemFileHandle.prototype
-      apiSupport = writeSupport ? '完全支持 (读写)' : '部分支持 (仅读取)'
-    }
-
-    setHasWriteSupport(writeSupport)
-    setBrowserInfo(`${browser} (File System API: ${apiSupport})`)
-  }
-
-  const getOSIcon = () => {
-    switch (osType) {
-      case 'macos':
-        return <IconBrandApple aria-hidden="true" className="w-8 h-8" />
-      case 'windows':
-        return <IconDeviceDesktop aria-hidden="true" className="w-8 h-8" />
-      case 'linux':
-        return <IconDeviceDesktop aria-hidden="true" className="w-8 h-8" />
-      case 'android':
-        return <IconDeviceMobile aria-hidden="true" className="w-8 h-8" />
-      case 'ios':
-        return <IconDevices aria-hidden="true" className="w-8 h-8" />
-      default:
-        return null
-    }
-  }
-
-  const getOSName = () => {
-    switch (osType) {
-      case 'macos':
-        return 'macOS'
-      case 'windows':
-        return 'Windows'
-      case 'linux':
-        return 'Linux'
-      case 'android':
-        return 'Android'
-      case 'ios':
-        return 'iOS'
-      default:
-        return '未知系统'
-    }
-  }
-
-  const getRimeDownloadInfo = (): RimeDownloadInfo | null => {
-    switch (osType) {
-      case 'macos':
-        return {
-          name: '鼠须管（Squirrel）',
-          description: 'macOS 平台的 Rime 输入法',
-          url: 'https://rime.im/download/#macOS',
-          installMethod: 'dmg 安装包或通过 Homebrew 安装',
-          command: 'brew install --cask squirrel'
-        }
-      case 'windows':
-        return {
-          name: '小狼毫（Weasel）',
-          description: 'Windows 平台的 Rime 输入法',
-          url: 'https://rime.im/download/#Windows',
-          installMethod: 'exe 安装包',
-        }
-      case 'android':
-        return {
-          name: '同文输入法（Trime）',
-          description: 'Android 平台的 Rime 输入法',
-          url: 'https://github.com/osfans/trime',
-          installMethod: '从 GitHub 下载 APK 安装包或通过 F-Droid 安装',
-          configPath: '/sdcard/rime 或内部存储的 rime 目录'
-        }
-      case 'ios':
-        return {
-          name: '元书输入法',
-          description: 'iOS 平台的 Rime 输入法，支持通过链接直接下载方案',
-          url: 'https://apps.apple.com/cn/app/%E5%85%83%E4%B9%A6%E8%BE%93%E5%85%A5%E6%B3%95/id6744464701',
-          installMethod: '从 App Store 下载安装',
-          appStoreNote: '在 App Store 搜索「元书输入法」或点击链接下载安装',
-          configPath: '元书输入法 → 输入方案 → 右上角「下载方案」'
-        }
-      default:
-        return null
-    }
-  }
-
-  const selectDirectory = async () => {
-    // Prevent multiple calls while loading
-    if (isLoading) return
-
+  async function copyLink(key: string, value: string) {
     try {
-      setError(null)
-      setIsLoading(true)
-
-      // Check browser support
-      if (!('showDirectoryPicker' in window)) {
-        setError('您的浏览器不支持文件系统访问 API。请使用最新版本的 Chrome、Edge 或其他基于 Chromium 的浏览器。')
-        setIsLoading(false)
-        return
-      }
-
-      const dirHandle = await window.showDirectoryPicker({
-        mode: 'readwrite',
-      })
-
-      setSelectedDirectory(dirHandle)
-      await loadDirectoryContents(dirHandle)
-    } catch (err: unknown) {
-      if (err instanceof Error) {
-        if (err.name === 'AbortError') {
-          // User cancelled, do nothing
-          return
-        }
-
-        // Log detailed error info for debugging
-        console.error('Directory selection error:', {
-          name: err.name,
-          message: err.message,
-          stack: err.stack
-        })
-
-        // Provide detailed error message
-        setError(
-          `无法访问该目录\n` +
-          `错误类型: ${err.name}\n` +
-          `错误信息: ${err.message}\n\n` +
-          `可能的原因：\n` +
-          `• 浏览器安全限制（系统文件夹保护）\n` +
-          `• 权限不足，请确定你已经在浏览器中授予了文件系统权限\n` +
-          `• 目录不存在或已移动\n\n` +
-          `建议：请尝试选择其他目录，或使用 GitHub 同步功能`
-        )
-      } else if (typeof err === 'object' && err !== null && 'name' in err && err.name !== 'AbortError') {
-        setError(`选择目录时出错`)
-      }
-    } finally {
-      setIsLoading(false)
+      await navigator.clipboard.writeText(value)
+      setCopiedKey(key)
+      setTimeout(() => setCopiedKey(cur => (cur === key ? null : cur)), 1800)
+    } catch {
+      // Ignore clipboard failures
     }
   }
 
-  const loadDirectoryContents = async (dirHandle: FileSystemDirectoryHandle) => {
-    try {
-      setIsLoading(true)
-      setError(null)
-
-      const items: FileItem[] = []
-
-      // Use type-safe method to iterate directory
-      type DirectoryHandleWithValues = FileSystemDirectoryHandle & {
-        values(): AsyncIterableIterator<FileSystemHandle>
-      }
-
-      const dirHandleWithValues = dirHandle as DirectoryHandleWithValues
-
-      for await (const entry of dirHandleWithValues.values()) {
-        items.push({
-          name: entry.name,
-          kind: entry.kind,
-        })
-      }
-
-      // Sort: directories first, then files, alphabetically
-      items.sort((a, b) => {
-        if (a.kind !== b.kind) {
-          return a.kind === 'directory' ? -1 : 1
-        }
-        return a.name.localeCompare(b.name)
-      })
-
-      setFiles(items)
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '未知错误'
-      setError(`读取目录内容时出错: ${message}`)
-    } finally {
-      setIsLoading(false)
-    }
-  }
-
-  const getFileIcon = (item: FileItem) => {
-    return item.kind === 'directory' ? (
-      <IconFolderOpen aria-hidden="true" className="w-4 h-4 text-warning" />
-    ) : (
-      <IconFile aria-hidden="true" className="w-4 h-4 text-default-400" />
-    )
-  }
-
-  const refreshDirectory = async () => {
-    if (!selectedDirectory || isLoading) return
-    await loadDirectoryContents(selectedDirectory)
-  }
-
-  const fetchLatestRelease = async () => {
-    try {
-      const response = await fetch('/api/install/latest-release')
-      if (!response.ok) {
-        throw new Error('Failed to fetch release info')
-      }
-      const data = await response.json()
-      setReleaseInfo(data)
-    } catch (err) {
-      console.error('Error fetching latest release:', err)
-    }
-  }
-
-  const downloadAndInstall = async () => {
-    if (!selectedDirectory) {
-      setError('请先选择一个目录')
-      return
-    }
-
-    if (!releaseInfo) {
-      setError('无法获取最新版本信息')
-      return
-    }
-
-    const sourceData = downloadSource === 'gitee' ? releaseInfo.gitee : releaseInfo.github
-    const downloadUrl = sourceData?.downloadUrl || sourceData?.downloadUrls?.[osType]
-    if (!downloadUrl) {
-      setError(`没有找到适用于 ${getOSName()} 的安装包（${downloadSource === 'gitee' ? 'Gitee' : 'GitHub'}）`)
-      return
-    }
-
-    try {
-      setIsInstalling(true)
-      setInstallProgress(0)
-      setInstallStatus('正在下载...')
-      setError(null)
-
-      // Download through proxy with streaming progress
-      const response = await fetch(`/api/install/download?url=${encodeURIComponent(downloadUrl)}`)
-      if (!response.ok) {
-        throw new Error('下载失败')
-      }
-
-      const contentLength = Number(response.headers.get('Content-Length') ?? 0)
-      const reader = response.body!.getReader()
-      const chunks: Uint8Array[] = []
-      let receivedLength = 0
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        chunks.push(value)
-        receivedLength += value.length
-        if (contentLength > 0) {
-          const mb = (receivedLength / 1_048_576).toFixed(1)
-          const totalMb = (contentLength / 1_048_576).toFixed(1)
-          setInstallProgress(Math.round((receivedLength / contentLength) * 50))
-          setInstallStatus(`正在下载... ${mb}MB / ${totalMb}MB`)
-        }
-      }
-
-      const zipData = new Uint8Array(receivedLength)
-      let pos = 0
-      for (const chunk of chunks) { zipData.set(chunk, pos); pos += chunk.length }
-
-      setInstallProgress(50)
-      setInstallStatus('正在解压...')
-
-      // Decompress with fflate (3-5x faster than JSZip)
-      const unzipped = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
-        unzip(zipData, (err, data) => { if (err) reject(err); else resolve(data) })
-      })
-
-      // Check and request write permission for the directory
-      type DirectoryHandleWithPermission = FileSystemDirectoryHandle & {
-        queryPermission?(descriptor: { mode: 'read' | 'readwrite' }): Promise<'granted' | 'denied' | 'prompt'>
-        requestPermission?(descriptor: { mode: 'read' | 'readwrite' }): Promise<'granted' | 'denied'>
-      }
-      const dirHandle = selectedDirectory as DirectoryHandleWithPermission
-
-      if (dirHandle.queryPermission) {
-        const permission = await dirHandle.queryPermission({ mode: 'readwrite' })
-        if (permission === 'prompt') {
-          const newPermission = await dirHandle.requestPermission?.({ mode: 'readwrite' })
-          if (newPermission !== 'granted') {
-            throw new Error('需要目录写入权限才能安装，请在浏览器弹窗中允许访问')
-          }
-        } else if (permission === 'denied') {
-          throw new Error('没有目录写入权限，请重新选择可写目录')
-        }
-      }
-
-      // Separate file entries from directory-only entries
-      const fileEntries = Object.entries(unzipped).filter(([path]) => !path.endsWith('/'))
-      const fileCount = fileEntries.length
-
-      // Helper: write a single file (with read-only fallback)
-      const writeEntry = async (path: string, content: Uint8Array, idx: number) => {
-        const parts = path.split('/')
-        const fileName = parts.pop()!
-        let currentDir = selectedDirectory
-        for (const part of parts) {
-          if (part) currentDir = await currentDir.getDirectoryHandle(part, { create: true })
-        }
-
-        const doWrite = async () => {
-          const fileHandle = await currentDir.getFileHandle(fileName, { create: true })
-          const writable = await fileHandle.createWritable()
-          await writable.write(new Uint8Array(content))
-          await writable.close()
-        }
-
-        try {
-          await doWrite()
-        } catch (writeErr) {
-          const errName = writeErr instanceof Error ? writeErr.name : ''
-          const errMsg = writeErr instanceof Error ? writeErr.message.toLowerCase() : ''
-          const isReadOnly = errName === 'NoModificationAllowedError' || errName === 'NotAllowedError' || errMsg.includes('read-only')
-          if (!isReadOnly) throw writeErr
-          try {
-            await currentDir.removeEntry(fileName)
-            await doWrite()
-          } catch {
-            throw new Error(`文件 ${path} 为只读且无法覆盖，请检查目录权限或手动删除后重试`)
-          }
-        }
-
-        setInstallProgress(50 + Math.round((idx / fileCount) * 50))
-        setInstallStatus(`正在安装... ${idx}/${fileCount}: ${fileName}`)
-      }
-
-      // Write files in parallel batches of 8
-      const BATCH = 8
-      for (let i = 0; i < fileEntries.length; i += BATCH) {
-        const batch = fileEntries.slice(i, i + BATCH)
-        await Promise.all(batch.map(([path, content], j) => writeEntry(path, content, i + j + 1)))
-      }
-
-      setInstallStatus('安装完成！')
-      setInstallProgress(100)
-
-      await loadDirectoryContents(selectedDirectory)
-
-      setInstallSuccess(true)
-      setIsInstalling(false)
-      setInstallStatus('')
-      setInstallProgress(0)
-    } catch (err) {
-      console.error('Installation error:', err)
-      setError(err instanceof Error ? err.message : '安装失败')
-      setIsInstalling(false)
-      setInstallStatus('')
-      setInstallProgress(0)
-      setInstallSuccess(false)
-    }
-  }
+  const ActivePlatformIcon = selectedPlatform.icon
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] p-8">
-      <div className="max-w-5xl mx-auto">
-        <div className="mb-6">
-          <h1 className="text-3xl font-bold">KeyTao 输入法方案安装</h1>
-          <p className="text-default-500 mt-2">{osType === 'linux' ? '安装 KeyTao 应用与系统输入法，按桌面环境完成启用和方案部署' : '自动下载并安装最新版本的 KeyTao 输入法方案到您的 Rime 配置目录'}</p>
-        </div>
-
-        {/* Top-level installer banner */}
-        <div className="bg-primary-50 border border-primary-200 rounded-xl p-5 mb-6 flex flex-col sm:flex-row items-start sm:items-center gap-4">
-          <IconPackage aria-hidden="true" className="w-10 h-10 text-primary flex-shrink-0" />
-          <div className="flex-1">
-            <p className="font-semibold text-lg text-primary-700">推荐使用键道安装更新程序</p>
-            <p className="text-sm text-default-600 mt-0.5">
-              {osType === 'linux' ? 'Linux 推荐安装 KeyTao deb/rpm，在 App 中安装、部署方案后，按下方指南启用系统输入法' : '支持 Windows / macOS / Linux，自动完成 Rime 平台与 KeyTao 方案的安装与更新，无需手动操作'}
+    <main className="min-h-dvh pb-16 pt-6 sm:pt-8">
+      <div className="app-container space-y-6">
+        {/* Compact Header */}
+        <header className="flex flex-col gap-4 border-b border-default-200/70 pb-5 lg:flex-row lg:items-end lg:justify-between">
+          <div className="max-w-2xl space-y-2">
+            <div className="page-kicker">KEYTAO 输入法 · 开源全平台客户端</div>
+            <h1 className="text-balance text-2xl font-bold tracking-tight text-foreground sm:text-3xl lg:text-[2.1rem]">
+              下载 KeyTao 输入法
+            </h1>
+            <p className="text-sm leading-relaxed text-default-600">
+              原生支持 macOS、Windows、Linux、Android 与 iOS。内置 Rime + ime-jd 双引擎、34 款日夜主题、可定制键盘系统与 AI 助手。
             </p>
           </div>
-          <Button
-            as={Link}
-            href={INSTALLER_RELEASES_URL}
-            isExternal
-            color="primary"
-            size="md"
-            startContent={<IconDownload aria-hidden="true" className="w-4 h-4" />}
-            className="flex-shrink-0"
+
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="#download-side"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-xs font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-95 active:scale-[0.98] lg:hidden"
+            >
+              选择系统下载
+              <IconArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+            <a
+              href="#rime-package"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-default-200 bg-content1 px-3.5 text-xs font-medium text-foreground transition-colors hover:border-default-400 hover:bg-content2 active:scale-[0.98]"
+            >
+              <IconPackage className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              Rime 方案包
+            </a>
+            <Link
+              href="/ai"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-primary/30 bg-primary/10 px-3.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/16 active:scale-[0.98]"
+            >
+              <IconSparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              探索 KeyTao AI
+            </Link>
+          </div>
+        </header>
+
+        {/* Main 2-Column Layout: Left Showcase (Overview + Themes + Keyboard) | Right Sticky Download Side */}
+        <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,1fr)_375px] xl:grid-cols-[minmax(0,1fr)_395px]">
+          {/* Left Main Column */}
+          <div className="min-w-0 space-y-6">
+            <InstallShowcase />
+
+            {/* Linux Enablement Guide (Collapsible; auto-open on Linux) */}
+            <section id="linux-guide" aria-labelledby="linux-guide-heading">
+              <details
+                open={detectedOS === 'linux' || selectedPlatformId === 'linux'}
+                className="surface-panel group rounded-2xl p-5"
+              >
+                <summary
+                  id="linux-guide-heading"
+                  className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 text-sm font-bold text-foreground sm:text-base"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <IconTerminal2 className="h-4.5 w-4.5 text-primary" aria-hidden="true" />
+                    Linux 桌面环境启用指南（KDE Wayland / GNOME IBus / X11）
+                  </span>
+                  <span className="text-xs font-medium text-primary group-open:hidden">展开步骤</span>
+                  <span className="hidden text-xs font-medium text-default-500 group-open:inline">收起</span>
+                </summary>
+                <div className="mt-4 grid gap-4 border-t border-default-200/70 pt-4">
+                  <LinuxGuide />
+                </div>
+              </details>
+            </section>
+          </div>
+
+          {/* Right Sticky Side: Platform Selector + Standalone Rime Scheme Package */}
+          <aside
+            id="download-side"
+            aria-label="选择系统平台与下载"
+            className="flex flex-col gap-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:self-start lg:overflow-y-auto lg:overscroll-contain lg:pb-16 lg:pr-0.5 [scrollbar-gutter:stable]"
           >
-            下载安装程序
-          </Button>
-        </div>
-
-        <div className="grid gap-6">
-          {/* System Info Card */}
-          <Card>
-            <CardBody>
-              <h2 className="text-xl font-semibold mb-4">系统信息</h2>
-              <div className="grid sm:grid-cols-2 gap-4">
-                <div className="flex items-center gap-3">
-                  {getOSIcon()}
+            {/* 1. Platform Selector & Client Download Card */}
+            <section className="control-island rounded-2xl p-4 sm:p-5">
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-2">
                   <div>
-                    <p className="text-sm text-default-600">操作系统</p>
-                    <p className="text-lg font-semibold">{getOSName()}</p>
-                  </div>
-                </div>
-                <div>
-                  <p className="text-sm text-default-600">浏览器支持</p>
-                  <p className="text-sm font-medium text-default-800">{browserInfo}</p>
-                </div>
-              </div>
-            </CardBody>
-          </Card>
-
-          {osType === 'linux' ? <LinuxGuide /> : (
-            <>
-          {/* Rime Installation Guide Card */}
-          {osType !== 'unknown' && (
-            <Card>
-              <CardBody>
-                <div className="flex items-start gap-3 mb-3">
-                  <div className="flex-1">
-                    <h2 className="text-xl font-semibold mb-1">
-                      步骤 1：安装 Rime 输入法
-                    </h2>
-                    <p className="text-sm text-default-600">
-                      在安装 KeyTao 方案前，请确保您已安装对应系统的 Rime 输入法
+                    <h2 className="text-base font-bold text-foreground">选择您的系统平台</h2>
+                    <p className="mt-0.5 text-[11px] text-default-500">
+                      原生客户端开箱即用，统一发布于 GitHub Releases
                     </p>
                   </div>
                 </div>
 
-                {(() => {
-                  const rimeInfo = getRimeDownloadInfo()
-                  if (!rimeInfo) return null
-
-                  return (
-                    <div className="space-y-3">
-                      <Alert
-                        color="primary"
-                        title={`为 ${getOSName()} 安装 ${rimeInfo.name}`}
-                        description={rimeInfo.description}
-                      />
-
-                      <div className="bg-default-50 rounded-lg p-4 space-y-3 border border-default-200">
-                        <div>
-                          <p className="text-sm font-semibold mb-2">
-                            📥 下载地址：
-                          </p>
-                          <Link
-                            href={rimeInfo.url}
-                            isExternal
-                            showAnchorIcon
-                            className="font-medium"
-                          >
-                            {rimeInfo.url}
-                          </Link>
-                        </div>
-
-                        <div>
-                          <p className="text-sm font-semibold mb-2">
-                            💿 安装方式：
-                          </p>
-                          <p className="text-sm text-default-600 mb-2">
-                            {rimeInfo.installMethod}
-                          </p>
-
-                          {rimeInfo.appStoreNote && (
-                            <Alert
-                              color="success"
-                              description={rimeInfo.appStoreNote}
-                              className="text-xs mb-2"
-                            />
-                          )}
-
-                          {rimeInfo.command && (
-                            <Code className="w-full" size="sm">
-                              {rimeInfo.command}
-                            </Code>
-                          )}
-
-                          {rimeInfo.commands && (
-                            <div className="space-y-2">
-                              {rimeInfo.commands.map((cmd, idx) => (
-                                <Code key={idx} className="w-full block" size="sm">
-                                  {cmd}
-                                </Code>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-
-                        {rimeInfo.configPath && (
-                          <div>
-                            <p className="text-sm font-semibold mb-2">
-                              📁 配置目录：
-                            </p>
-                            <Code className="w-full" size="sm">
-                              {rimeInfo.configPath}
-                            </Code>
-                          </div>
-                        )}
-
-                        <Alert
-                          color="warning"
-                          description="安装完成后，请重启输入法或重新登录系统，确保输入法正常工作后再继续下一步。"
-                          className="text-xs"
-                        />
-
-                        {rimeInfo.nixosNote && rimeInfo.nixosUrl && (
-                          <Alert
-                            color="primary"
-                            title="🐧 NixOS 用户"
-                            description={
-                              <div>
-                                <p className="mb-1">{rimeInfo.nixosNote}</p>
-                                <Link
-                                  href={rimeInfo.nixosUrl}
-                                  isExternal
-                                  showAnchorIcon
-                                  className="text-sm font-medium"
-                                >
-                                  查看 NixOS 安装文档
-                                </Link>
-                              </div>
-                            }
-                            className="text-xs"
-                          />
-                        )}
-                      </div>
-                    </div>
-                  )
-                })()}
-              </CardBody>
-            </Card>
-          )}
-
-          {/* Directory Selection Card */}
-          <Card>
-            <CardBody>
-              <h2 className="text-xl font-semibold mb-4">步骤 2：安装 KeyTao 方案</h2>
-
-              {osType === 'ios' ? (
-                <div className="space-y-4">
-                  <Alert
-                    color="primary"
-                    title="iOS 平台 — 元书输入法"
-                    description="iOS 不支持安装更新程序，请按以下步骤手动安装"
-                  />
-                  {releaseInfo && (
-                    <Alert
-                      color="success"
-                      title={`最新 KeyTao 版本: ${releaseInfo.github?.version ?? releaseInfo.version}${releaseInfo.gitee ? ` · Gitee: ${releaseInfo.gitee.version}` : ''}`}
-                      description={`发布时间: ${new Date(releaseInfo.publishedAt).toLocaleString('zh-CN')}`}
-                      icon={<IconDownload aria-hidden="true" className="w-5 h-5" />}
-                    />
-                  )}
-                  <div className="bg-default-50 rounded-lg p-5 border border-default-200">
-                    <ol className="list-decimal list-inside space-y-2 text-sm text-default-700">
-                      <li>
-                        前往{' '}
-                        <Link href="https://github.com/xkinput/KeyTao/releases/latest" isExternal showAnchorIcon className="text-sm">
-                          GitHub Releases
-                        </Link>
-                        ，复制 <Code size="sm">keytao-v*.zip</Code> 的下载链接
-                      </li>
-                      <li>
-                        打开{' '}
-                        <Link href="https://apps.apple.com/app/id6744464701" isExternal showAnchorIcon className="text-sm">
-                          元书输入法
-                        </Link>
-                        {' '}→ 输入方案 → 右上角「下载方案」→ 填写方案名称和下载链接 → 保存 → 点击下载
-                      </li>
-                      <li>返回「输入方案」→ 右上角「方案目录切换」→ 进入键道目录 → 右上角「打开」→ 部署 → 等待完成</li>
-                    </ol>
-                  </div>
-                </div>
-              ) : (osType === 'windows' || osType === 'macos') ? (
-                <div className="space-y-4">
-                  <Alert
-                    color="warning"
-                    title="系统限制"
-                    description={
-                      <span>
-                        由于系统权限限制，浏览器无法直接写入{' '}
-                        {osType === 'windows' && <><Code size="sm">%APPDATA%\Rime</Code> 目录</>}
-                        {osType === 'macos' && <><Code size="sm">~/Library/Rime</Code> 目录</>}
-                        ，请下载并运行键道安装更新程序完成安装与更新。
-                      </span>
-                    }
-                  />
-                  {releaseInfo && (
-                    <Alert
-                      color="success"
-                      title={`最新 KeyTao 版本: ${releaseInfo.github?.version ?? releaseInfo.version}${releaseInfo.gitee ? ` · Gitee: ${releaseInfo.gitee.version}` : ''}`}
-                      description={`发布时间: ${new Date(releaseInfo.publishedAt).toLocaleString('zh-CN')}`}
-                      icon={<IconDownload aria-hidden="true" className="w-5 h-5" />}
-                    />
-                  )}
-                  <div className="bg-default-50 rounded-lg p-5 border border-default-200">
-                    <div className="flex items-start gap-4 mb-4">
-                      <IconPackage aria-hidden="true" className="w-10 h-10 text-primary flex-shrink-0 mt-1" />
-                      <div>
-                        <p className="font-semibold text-lg">键道安装更新程序</p>
-                        <p className="text-sm text-default-500 mt-1">
-                          支持 Windows / macOS / Linux，自动完成 Rime 平台与 KeyTao 方案的安装与更新
-                        </p>
-                      </div>
-                    </div>
-                    <Button
-                      as={Link}
-                      href={INSTALLER_RELEASES_URL}
-                      isExternal
-                      color="primary"
-                      size="lg"
-                      startContent={<IconDownload aria-hidden="true" className="w-5 h-5" />}
-                    >
-                      前往下载安装程序
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {/* Installation Warning */}
-                  <Alert
-                    color="danger"
-                    title="重要提示"
-                    description={
-                      <>
-                        点击安装将会<span className="font-semibold underline">覆盖选择目录中的所有同名文件</span>！
-                        在执行安装操作前，请务必备份您的 Rime 配置目录，以免丢失个人配置和词库数据。
-                      </>
-                    }
-                    className="mb-3"
-                  />
-
-                  {releaseInfo && (
-                    <Alert
-                      color="success"
-                      title={`最新版本: ${releaseInfo.github?.version ?? releaseInfo.version}${releaseInfo.gitee ? ` · Gitee: ${releaseInfo.gitee.version}` : ''}`}
-                      description={`发布时间: ${new Date(releaseInfo.publishedAt).toLocaleString('zh-CN')}`}
-                      icon={<IconDownload aria-hidden="true" className="w-5 h-5" />}
-                      className="mb-3"
-                    />
-                  )}
-
-                  {releaseInfo && (releaseInfo.github || releaseInfo.gitee) && (
-                    <div className="flex items-center gap-2 mb-3">
-                      <span className="text-xs text-default-500">下载源：</span>
-                      {(['github', 'gitee'] as const).map((src) => {
-                        const info = src === 'github' ? releaseInfo.github : releaseInfo.gitee
-                        if (!info) return null
-                        return (
-                          <button
-                            key={src}
-                            onClick={() => setDownloadSource(src)}
-                            className={`px-3 py-1 text-xs rounded-full border transition-colors ${downloadSource === src
-                              ? 'bg-primary text-white border-primary'
-                              : 'bg-transparent text-default-500 border-default-300 hover:border-default-400'
-                              }`}
-                          >
-                            {src === 'github' ? `GitHub ${info.version}` : `Gitee ${info.version}`}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
-
-                  {!hasWriteSupport && (
-                    <>
-                      <Alert
-                        color="danger"
-                        title="权限不完整，无法安装"
-                        description={
-                          <>
-                            您的浏览器不支持文件写入功能。<br />
-                            <strong>请使用支持 File System Access API 的浏览器</strong>（如 Chrome 86+、Edge 86+）或使用 <strong>GitHub 同步功能</strong>进行安装。
-                          </>
-                        }
-                        className="mb-3"
-                      />
-                      <Alert
-                        title={<span className="flex items-center gap-2"><IconPackage aria-hidden="true" className="w-4 h-4" /> 手动安装方式</span>}
-                        description={
-                          <div className="text-xs space-y-1">
-                            <p>1. 前往 <Link href="https://github.com/xkinput/KeyTao/releases" isExternal showAnchorIcon className="text-xs">GitHub Releases</Link> 下载通用方案包 <Code size="sm">keytao-v*.zip</Code></p>
-                            <p>2. 解压压缩包到 Rime 配置目录中</p>
-                            <p>3. 重新部署 Rime 输入法即可</p>
-                          </div>
-                        }
-                        className="mb-3"
-                      />
-                    </>
-                  )}
-
-                  <p className="text-sm text-default-600 mb-2">
-                    选择一个目录，KeyTao 输入法方案将被安装到该目录
-                  </p>
-                  <div className="mb-4">
-                    <p className="text-xs text-default-500 mb-1">默认 Rime 配置目录：</p>
-                    <Code className="w-full" size="sm">{defaultPath}</Code>
-                  </div>
-
-                  <div className="flex gap-2 mb-4">
-                    <Button
-                      color="primary"
-                      onPress={selectDirectory}
-                      isLoading={isLoading}
-                      isDisabled={!hasWriteSupport || isLoading || isInstalling}
-                      className="flex-1 sm:flex-none"
-                    >
-                      {selectedDirectory ? '重新选择目录' : '选择安装目录'}
-                    </Button>
-
-                    {selectedDirectory && releaseInfo && (
-                      <Button
-                        onPress={downloadAndInstall}
-                        isLoading={isInstalling}
-                        isDisabled={isLoading || isInstalling}
-                        startContent={!isInstalling && <IconDownload aria-hidden="true" className="w-5 h-5" />}
-                        className="flex-1 sm:flex-none"
+                {/* Compact Platform Switcher List */}
+                <div role="radiogroup" aria-label="系统平台列表" className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-2">
+                  {PLATFORMS.map(item => {
+                    const Icon = item.icon
+                    const isSelected = item.id === selectedPlatformId
+                    const isDetected = item.id === detectedOS
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        onClick={() => setManualPlatform(item.id)}
+                        className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition-all ${
+                          isSelected
+                            ? 'border-primary bg-primary/10 text-primary ring-1 ring-primary/50'
+                            : 'border-default-200 bg-background/80 text-default-700 hover:border-default-400 hover:text-foreground'
+                        }`}
                       >
-                        {isInstalling ? '安装中...' : '立即安装'}
-                      </Button>
-                    )}
-                  </div>
-
-                  {isInstalling && (
-                    <Card className="bg-primary-50 border-primary-200 mb-3">
-                      <CardBody className="py-2">
-                        <Progress
-                          value={installProgress}
-                          color="primary"
-                          size="sm"
-                          className="mb-1"
-                          label={installStatus}
-                          valueLabel={`${Math.round(installProgress)}%`}
-                          showValueLabel
-                        />
-                      </CardBody>
-                    </Card>
-                  )}
-
-                  {selectedDirectory && (
-                    <Card className="bg-default-50 border-default-200 mb-4">
-                      <CardBody>
-                        <div className="flex items-center justify-between mb-2">
-                          <div className="flex items-center gap-2">
-                            <IconCheck aria-hidden="true" className="w-5 h-5 text-success" />
-                            <p className="text-sm font-semibold">
-                              已选择同步目录: {selectedDirectory.name}
-                            </p>
+                        <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 truncate text-xs font-semibold">
+                            <span>{item.name}</span>
+                            {isDetected && (
+                              <span className="rounded bg-primary/15 px-1 py-0.5 text-[9.5px] leading-none text-primary">
+                                当前
+                              </span>
+                            )}
                           </div>
-                          <Button
-                            isIconOnly
-                            size="sm"
-                            variant="light"
-                            onPress={refreshDirectory}
-                            isLoading={isLoading}
-                            isDisabled={isLoading || isInstalling}
-                            title="刷新目录内容"
-                          >
-                            <IconRefresh aria-hidden="true" className="w-4 h-4" />
-                          </Button>
                         </div>
-                        <div>
-                          <p className="text-xs text-default-600 mb-2">
-                            {`${files.length} 个项目`}
-                          </p>
-                          {files.length > 0 ? (
-                            <>
-                              <div className="max-h-48 overflow-y-auto border border-default-200 rounded-lg">
-                                <Listbox aria-label="Directory contents" variant="flat">
-                                  {files.slice(0, 30).map((item, index) => (
-                                    <ListboxItem
-                                      key={`${item.name}-${index}`}
-                                      startContent={getFileIcon(item)}
-                                      description={item.kind === 'directory' ? '文件夹' : '文件'}
-                                      className="text-xs"
-                                    >
-                                      {item.name}
-                                    </ListboxItem>
-                                  ))}
-                                </Listbox>
-                              </div>
-                              {files.length > 30 && (
-                                <p className="text-xs text-default-400 mt-2">还有 {files.length - 30} 个项目...</p>
-                              )}
-                            </>
-                          ) : (
-                            <div className="border border-default-200 rounded-lg p-4 text-center">
-                              <p className="text-sm text-default-400">该目录当前为空</p>
-                            </div>
-                          )}
-                        </div>
-                      </CardBody>
-                    </Card>
-                  )}
-
-                  {installSuccess && (
-                    <Alert
-                      color="success"
-                      title="安装完成！"
-                      description={
-                        <div>
-                          <p className="mb-2">KeyTao 输入法方案已成功安装到所选目录。</p>
-                          <p className="font-semibold">请前往输入法中点击&ldquo;重新部署&rdquo;即可使用。</p>
-                        </div>
-                      }
-                      onClose={() => setInstallSuccess(false)}
-                    />
-                  )}
-
-                  {error && (
-                    <Alert
-                      color="danger"
-                      title="错误"
-                      description={<div className="whitespace-pre-line">{error}</div>}
-                    />
-                  )}
-                </>
-              )}
-            </CardBody>
-          </Card>
-
-          {/* Instructions Card */}
-          <Card className="bg-primary-50 border-primary-200">
-            <CardBody className="py-3">
-              <h2 className="text-lg font-semibold mb-3 flex items-center gap-2"><IconClipboardList aria-hidden="true" className="w-5 h-5" /> 使用说明</h2>
-              <div className="space-y-3 text-xs">
-                <div>
-                  <p className="font-semibold mb-1.5">安装步骤：</p>
-                  <ol className="list-decimal list-inside space-y-1 text-default-600 ml-2">
-                    <li>点击 <strong>选择安装目录</strong> 按钮，选择您的 Rime 配置目录
-                    </li>
-                    <li><span className="text-danger font-bold">备份您的配置！</span>确保不会丢失个人数据</li>
-                    <li>点击 <strong>立即安装</strong> 按钮，系统将自动下载并解压最新版本</li>
-                    <li>等待安装完成后，在 Rime 输入法中点击 <strong>重新部署</strong></li>
-                    <li>部署完成后即可使用 KeyTao 输入法方案</li>
-                  </ol>
+                      </button>
+                    )
+                  })}
                 </div>
 
-                <Alert
-                  color="warning"
-                  title="注意事项"
-                  description={
-                    <ul className="list-disc list-inside space-y-0.5 ml-2 text-xs">
-                      <li>安装会覆盖目标目录中的同名文件</li>
-                      <li>请务必提前备份您的个人配置和词库</li>
-                      <li>如遇到权限问题，请选择有完整读写权限的目录</li>
-                    </ul>
-                  }
-                />
+                {/* Selected Platform Detail Panel */}
+                <div className="space-y-3 rounded-xl border border-default-200/80 bg-background/85 p-3.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+                      <ActivePlatformIcon className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-sm font-bold text-foreground">{selectedPlatform.name}</span>
+                        {detectedOS === selectedPlatform.id && (
+                          <span className="rounded-md bg-primary/12 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                            当前系统
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-default-500">{selectedPlatform.engine}</p>
+                    </div>
+                  </div>
 
-                <div>
-                  <p className="font-semibold mb-1.5">各平台 Rime 配置目录：</p>
-                  <ul className="list-disc list-inside space-y-0.5 text-default-600 ml-2">
-                    {osType === 'macos' && (
-                      <>
-                        <li><Code size="sm">~/Library/Rime/</Code> - 鼠须管标准目录（浏览器无法访问）</li>
-                        <li><Code size="sm">~/Documents/Rime</Code> - 推荐使用的替代目录</li>
-                        <li><Code size="sm">~/Desktop/Rime</Code> - 桌面目录（方便测试）</li>
-                      </>
-                    )}
-                    {osType === 'windows' && (
-                      <>
-                        <li><Code size="sm">%APPDATA%\Rime</Code> - 小狼毫标准目录</li>
-                        <li><Code size="sm">C:\Users\用户名\Documents\Rime</Code> - 替代目录</li>
-                      </>
-                    )}
-                    {osType === 'android' && (
-                      <>
-                        <li><Code size="sm">/sdcard/rime/</Code> - 同文输入法标准目录</li>
-                        <li><Code size="sm">内部存储/rime/</Code> - 备用目录</li>
-                        <li className="text-xs text-default-500 mt-1 flex items-center gap-1"><IconBulb aria-hidden="true" className="w-3 h-3" /> 在同文输入法设置中可以查看具体路径</li>
-                      </>
-                    )}
-                    {osType === 'ios' && (
-                      <>
-                        <li className="font-semibold">元书输入法安装步骤：</li>
-                        <li className="text-xs text-default-600 ml-2">1. 前往 GitHub Releases，复制 <Code size="sm">keytao-v*.zip</Code> 下载链接</li>
-                        <li className="text-xs text-default-600 ml-2">2. 打开元书输入法 → 输入方案 → 右上角「下载方案」→ 填写方案名称和下载链接 → 保存 → 点击下载</li>
-                        <li className="text-xs text-default-600 ml-2">3. 返回「输入方案」→ 右上角「方案目录切换」→ 进入键道目录 → 右上角「打开」→ 部署 → 等待完成</li>
-                      </>
-                    )}
-                  </ul>
+                  <code className="block truncate rounded-lg border border-default-200/80 bg-content2/60 px-2.5 py-1.5 font-mono text-[11px] text-default-700">
+                    {selectedPlatform.artifact}
+                  </code>
+
+                  <p className="text-xs leading-relaxed text-default-600">
+                    {selectedPlatform.tip}
+                  </p>
+
+                  <a
+                    href={APP_RELEASES_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm transition-all hover:opacity-95 active:scale-[0.98]"
+                  >
+                    <IconDownload className="h-4 w-4" aria-hidden="true" />
+                    下载 {selectedPlatform.name} 客户端
+                    <IconExternalLink className="h-3.5 w-3.5 opacity-80" aria-hidden="true" />
+                  </a>
+
+                  {selectedPlatform.extraLink && (
+                    <div className="text-center">
+                      {selectedPlatform.extraLink.external ? (
+                        <a
+                          href={selectedPlatform.extraLink.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                        >
+                          {selectedPlatform.extraLink.label}
+                          <IconExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      ) : (
+                        <a
+                          href={selectedPlatform.extraLink.href}
+                          className="text-xs font-medium text-primary hover:underline"
+                        >
+                          {selectedPlatform.extraLink.label}
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
-            </CardBody>
-          </Card>
-            </>
-          )}
+            </section>
+
+            {/* 2. Standalone KeyTao Rime Scheme Package Download Card */}
+            <section
+              id="rime-package"
+              aria-labelledby="rime-package-heading"
+              className="surface-panel space-y-3.5 rounded-2xl p-4 sm:p-5"
+            >
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <IconPackage className="h-4 w-4 text-primary" aria-hidden="true" />
+                    <h2 id="rime-package-heading" className="text-sm font-bold text-foreground">
+                      KeyTao Rime 方案包
+                    </h2>
+                  </div>
+                  {latestVersion && (
+                    <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-primary">
+                      {latestVersion}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs leading-relaxed text-default-600">
+                  需离线导入 KeyTao App 或在其他 Rime 引擎使用键道6词库时，可直接下载通用压缩包（<code className="font-mono text-[11px] text-foreground">keytao-v*.zip</code>）。
+                </p>
+                {publishedText && (
+                  <p className="text-[11px] text-default-400">最近更新：{publishedText}</p>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <a
+                  href={giteeDownloadHref}
+                  target={giteeDirectUrl ? undefined : '_blank'}
+                  rel={giteeDirectUrl ? undefined : 'noopener noreferrer'}
+                  className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-primary/12 px-3 text-xs font-semibold text-primary transition-colors hover:bg-primary/18 active:scale-[0.98]"
+                >
+                  <IconDownload className="h-3.5 w-3.5" aria-hidden="true" />
+                  {loadingRelease
+                    ? '获取 Gitee 镜像…'
+                    : `Gitee 高速下载${releaseInfo?.gitee?.version ? ` (${releaseInfo.gitee.version})` : ''}`}
+                </a>
+                <a
+                  href={githubDownloadHref}
+                  target={githubDirectUrl ? undefined : '_blank'}
+                  rel={githubDirectUrl ? undefined : 'noopener noreferrer'}
+                  className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-default-200 bg-background px-3 text-xs font-semibold text-foreground transition-colors hover:border-default-400 hover:bg-content2 active:scale-[0.98]"
+                >
+                  <IconBrandGithub className="h-3.5 w-3.5" aria-hidden="true" />
+                  {loadingRelease
+                    ? '获取 GitHub 链接…'
+                    : `GitHub 下载${releaseInfo?.github?.version ? ` (${releaseInfo.github.version})` : ''}`}
+                </a>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-default-200/70 pt-3 text-[11px] text-default-600">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <a
+                    href={SCHEME_GITHUB_RELEASES_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                  >
+                    GitHub
+                    <IconExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                  <a
+                    href={SCHEME_GITEE_RELEASES_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                  >
+                    Gitee
+                    <IconExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                  <a
+                    href="/api/install/ios-latest?source=gitee"
+                    className="text-primary hover:underline"
+                  >
+                    最新版直链
+                  </a>
+                </div>
+
+                {giteeDirectUrl && (
+                  <button
+                    type="button"
+                    onClick={() => copyLink('scheme-url', giteeDirectUrl)}
+                    className="inline-flex items-center gap-1 rounded-md border border-default-200 bg-background px-2 py-0.5 text-[11px] font-medium text-default-700 hover:border-default-400 hover:text-foreground"
+                  >
+                    {copiedKey === 'scheme-url' ? (
+                      <>
+                        <IconCheck className="h-3 w-3 text-success" aria-hidden="true" />
+                        已复制
+                      </>
+                    ) : (
+                      <>
+                        <IconCopy className="h-3 w-3" aria-hidden="true" />
+                        复制直链
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </section>
+          </aside>
         </div>
       </div>
-    </div>
+    </main>
   )
 }
-
-// TypeScript declarations for File System Access API
-declare global {
-  interface Window {
-    showDirectoryPicker(options?: {
-      mode?: 'read' | 'readwrite'
-    }): Promise<FileSystemDirectoryHandle>
-  }
-}
-
-export { }
