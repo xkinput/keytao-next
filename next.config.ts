@@ -14,7 +14,7 @@ const withSerwist = withSerwistInit({
   swDest: 'public/sw.js',
   disable: process.env.NODE_ENV !== 'production',
   additionalPrecacheEntries: [{ url: '/~offline', revision: offlineRevision }],
-  globPublicPatterns: ['**/*', '!librime-wasm/**/*'],
+  globPublicPatterns: ['**/*', '!librime-wasm/**/*', '!live2d/**/*'],
   maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
 })
 

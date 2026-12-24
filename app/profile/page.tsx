@@ -224,16 +224,19 @@ export default function ProfilePage() {
   }
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] p-8">
-      <div className="max-w-5xl mx-auto">
-        <div className="mb-6">
-          <h1 className="text-3xl font-bold">我的资料</h1>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <span className="min-w-0 break-words font-medium">{user.nickname || user.name}</span>
+    <main className="min-h-dvh py-8 md:py-10">
+      <div className="app-container max-w-5xl">
+        <header className="mb-6 flex flex-col gap-3 border-b border-default-200/70 pb-5 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="page-kicker">账户中心</p>
+            <h1 className="page-title">我的资料</h1>
+            <p className="mt-2 text-sm text-default-500">查看统计信息、AI 用量额度与账户绑定设置</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-default-200/80 bg-content1 px-3.5 py-2">
+            <span className="min-w-0 break-words text-sm font-semibold text-foreground">{user.nickname || user.name}</span>
             <UserBadges />
           </div>
-          <p className="text-default-500 mt-2">查看统计信息和管理账户设置</p>
-        </div>
+        </header>
 
         <div className="grid gap-6">
           {/* User Info Card */}
@@ -546,7 +549,7 @@ export default function ProfilePage() {
           </Card>
         </div>
       </div>
-    </div>
+    </main>
   )
 }
 

@@ -247,16 +247,17 @@ export default function UserDictionaryPage() {
   }
 
   return (
-    <div className="min-h-screen">
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-6">
+    <div className="min-h-dvh">
+      <main className="app-container py-8 md:py-10">
+        <header className="mb-6 flex flex-col gap-4 border-b border-default-200/70 pb-5 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <h1 className="text-3xl font-bold">我的词库</h1>
-            <p className="text-default-500 mt-2">这些词只属于当前账号，App 同步后会写入 keytao.user.dict.yaml。</p>
+            <p className="page-kicker">个人词库</p>
+            <h1 className="page-title">我的词库</h1>
+            <p className="mt-2 text-sm text-default-500">这些词只属于当前账号，App 同步后会写入 keytao.user.dict.yaml。</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Chip variant="flat">共 {data?.total ?? 0} 条</Chip>
-            <Button isIconOnly variant="flat" size="sm" onPress={() => mutate()} isLoading={isValidating} title="刷新">
+            <Button isIconOnly variant="flat" size="sm" onPress={() => mutate()} isLoading={isValidating} title="刷新" aria-label="刷新我的词库">
               <IconRefresh aria-hidden="true" className="w-4 h-4" />
             </Button>
             <Button variant="flat" size="sm" startContent={<IconFileDownload aria-hidden="true" className="w-4 h-4" />} onPress={handleImportDraft} isLoading={isImportingDraft}>
@@ -266,10 +267,10 @@ export default function UserDictionaryPage() {
               导出
             </Button>
           </div>
-        </div>
+        </header>
 
-        <div className="grid gap-6 lg:grid-cols-[360px_1fr]">
-          <Card>
+        <div className="grid items-start gap-6 lg:grid-cols-[360px_minmax(0,1fr)]">
+          <Card className="lg:sticky lg:top-20">
             <CardHeader className="flex items-center justify-between">
               <h2 className="text-lg font-semibold">{editingId ? '编辑词条' : '新增词条'}</h2>
               {editingId && (

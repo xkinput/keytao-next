@@ -203,6 +203,45 @@ function fieldAriaLabel(label: React.ReactNode, ariaLabel: unknown, placeholder:
 }
 
 const buttonBaseClass = 'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md text-sm font-medium tracking-normal transition-[background-color,border-color,color,box-shadow,transform] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:ring-offset-2 focus-visible:ring-offset-background'
+
+function linkButtonVariantClass(color?: string, variant?: string, size?: unknown, isIconOnly?: boolean) {
+  const sizeClass = isIconOnly
+    ? size === 'sm' ? 'h-8 w-8' : size === 'lg' ? 'h-11 w-11' : 'h-9 w-9'
+    : size === 'sm' ? 'h-8 px-3 text-xs rounded-lg' : size === 'lg' ? 'h-11 px-5 text-sm rounded-xl' : 'h-9 px-4 text-sm rounded-lg'
+
+  if (variant === 'light' || variant === 'ghost') {
+    const fg = color === 'danger' ? 'text-danger hover:bg-danger/10' : color === 'primary' ? 'text-primary hover:bg-primary/10' : 'text-default-700 hover:bg-content2 hover:text-foreground'
+    return cn(sizeClass, fg)
+  }
+  if (variant === 'bordered') {
+    const border = color === 'primary'
+      ? 'border border-primary/45 text-primary hover:bg-primary/10'
+      : color === 'danger'
+        ? 'border border-danger/45 text-danger hover:bg-danger/10'
+        : 'border border-default-200 bg-background text-foreground hover:border-default-400 hover:bg-content2'
+    return cn(sizeClass, border)
+  }
+  if (variant === 'flat' || variant === 'faded') {
+    const soft = color === 'primary'
+      ? 'bg-primary/12 text-primary hover:bg-primary/18'
+      : color === 'danger'
+        ? 'bg-danger/12 text-danger hover:bg-danger/18'
+        : color === 'success'
+          ? 'bg-success/12 text-success hover:bg-success/18'
+          : 'border border-default-200/80 bg-content1 text-default-700 hover:bg-content2 hover:text-foreground'
+    return cn(sizeClass, soft)
+  }
+  if (color === 'danger') {
+    return cn(sizeClass, 'bg-danger text-white shadow-sm hover:opacity-95')
+  }
+  if (color === 'success') {
+    return cn(sizeClass, 'bg-success text-white shadow-sm hover:opacity-95')
+  }
+  if (color === 'primary') {
+    return cn(sizeClass, 'bg-primary text-primary-foreground shadow-sm hover:opacity-95')
+  }
+  return cn(sizeClass, 'border border-default-200 bg-content1 text-foreground hover:bg-content2')
+}
 const fieldWrapperClass = 'flex min-h-10 min-w-0 items-center gap-2 rounded-md border border-default-200 bg-field px-3 text-sm text-field-foreground shadow-[0_1px_0_hsl(var(--shadow-color)/0.04)] transition-[border-color,box-shadow,background-color,transform] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] focus-within:border-default-300 focus-within:shadow-[0_0_0_3px_color-mix(in_oklab,var(--foreground)_8%,transparent)]'
 const fieldInputClass = 'min-w-0 flex-1 bg-transparent outline-none placeholder:text-field-placeholder disabled:opacity-60'
 const cardBaseClass = 'gap-0 rounded-xl border border-default-200 bg-content1/94 p-0 shadow-[0_1px_1px_hsl(var(--shadow-color)/0.05),0_18px_42px_hsl(var(--shadow-color)/0.045)]'
@@ -281,16 +320,17 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(function Button
 
   if (Component && Component !== H.Button) {
     const Element = Component
+    const { size, isIconOnly, isExternal, ...restProps } = props
+    const externalProps = isExternal ? { target: target ?? '_blank', rel: rel ?? 'noopener noreferrer' } : { target, rel }
     return (
       <Element
         ref={ref}
-        className={resolvedClassName}
+        className={cn(buttonBaseClass, linkButtonVariantClass(color, variant, size, Boolean(isIconOnly)), className)}
         href={href}
-        target={target}
-        rel={rel}
+        {...externalProps}
         aria-disabled={disabledValue || undefined}
         onClick={disabledValue ? undefined : onClick ?? (() => onPress?.())}
-        {...props}
+        {...restProps}
       >
         {content}
       </Element>

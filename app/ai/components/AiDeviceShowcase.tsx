@@ -128,20 +128,20 @@ function useTablistKeyboard<T extends string>(items: readonly T[], active: T, se
 }
 
 const PC_TABS: { key: PcScene; label: string; badge: string }[] = [
+  { key: 'predict', label: '联想与纠错', badge: 'Tab' },
   { key: 'live', label: '边输边译/润色', badge: '⌃⌥T · ⌃⌥P' },
   { key: 'panel', label: '润色翻译面板', badge: '⌃⌥A' },
-  { key: 'predict', label: '联想与纠错', badge: 'Tab' },
 ]
 
 const MOBILE_TABS: { key: MobileScene; label: string; badge: string }[] = [
+  { key: 'cloud', label: '云条联想纠错', badge: '轻点上屏' },
   { key: 'live', label: '边打边译', badge: '输入即译' },
   { key: 'panel', label: '润色翻译面板', badge: '4风格·8语种' },
-  { key: 'cloud', label: '云条联想纠错', badge: '轻点上屏' },
 ]
 
 export function AiDeviceShowcase() {
   // PC interactive states
-  const [pcScene, setPcScene] = useState<PcScene>('live')
+  const [pcScene, setPcScene] = useState<PcScene>('predict')
   const [pcLiveMode, setPcLiveMode] = useState<'translate' | 'polish'>('translate')
   const [pcLiveLang, setPcLiveLang] = useState<LangKey>('en')
   const [pcLiveStyle, setPcLiveStyle] = useState<PolishStyleKey>('formal')
@@ -153,11 +153,11 @@ export function AiDeviceShowcase() {
   const [pcPanelApplied, setPcPanelApplied] = useState(false)
   const [pcPanelCopied, setPcPanelCopied] = useState(false)
 
-  const [pcPredictMode, setPcPredictMode] = useState<'predict' | 'correction' | 'preedit'>('correction')
+  const [pcPredictMode, setPcPredictMode] = useState<'predict' | 'correction' | 'preedit'>('predict')
   const [pcPredictApplied, setPcPredictApplied] = useState(false)
 
   // Mobile interactive states
-  const [mobileScene, setMobileScene] = useState<MobileScene>('live')
+  const [mobileScene, setMobileScene] = useState<MobileScene>('cloud')
   const [mobileLiveLang, setMobileLiveLang] = useState<LangKey>('en')
   const [mobileLiveApplied, setMobileLiveApplied] = useState(false)
 
@@ -166,7 +166,7 @@ export function AiDeviceShowcase() {
   const [mobilePanelLang, setMobilePanelLang] = useState<LangKey>('en')
   const [mobilePanelApplied, setMobilePanelApplied] = useState(false)
 
-  const [mobileCloudMode, setMobileCloudMode] = useState<'predict' | 'correction'>('correction')
+  const [mobileCloudMode, setMobileCloudMode] = useState<'predict' | 'correction'>('predict')
   const [mobileCloudApplied, setMobileCloudApplied] = useState(false)
 
   const pcTabNav = useTablistKeyboard(
@@ -649,9 +649,9 @@ export function AiDeviceShowcase() {
                     <div className="flex flex-wrap items-center gap-1.5">
                       {(
                         [
+                          ['predict', '上下文整句联想'],
                           ['correction', '同音错字原地修复'],
                           ['preedit', '预编辑英文拼写纠偏'],
-                          ['predict', '上下文整句联想'],
                         ] as const
                       ).map(([modeKey, label]) => (
                         <button
@@ -1171,17 +1171,6 @@ export function AiDeviceShowcase() {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => { setMobileCloudMode('correction'); setMobileCloudApplied(false) }}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
-                      mobileCloudMode === 'correction'
-                        ? 'border-primary bg-primary text-primary-foreground'
-                        : 'border-default-200 bg-content1 text-default-700'
-                    }`}
-                  >
-                    看错字修复（吃反 → 吃饭）
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => { setMobileCloudMode('predict'); setMobileCloudApplied(false) }}
                     className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
                       mobileCloudMode === 'predict'
@@ -1190,6 +1179,17 @@ export function AiDeviceShowcase() {
                     }`}
                   >
                     看上下文联想（去 → 郊外露营）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setMobileCloudMode('correction'); setMobileCloudApplied(false) }}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                      mobileCloudMode === 'correction'
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-default-200 bg-content1 text-default-700'
+                    }`}
+                  >
+                    看错字修复（吃反 → 吃饭）
                   </button>
                 </div>
                 <div className="rounded-xl border border-default-200/80 bg-content1/80 p-3.5 text-xs leading-relaxed text-default-600">

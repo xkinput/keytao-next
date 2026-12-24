@@ -210,37 +210,32 @@ export default function SponsorPage() {
   }
 
   return (
-    <main className="min-h-screen bg-background">
-      <div className="max-w-2xl mx-auto px-4 py-6 flex flex-col items-center gap-6">
-
+    <main className="min-h-dvh py-8 md:py-10">
+      <div className="app-container max-w-5xl space-y-6">
         {/* Header */}
-        <div className="flex flex-col items-center gap-4 text-center">
-          <div className="w-16 h-16 rounded-full bg-pink-100 dark:bg-pink-900/30 flex items-center justify-center">
-            <IconCoffee aria-hidden="true" className="w-8 h-8 text-pink-500" />
+        <header className="flex flex-col gap-4 border-b border-default-200/70 pb-5 sm:flex-row sm:items-end sm:justify-between">
+          <div className="max-w-2xl space-y-2">
+            <p className="page-kicker">社区支持 · 开源免费</p>
+            <h1 className="page-title">赞助键道项目开发</h1>
+            <p className="text-sm leading-relaxed text-default-600">
+              键道是一款由社区驱动的开源免费汉字输入方案。您的赞助将用于域名、服务器、AI 接口等基础设施与跨平台客户端的持续维护。
+            </p>
           </div>
-          <h1 className="text-3xl font-bold text-foreground">赞助键道项目开发</h1>
-          <p className="text-default-500 text-base leading-relaxed max-w-md">
-            键道是一款完全由社区驱动的汉字输入方案，所有工具均开源、免费。
-            你的赞助将用于域名、服务器、AI 接口等基础设施的持续投入，以及开发者的日常维护。
-          </p>
-          <Button as="a" href="keytao://ime/billing-return" size="sm" variant="flat">
-            返回 KeyTao App
-          </Button>
-        </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button as={NextLink} href="/ai" size="sm" color="primary" variant="flat">
+              KeyTao AI 订阅
+            </Button>
+            <Button as="a" href="keytao://ime/billing-return" size="sm" variant="bordered">
+              返回 KeyTao App
+            </Button>
+          </div>
+        </header>
 
-        {/* Covered costs */}
-        <div className="w-full rounded-2xl border border-default-200 bg-content1 p-6 flex flex-col gap-4">
-          <h2 className="text-sm font-semibold text-default-500 uppercase tracking-wide">赞助将用于</h2>
-          <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm text-default-700">
-            <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />喵喵 AI · QQ 机器人运营</li>
-            <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />键道加词词库管理系统（本网站）</li>
-            <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />KeyTao键道App · 跨平台输入法与安装工具更新维护</li>
-            <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />以及未来发布在 xkinput 组织下的所有项目</li>
-          </ul>
-        </div>
-
-        {/* Sponsor Payment Section — guest donations allowed directly; logged-in users can also create tracked orders */}
-        <section className="w-full rounded-2xl border border-default-200 bg-content1 p-6 flex flex-col gap-4">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.9fr)]">
+          {/* Left Column: Sponsor Checkout + Contact */}
+          <div className="min-w-0 space-y-6">
+            {/* Sponsor Payment Section — guest donations allowed directly; logged-in users can also create tracked orders */}
+            <section className="surface-panel flex w-full flex-col gap-4 rounded-2xl p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-semibold text-foreground">扫码赞助键道</h2>
@@ -514,92 +509,95 @@ export default function SponsorPage() {
           )}
         </section>
 
-        {/* AI subscription shortcut */}
-        <div className="w-full rounded-2xl border border-default-200 bg-content1 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-sm text-default-600">
-            想升级 KeyTao AI 云端联想与润色额度？
+            {/* Support Contact Card */}
+            <SupportContactCard orderNo={activeOrder?.orderNo} accountHint={user?.name} />
           </div>
-          <Button as={NextLink} href="/ai" size="sm" color="primary" variant="flat">
-            前往 KeyTao AI →
-          </Button>
-        </div>
 
-        {/* Sponsors list */}
-        <div className="w-full flex flex-col gap-3">
-          <h2 className="text-sm font-semibold text-default-500 uppercase tracking-wide flex items-center gap-2">
-            <IconHeart aria-hidden="true" className="w-4 h-4 text-pink-400" />
-            赞助者名单
-          </h2>
-          {isLoading ? (
-            <div className="flex justify-center py-8"><Spinner size="sm" /></div>
-          ) : !sponsors || sponsors.length === 0 ? (
-            <p className="text-sm text-default-400 text-center py-6">暂无赞助者，成为第一位支持者 ☕</p>
-          ) : (
-            <div className="w-full flex flex-col divide-y divide-default-100 rounded-2xl border border-default-200 bg-content1 overflow-hidden">
-              {sponsors.map(s => {
-                const ch = channelLabel[s.channel] ?? channelLabel.other
-                return (
-                  <div key={s.id} className="flex items-start gap-3 px-4 py-3">
-                    <div className="w-8 h-8 rounded-full bg-pink-100 dark:bg-pink-900/30 flex items-center justify-center shrink-0 mt-0.5">
-                      <IconCoffee aria-hidden="true" className="w-4 h-4 text-pink-400" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-medium text-sm text-foreground">{s.displayName}</span>
-                        <Chip size="sm" color={ch.color} variant="flat" className="h-4 text-[10px]">{ch.label}</Chip>
-                        <span className="text-xs text-pink-500 font-semibold">¥{s.amount}</span>
+          {/* Right Column: Covered Costs, Sponsors Wall & Open Source Projects */}
+          <aside className="min-w-0 space-y-6">
+            {/* Covered costs */}
+            <section className="surface-panel flex w-full flex-col gap-3 rounded-2xl p-5">
+              <h2 className="text-sm font-bold text-foreground">赞助将用于</h2>
+              <ul className="space-y-2 text-xs leading-relaxed text-default-600">
+                <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-pink-400" />喵喵 AI · QQ 机器人运营与基础设施</li>
+                <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-pink-400" />键道加词词库管理系统（本网站）</li>
+                <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-pink-400" />KeyTao 跨平台输入法客户端更新维护</li>
+                <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-pink-400" />以及 xkinput 开源组织下的全部生态项目</li>
+              </ul>
+            </section>
+
+            {/* Sponsors list */}
+            <section className="surface-panel flex w-full flex-col gap-3 rounded-2xl p-5">
+              <h2 className="flex items-center gap-2 text-sm font-bold text-foreground">
+                <IconHeart aria-hidden="true" className="h-4 w-4 text-pink-400" />
+                赞助者名单
+              </h2>
+              {isLoading ? (
+                <div className="flex justify-center py-6"><Spinner size="sm" /></div>
+              ) : !sponsors || sponsors.length === 0 ? (
+                <p className="py-5 text-center text-xs text-default-400">暂无赞助者，成为第一位支持者 ☕</p>
+              ) : (
+                <div className="max-h-[380px] divide-y divide-default-100 overflow-y-auto overscroll-contain rounded-xl border border-default-200/80 bg-background/60">
+                  {sponsors.map(s => {
+                    const ch = channelLabel[s.channel] ?? channelLabel.other
+                    return (
+                      <div key={s.id} className="flex items-start gap-2.5 px-3.5 py-2.5">
+                        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-pink-100 dark:bg-pink-900/30">
+                          <IconCoffee aria-hidden="true" className="h-3.5 w-3.5 text-pink-400" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-semibold text-foreground">{s.displayName}</span>
+                            <Chip size="sm" color={ch.color} variant="flat" className="h-4 text-[10px]">{ch.label}</Chip>
+                            <span className="font-mono text-xs font-semibold text-pink-500">¥{s.amount}</span>
+                          </div>
+                          {s.message && (
+                            <p className="mt-0.5 truncate text-[11px] text-default-500">{s.message}</p>
+                          )}
+                        </div>
+                        <span className="mt-0.5 shrink-0 text-[10px] text-default-400">
+                          {new Date(s.createdAt).toLocaleDateString('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' })}
+                        </span>
                       </div>
-                      {s.message && (
-                        <p className="text-xs text-default-400 mt-0.5 truncate">{s.message}</p>
-                      )}
-                    </div>
-                    <span className="text-[10px] text-default-300 shrink-0 mt-1">
-                      {new Date(s.createdAt).toLocaleDateString('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' })}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Support Contact Card */}
-        <SupportContactCard orderNo={activeOrder?.orderNo} accountHint={user?.name} />
-
-        {/* Open source projects */}
-        <div className="w-full flex flex-col gap-3">
-          <h2 className="text-sm font-semibold text-default-500 uppercase tracking-wide">开源项目</h2>
-          {projects.map(p => (
-            <Link
-              key={p.name}
-              href={p.href}
-              isExternal
-              className="flex items-center justify-between rounded-xl border border-default-200 bg-content1 px-4 py-3 hover:bg-default-100 transition-colors group"
-            >
-              <div className="flex items-center gap-3">
-                <IconBrandGithubFilled title="GitHub" className="w-4 h-4 text-default-500 shrink-0" />
-                <div>
-                  <p className="text-sm font-medium text-foreground">xkinput / {p.name}</p>
-                  <p className="text-xs text-default-400">{p.desc}</p>
+                    )
+                  })}
                 </div>
-              </div>
-              <IconExternalLink aria-hidden="true" className="w-3.5 h-3.5 text-default-300 group-hover:text-default-500 transition-colors shrink-0" />
-            </Link>
-          ))}
-          <Button
-            as={Link}
-            href="https://github.com/xkinput"
-            isExternal
-            variant="bordered"
-            size="sm"
-            startContent={<IconBrandGithubFilled title="GitHub" className="w-4 h-4" />}
-            className="mt-1 self-start"
-          >
-            查看 xkinput 组织
-          </Button>
-        </div>
+              )}
+            </section>
 
-        <p className="text-xs text-default-400 text-center">感谢每一位支持者，是你们让键道持续成长 ☕</p>
+            {/* Open source projects */}
+            <section className="surface-panel flex w-full flex-col gap-2.5 rounded-2xl p-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-foreground">开源项目</h2>
+                <Link
+                  href="https://github.com/xkinput"
+                  isExternal
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                >
+                  xkinput 组织
+                  <IconExternalLink aria-hidden="true" className="h-3 w-3" />
+                </Link>
+              </div>
+              {projects.map(p => (
+                <Link
+                  key={p.name}
+                  href={p.href}
+                  isExternal
+                  className="group flex items-center justify-between rounded-xl border border-default-200/80 bg-background/70 px-3.5 py-2.5 transition-colors hover:border-primary/40 hover:bg-content2/60"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <IconBrandGithubFilled title="GitHub" className="h-4 w-4 shrink-0 text-default-500" />
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-foreground">xkinput / {p.name}</p>
+                      <p className="truncate text-[11px] text-default-400">{p.desc}</p>
+                    </div>
+                  </div>
+                  <IconExternalLink aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-default-300 transition-colors group-hover:text-primary" />
+                </Link>
+              ))}
+            </section>
+          </aside>
+        </div>
       </div>
     </main>
   )

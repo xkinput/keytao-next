@@ -97,24 +97,26 @@ export default function PullRequestsPage() {
   }
 
   return (
-    <div className="min-h-screen">
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="flex justify-between items-center mb-6">
+    <div className="min-h-dvh">
+      <main className="app-container py-8 md:py-10">
+        <header className="mb-6 flex flex-col gap-4 border-b border-default-200/70 pb-5 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <h2 className="text-2xl font-bold mb-2">修改提议</h2>
-            <p className="text-default-500">
-              共 {data?.pagination.total || 0} 个提议
+            <p className="page-kicker">词库协作</p>
+            <h1 className="page-title">修改提议</h1>
+            <p className="mt-2 text-sm text-default-500">
+              共 {data?.pagination.total || 0} 个社区提交的词条变更提议
             </p>
           </div>
           <Button
             isIconOnly
             variant="flat"
             size="sm"
+            aria-label="刷新修改提议"
             onPress={() => mutate()}
           >
             <IconRefresh aria-hidden="true" className="w-4 h-4" />
           </Button>
-        </div>
+        </header>
 
         <Tabs
           selectedKey={status}

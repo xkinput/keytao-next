@@ -70,35 +70,35 @@ export function AiFeatureExamples() {
 
       {/* Feature Grid: 2x2 Asymmetric Concrete Examples */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {/* Card 1: 边输边译 & 边输边润色 */}
+        {/* Card 1: 云端智能联想与整句续写 */}
         <article className="surface-panel flex flex-col justify-between gap-4 rounded-2xl p-5">
           <div className="space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/12 text-primary">
-                  <IconBolt className="h-4 w-4" aria-hidden="true" />
+                  <IconCloud className="h-4 w-4" aria-hidden="true" />
                 </span>
                 <div>
-                  <h3 className="text-base font-semibold text-foreground">边输边译 &amp; 边输边润色</h3>
-                  <p className="text-xs text-default-500">停顿 0.5 秒自动出结果，不用切任何软件</p>
+                  <h3 className="text-base font-semibold text-foreground">云端智能联想与上下文续写</h3>
+                  <p className="text-xs text-default-500">结合上文语境预测下文词组与整句</p>
                 </div>
               </div>
               <span className="shrink-0 rounded-md border border-primary/25 bg-primary/8 px-2 py-0.5 text-[11px] font-semibold text-primary">
-                高频推荐
+                五端全支持
               </span>
             </div>
 
             <div className="space-y-2 rounded-xl border border-default-200/80 bg-background/75 p-3.5 text-xs">
-              <div className="space-y-1">
-                <span className="text-[11px] font-medium text-default-400">你在聊天框打中文</span>
-                <p className="font-medium text-foreground">「明天的评审会改到下午三点，麻烦提前看下文档」</p>
+              <div className="text-default-600">
+                输入上文：<span className="font-medium text-foreground">「今天天气」</span> / <span className="font-medium text-foreground">「周末准备去」</span>
               </div>
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-primary">
-                <IconArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                实时浮条自动输出译文，一键替换上屏
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded-md bg-primary/14 px-2 py-1 font-semibold text-primary">1 真不错</span>
+                <span className="rounded-md bg-content2 px-2 py-1 text-default-700">2 挺好的</span>
+                <span className="rounded-md bg-content2 px-2 py-1 text-default-700">3 有点冷</span>
               </div>
-              <p className="rounded-lg bg-primary/8 px-2.5 py-2 font-medium text-foreground">
-                Tomorrow&apos;s review meeting is moved to 3:00 PM. Please check the doc in advance.
+              <p className="text-[11px] leading-relaxed text-default-500">
+                支持自定义触发方式（停顿自动 / 按空格触发）及延迟时间（200–1500 ms），采用两阶段确认协议：输入打断、超时或无建议时不扣额度。
               </p>
             </div>
           </div>
@@ -107,14 +107,14 @@ export function AiFeatureExamples() {
             <div className="flex items-center gap-1.5">
               <IconDeviceDesktop className="h-3.5 w-3.5 shrink-0 text-default-400" aria-hidden="true" />
               <span>
-                macOS：<kbd className="rounded bg-content2 px-1.5 py-0.5 font-mono text-[11px]">⌃⌥T</kbd> 边译 ·{' '}
-                <kbd className="rounded bg-content2 px-1.5 py-0.5 font-mono text-[11px]">⌃⌥P</kbd> 边润 ·{' '}
-                <kbd className="rounded bg-content2 px-1.5 py-0.5 font-mono text-[11px]">⌃⌥↩</kbd> 替换
+                PC 端：<kbd className="rounded bg-content2 px-1.5 py-0.5 font-mono text-[11px]">Tab</kbd> 上屏首位 ·{' '}
+                <kbd className="rounded bg-content2 px-1.5 py-0.5 font-mono text-[11px]">1-8</kbd> 选词 ·{' '}
+                <kbd className="rounded bg-content2 px-1.5 py-0.5 font-mono text-[11px]">Esc</kbd> 关闭
               </span>
             </div>
             <div className="flex items-center gap-1.5">
               <IconDeviceMobile className="h-3.5 w-3.5 shrink-0 text-default-400" aria-hidden="true" />
-              <span>iOS / Android：键盘工具栏点「AI」→ 点「⚡ 边打边译」→ 点「替换」</span>
+              <span>移动端：键盘上方滑出悬浮云条，轻点胶囊补全上屏</span>
             </div>
           </div>
         </article>
@@ -176,35 +176,35 @@ export function AiFeatureExamples() {
           </div>
         </article>
 
-        {/* Card 3: 云端智能联想与整句续写 */}
+        {/* Card 3: 边输边译 & 边输边润色 */}
         <article className="surface-panel flex flex-col justify-between gap-4 rounded-2xl p-5">
           <div className="space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/12 text-primary">
-                  <IconCloud className="h-4 w-4" aria-hidden="true" />
+                  <IconBolt className="h-4 w-4" aria-hidden="true" />
                 </span>
                 <div>
-                  <h3 className="text-base font-semibold text-foreground">云端智能联想与上下文续写</h3>
-                  <p className="text-xs text-default-500">结合上文语境预测下文词组与整句</p>
+                  <h3 className="text-base font-semibold text-foreground">边输边译 &amp; 边输边润色</h3>
+                  <p className="text-xs text-default-500">停顿 0.5 秒自动出结果，不用切任何软件</p>
                 </div>
               </div>
-              <span className="shrink-0 rounded-md border border-default-200 bg-content2 px-2 py-0.5 text-[11px] font-medium text-default-600">
-                五端全支持
+              <span className="shrink-0 rounded-md border border-primary/25 bg-primary/8 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                高频推荐
               </span>
             </div>
 
             <div className="space-y-2 rounded-xl border border-default-200/80 bg-background/75 p-3.5 text-xs">
-              <div className="text-default-600">
-                输入上文：<span className="font-medium text-foreground">「今天天气」</span> / <span className="font-medium text-foreground">「周末准备去」</span>
+              <div className="space-y-1">
+                <span className="text-[11px] font-medium text-default-400">你在聊天框打中文</span>
+                <p className="font-medium text-foreground">「明天的评审会改到下午三点，麻烦提前看下文档」</p>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="rounded-md bg-primary/14 px-2 py-1 font-semibold text-primary">1 真不错</span>
-                <span className="rounded-md bg-content2 px-2 py-1 text-default-700">2 挺好的</span>
-                <span className="rounded-md bg-content2 px-2 py-1 text-default-700">3 有点冷</span>
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-primary">
+                <IconArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                实时浮条自动输出译文，一键替换上屏
               </div>
-              <p className="text-[11px] leading-relaxed text-default-500">
-                支持自定义触发方式（停顿自动 / 按空格触发）及延迟时间（200–1500 ms），采用两阶段确认协议：输入打断、超时或无建议时不扣额度。
+              <p className="rounded-lg bg-primary/8 px-2.5 py-2 font-medium text-foreground">
+                Tomorrow&apos;s review meeting is moved to 3:00 PM. Please check the doc in advance.
               </p>
             </div>
           </div>
@@ -213,14 +213,14 @@ export function AiFeatureExamples() {
             <div className="flex items-center gap-1.5">
               <IconDeviceDesktop className="h-3.5 w-3.5 shrink-0 text-default-400" aria-hidden="true" />
               <span>
-                PC 端：<kbd className="rounded bg-content2 px-1.5 py-0.5 font-mono text-[11px]">Tab</kbd> 上屏首位 ·{' '}
-                <kbd className="rounded bg-content2 px-1.5 py-0.5 font-mono text-[11px]">1-8</kbd> 选词 ·{' '}
-                <kbd className="rounded bg-content2 px-1.5 py-0.5 font-mono text-[11px]">Esc</kbd> 关闭
+                macOS：<kbd className="rounded bg-content2 px-1.5 py-0.5 font-mono text-[11px]">⌃⌥T</kbd> 边译 ·{' '}
+                <kbd className="rounded bg-content2 px-1.5 py-0.5 font-mono text-[11px]">⌃⌥P</kbd> 边润 ·{' '}
+                <kbd className="rounded bg-content2 px-1.5 py-0.5 font-mono text-[11px]">⌃⌥↩</kbd> 替换
               </span>
             </div>
             <div className="flex items-center gap-1.5">
               <IconDeviceMobile className="h-3.5 w-3.5 shrink-0 text-default-400" aria-hidden="true" />
-              <span>移动端：键盘上方滑出悬浮云条，轻点胶囊补全上屏</span>
+              <span>iOS / Android：键盘工具栏点「AI」→ 点「⚡ 边打边译」→ 点「替换」</span>
             </div>
           </div>
         </article>

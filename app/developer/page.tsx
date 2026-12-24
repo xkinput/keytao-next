@@ -198,12 +198,13 @@ function DeveloperContent({ userId }: { userId: number }) {
   const keys = data?.keys ?? []
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] p-8">
-      <div className="max-w-4xl mx-auto">
-        <div className="mb-6">
-          <h1 className="text-3xl font-bold">开发者 API</h1>
-          <p className="text-default-500 mt-2">通过 API Key 调用词库查询接口，频率限制：1 次/秒</p>
-        </div>
+    <main className="min-h-dvh py-8 md:py-10">
+      <div className="app-container max-w-5xl">
+        <header className="mb-6 border-b border-default-200/70 pb-5">
+          <p className="page-kicker">开放接口</p>
+          <h1 className="page-title">开发者 API</h1>
+          <p className="mt-2 text-sm text-default-500">通过 API Key 调用词库查询接口，频率限制：1 次/秒</p>
+        </header>
 
         <div className="grid gap-6">
           {/* API Keys */}
@@ -524,7 +525,7 @@ curl -X POST -H "Content-Type: application/json" -H "X-API-Key: kt_xxx" \\
           </form>
         </ModalContent>
       </Modal>
-    </div>
+    </main>
   )
 }
 

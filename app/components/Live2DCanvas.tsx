@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 const CUBISM2_RUNTIME_URL = 'https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js'
 const MODEL_URL =
   process.env.NEXT_PUBLIC_LIVE2D_MODEL ||
-  'https://cdn.jsdelivr.net/npm/live2d-widget-model-shizuku@1.0.5/assets/shizuku.model.json'
+  '/live2d/tororo/tororo.model.json'
 
 let cubism2RuntimePromise: Promise<void> | null = null
 
@@ -160,7 +160,10 @@ export default function Live2DCanvas({ width, height, onHit }: Props) {
 
   return (
     <div style={{ width, height, position: 'relative', cursor: 'pointer' }}>
-      <div ref={canvasHostRef} className="absolute inset-0" />
+      <div
+        ref={canvasHostRef}
+        className="absolute inset-0 drop-shadow-[0_2px_6px_rgba(15,23,42,0.18)] dark:drop-shadow-[0_3px_10px_rgba(0,0,0,0.45)]"
+      />
       {status === 'loading' && (
         <div className="absolute inset-0 flex items-center justify-center text-xs text-foreground-400">
           加载中…
