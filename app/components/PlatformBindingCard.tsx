@@ -183,7 +183,7 @@ export function PlatformBindingCard() {
       <CardBody>
         <div className="space-y-4">
           <p className="text-sm text-default-500">
-            绑定 QQ 或 Telegram 账号后，可以通过机器人直接创建词条和 PR
+            绑定 QQ 账号后，可以通过机器人直接创建词条和 PR
           </p>
 
           <Divider />
@@ -225,24 +225,16 @@ export function PlatformBindingCard() {
                   )}
                 </div>
 
-                {/* Telegram Binding */}
-                <div className="flex items-center justify-between p-3 bg-default-100 rounded-lg">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium">Telegram：</span>
-                    {bindings.telegramId ? (
-                      <>
-                        <Chip size="sm" color="success" variant="flat">
-                          已绑定
-                        </Chip>
-                        <span className="text-sm text-default-600">{bindings.telegramId}</span>
-                      </>
-                    ) : (
-                      <Chip size="sm" color="default" variant="flat">
-                        未绑定
+                {/* Telegram Binding (only shown for legacy bound accounts so users can unbind) */}
+                {bindings.telegramId && (
+                  <div className="flex items-center justify-between p-3 bg-default-100 rounded-lg">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium">Telegram：</span>
+                      <Chip size="sm" color="success" variant="flat">
+                        已绑定
                       </Chip>
-                    )}
-                  </div>
-                  {bindings.telegramId && (
+                      <span className="text-sm text-default-600">{bindings.telegramId}</span>
+                    </div>
                     <Button
                       size="sm"
                       color="danger"
@@ -254,8 +246,8 @@ export function PlatformBindingCard() {
                     >
                       解绑
                     </Button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
 
               <Divider />
@@ -329,7 +321,7 @@ export function PlatformBindingCard() {
               <div className="space-y-2">
                 <p className="text-sm font-medium">绑定步骤：</p>
                 <ol className="text-sm text-default-600 space-y-1 list-decimal list-inside">
-                  <li>打开 QQ 或 Telegram，找到键道机器人</li>
+                  <li>打开 QQ，找到键道机器人</li>
                   <li>发送：<code className="bg-default-100 px-2 py-0.5 rounded">/bind {linkKey}</code></li>
                   <li>收到确认消息后绑定完成</li>
                 </ol>

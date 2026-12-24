@@ -4,6 +4,7 @@ import Script from 'next/script'
 import './globals.css'
 import { Providers } from './providers'
 import Navbar from '@/app/components/Navbar'
+import SiteFooter from '@/app/components/SiteFooter'
 import ChatWidget from '@/app/components/ChatWidget'
 import KeytaoIntroModal from '@/app/components/KeytaoIntroModal'
 import MotionEffects from '@/app/components/MotionEffects'
@@ -82,8 +83,11 @@ export default function RootLayout({
         />
         <Providers>
           <MotionEffects />
-          <Navbar />
-          {children}
+          <div className="flex min-h-screen flex-col">
+            <Navbar />
+            <div className="flex-1">{children}</div>
+            <SiteFooter />
+          </div>
           <KeytaoIntroModal />
           <ChatWidget />
         </Providers>

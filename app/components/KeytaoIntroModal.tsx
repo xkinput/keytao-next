@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo } from 'react'
+import { useEffect } from 'react'
 import Image from 'next/image'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
@@ -47,13 +47,7 @@ export default function KeytaoIntroModal() {
   const acknowledgeIntroModal = useKeytaoIntroStore((state) => state.acknowledgeIntroModal)
   const markAutoOpened = useKeytaoIntroStore((state) => state.markAutoOpened)
 
-  const docsUrl = useMemo(() => {
-    if (typeof window === 'undefined') return 'https://keytao-docs.vercel.app/'
-
-    return window.location.host.includes('rea.ink')
-      ? 'https://keytao-docs.rea.ink/'
-      : 'https://keytao-docs.vercel.app/'
-  }, [])
+  const docsUrl = 'https://keytao-docs.rea.ink/'
 
   useEffect(() => {
     if (pathname !== '/' || !hasHydrated || hasSeenIntro || hasAutoOpened) return

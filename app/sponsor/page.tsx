@@ -232,7 +232,7 @@ export default function SponsorPage() {
         <div className="w-full rounded-2xl border border-default-200 bg-content1 p-6 flex flex-col gap-4">
           <h2 className="text-sm font-semibold text-default-500 uppercase tracking-wide">赞助将用于</h2>
           <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm text-default-700">
-            <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />喵喵 AI · QQ / TG 机器人运营</li>
+            <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />喵喵 AI · QQ 机器人运营</li>
             <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />键道加词词库管理系统（本网站）</li>
             <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />KeyTao键道App · 跨平台输入法与安装工具更新维护</li>
             <li className="flex items-start gap-2"><IconHeart aria-hidden="true" className="w-4 h-4 mt-0.5 text-pink-400 shrink-0" />以及未来发布在 xkinput 组织下的所有项目</li>

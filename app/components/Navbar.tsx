@@ -34,15 +34,7 @@ function Navbar() {
   const closeTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   const isClientReady = useClientReady()
 
-  // Get documentation URL based on current host
-  const docsUrl = useMemo(() => {
-    if (typeof window === 'undefined') return 'https://keytao-docs.vercel.app/'
-
-    const host = window.location.host
-    return host.includes('rea.ink')
-      ? 'https://keytao-docs.rea.ink/'
-      : 'https://keytao-docs.vercel.app/'
-  }, [])
+  const docsUrl = 'https://keytao-docs.rea.ink/'
 
   // Only subscribe to needed fields to avoid unnecessary re-renders
   const user = useAuthStore(state => state.user)

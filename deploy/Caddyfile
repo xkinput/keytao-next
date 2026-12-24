@@ -32,3 +32,14 @@ www.rea.ink {
 
 	reverse_proxy reaink-website:80
 }
+
+keytao-docs.rea.ink {
+	encode zstd gzip
+
+	@assets {
+		path /assets/*
+	}
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+
+	reverse_proxy keytao-docs:80
+}

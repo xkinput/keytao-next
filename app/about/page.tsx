@@ -37,7 +37,7 @@ const links = [
   },
   {
     icon: IconRobotFace,
-    label: '键道 QQ/TG 机器人',
+    label: '键道 QQ 机器人',
     sub: 'xkinput / keytao-bot',
     href: 'https://github.com/xkinput/keytao-bot',
     color: 'text-blue-600 dark:text-blue-400',
@@ -54,8 +54,8 @@ const links = [
   {
     icon: IconBook,
     label: '键道使用文档',
-    sub: 'keytao-docs.vercel.app',
-    href: 'https://keytao-docs.vercel.app/',
+    sub: 'keytao-docs.rea.ink',
+    href: 'https://keytao-docs.rea.ink/',
     color: 'text-green-600 dark:text-green-400',
     bg: 'bg-green-50 dark:bg-green-900/20',
   },
@@ -129,7 +129,7 @@ export default function AboutPage() {
             </Button>
             <Button
               as={Link}
-              href="https://keytao-docs.vercel.app/"
+              href="https://keytao-docs.rea.ink/"
               target="_blank"
               rel="noopener noreferrer"
               variant="light"
