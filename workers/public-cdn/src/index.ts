@@ -1,0 +1,384 @@
+export interface ByteRange {
+  offset: number
+  length: number
+}
+
+export interface R2ObjectMeta {
+  size: number
+  httpEtag?: string
+  uploaded?: Date
+  checksums?: { sha256?: ArrayBuffer }
+  httpMetadata?: {
+    contentType?: string
+    cacheControl?: string
+    contentDisposition?: string
+  }
+  customMetadata?: Record<string, string>
+  range?: { offset?: number; length?: number; suffix?: number }
+}
+
+export type R2ObjectBody = R2ObjectMeta & {
+  body: ReadableStream<Uint8Array> | null
+}
+
+export interface R2GetOptions {
+  range?: { offset: number; length?: number } | { suffix: number }
+}
+
+export interface Env {
+  BUCKET: {
+    head(key: string): Promise<R2ObjectMeta | null>
+    get(key: string, options?: R2GetOptions): Promise<R2ObjectBody | null>
+  }
+}
+
+export interface EdgeCache {
+  match(request: Request): Promise<Response | undefined>
+  put(request: Request, response: Response): Promise<void>
+}
+
+export interface ExecutionCtx {
+  waitUntil(promise: Promise<unknown>): void
+}
+
+const MUTABLE_MANIFEST_KEYS = new Set([
+  'releases/app/index.json',
+  'schemes/manifest.json',
+])
+
+const MANIFEST_CACHE_CONTROL = 'public, max-age=300, s-maxage=300, stale-while-revalidate=600'
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, s-maxage=31536000, immutable'
+
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+  'Access-Control-Allow-Headers': 'Range, If-None-Match, If-Modified-Since, Accept',
+  'Access-Control-Expose-Headers':
+    'Accept-Ranges, Content-Length, Content-Range, Content-Type, ETag, Last-Modified, X-Checksum-Sha256',
+  'Access-Control-Max-Age': '86400',
+}
+
+function withCors(response: Response): Response {
+  for (const [header, value] of Object.entries(CORS_HEADERS)) {
+    response.headers.set(header, value)
+  }
+  response.headers.set('X-Content-Type-Options', 'nosniff')
+  return response
+}
+
+export function normalizeObjectKey(pathname: string): string | null {
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(pathname)
+  } catch {
+    return null
+  }
+  if (!decoded.startsWith('/') || decoded.includes('\\') || decoded.includes('\0')) {
+    return null
+  }
+  const key = decoded.slice(1)
+  if (!key || key.endsWith('/') || key.includes('//')) {
+    return null
+  }
+  const segments = key.split('/')
+  if (
+    segments.some(
+      segment =>
+        !segment ||
+        segment === '.' ||
+        segment === '..' ||
+        /[\u0000-\u001f\u007f]/.test(segment)
+    )
+  ) {
+    return null
+  }
+  if (!key.startsWith('releases/app/') && !key.startsWith('schemes/')) {
+    return null
+  }
+  return key
+}
+
+export function inferContentType(key: string): string {
+  const lower = key.toLowerCase()
+  if (lower.endsWith('.json')) return 'application/json; charset=utf-8'
+  if (lower.endsWith('.zip')) return 'application/zip'
+  if (lower.endsWith('.dmg')) return 'application/x-apple-diskimage'
+  if (lower.endsWith('.exe')) return 'application/vnd.microsoft.portable-executable'
+  if (lower.endsWith('.deb')) return 'application/vnd.debian.binary-package'
+  if (lower.endsWith('.rpm')) return 'application/x-rpm'
+  if (lower.endsWith('.apk')) return 'application/vnd.android.package-archive'
+  if (lower.endsWith('.ipa')) return 'application/octet-stream'
+  if (lower.endsWith('.7z')) return 'application/x-7z-compressed'
+  if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) return 'application/gzip'
+  if (lower.endsWith('.tar.xz')) return 'application/x-xz'
+  if (lower.endsWith('.gram') || lower.endsWith('.safetensors')) return 'application/octet-stream'
+  return 'application/octet-stream'
+}
+
+function contentDisposition(filename: string): string {
+  const safe = filename.replace(/[\u0000-\u001f\u007f]/g, '')
+  const fallback = safe.replace(/[^\x20-\x7e]|["\\]/g, '_')
+  const encoded = encodeURIComponent(safe).replace(
+    /[!'()*]/g,
+    char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`
+  )
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`
+}
+
+function hexFromBuffer(buffer?: ArrayBuffer): string | null {
+  if (!buffer || buffer.byteLength === 0) return null
+  return Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function etagMatches(ifNoneMatch: string | null, etag: string | undefined): boolean {
+  if (!ifNoneMatch || !etag) return false
+  const trimmed = ifNoneMatch.trim()
+  if (trimmed === '*') return true
+  const normalize = (tag: string) => tag.trim().replace(/^W\//i, '')
+  const target = normalize(etag)
+  return trimmed.split(',').some(candidate => normalize(candidate) === target)
+}
+
+export type ParsedRange =
+  | { kind: 'none' }
+  | { kind: 'invalid' }
+  | { kind: 'offset'; offset: number; length?: number }
+  | { kind: 'suffix'; suffix: number }
+
+export function parseRangeHeader(value: string | null): ParsedRange {
+  if (!value) return { kind: 'none' }
+  const trimmed = value.trim()
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(trimmed)
+  if (!match) return { kind: 'invalid' }
+  const [, startRaw, endRaw] = match
+  if (!startRaw && !endRaw) return { kind: 'invalid' }
+  if (!startRaw) {
+    const suffix = Number(endRaw)
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return { kind: 'invalid' }
+    return { kind: 'suffix', suffix }
+  }
+  const start = Number(startRaw)
+  if (!Number.isSafeInteger(start) || start < 0) return { kind: 'invalid' }
+  if (!endRaw) {
+    return { kind: 'offset', offset: start }
+  }
+  const end = Number(endRaw)
+  if (!Number.isSafeInteger(end) || end < start) return { kind: 'invalid' }
+  return { kind: 'offset', offset: start, length: end - start + 1 }
+}
+
+function buildObjectHeaders(key: string, meta: R2ObjectMeta): Headers {
+  const headers = new Headers()
+  const isManifest = MUTABLE_MANIFEST_KEYS.has(key)
+  headers.set('Content-Type', meta.httpMetadata?.contentType || inferContentType(key))
+  headers.set(
+    'Cache-Control',
+    meta.httpMetadata?.cacheControl || (isManifest ? MANIFEST_CACHE_CONTROL : IMMUTABLE_CACHE_CONTROL)
+  )
+  headers.set('Accept-Ranges', 'bytes')
+  if (meta.httpEtag) {
+    headers.set('ETag', meta.httpEtag)
+  }
+  if (meta.uploaded instanceof Date && !Number.isNaN(meta.uploaded.getTime())) {
+    headers.set('Last-Modified', meta.uploaded.toUTCString())
+  }
+  const sha256 =
+    hexFromBuffer(meta.checksums?.sha256) ||
+    (meta.customMetadata?.sha256 && /^[0-9a-f]{64}$/i.test(meta.customMetadata.sha256)
+      ? meta.customMetadata.sha256.toLowerCase()
+      : null)
+  if (sha256) {
+    headers.set('X-Checksum-Sha256', sha256)
+  }
+  if (!isManifest && !key.toLowerCase().endsWith('.json')) {
+    const basename = key.slice(key.lastIndexOf('/') + 1)
+    headers.set('Content-Disposition', meta.httpMetadata?.contentDisposition || contentDisposition(basename))
+  }
+  return headers
+}
+
+function resolveDefaultEdgeCache(): EdgeCache | null {
+  const globalCaches = (globalThis as unknown as { caches?: { default?: EdgeCache } }).caches
+  return globalCaches?.default ?? null
+}
+
+export async function handleCdnRequest(
+  request: Request,
+  env: Env,
+  ctx?: ExecutionCtx,
+  edgeCache: EdgeCache | null = resolveDefaultEdgeCache()
+): Promise<Response> {
+  if (request.method === 'OPTIONS') {
+    return withCors(new Response(null, { status: 204 }))
+  }
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    const notAllowed = new Response('Method not allowed', {
+      status: 405,
+      headers: { Allow: 'GET, HEAD, OPTIONS' },
+    })
+    return withCors(notAllowed)
+  }
+
+  const url = new URL(request.url)
+  if (url.pathname === '/healthz') {
+    return withCors(
+      new Response(request.method === 'HEAD' ? null : 'ok', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      })
+    )
+  }
+
+  const key = normalizeObjectKey(url.pathname)
+  if (!key) {
+    return withCors(
+      new Response(request.method === 'HEAD' ? null : 'Not found', {
+        status: 404,
+        headers: { 'Cache-Control': 'public, max-age=60' },
+      })
+    )
+  }
+
+  const rangeHeader = request.headers.get('Range')
+  const parsedRange = parseRangeHeader(rangeHeader)
+  if (parsedRange.kind === 'invalid') {
+    const head = await env.BUCKET.head(key)
+    if (!head) {
+      return withCors(new Response(request.method === 'HEAD' ? null : 'Not found', { status: 404 }))
+    }
+    return withCors(
+      new Response(null, {
+        status: 416,
+        headers: { 'Content-Range': `bytes */${head.size}` },
+      })
+    )
+  }
+
+  const canUseEdgeCache =
+    edgeCache !== null && parsedRange.kind === 'none' && !request.headers.has('If-None-Match')
+  const cacheKey = canUseEdgeCache ? new Request(url.origin + url.pathname, { method: 'GET' }) : null
+
+  if (cacheKey && edgeCache) {
+    const cached = await edgeCache.match(cacheKey)
+    if (cached) {
+      if (request.method === 'HEAD') {
+        return withCors(new Response(null, { status: cached.status, headers: cached.headers }))
+      }
+      return withCors(new Response(cached.body, { status: cached.status, headers: cached.headers }))
+    }
+  }
+
+  if (request.method === 'HEAD' && parsedRange.kind === 'none') {
+    const meta = await env.BUCKET.head(key)
+    if (!meta) {
+      return withCors(
+        new Response(null, {
+          status: 404,
+          headers: { 'Cache-Control': 'public, max-age=60' },
+        })
+      )
+    }
+    const headers = buildObjectHeaders(key, meta)
+    headers.set('Content-Length', String(meta.size))
+    if (etagMatches(request.headers.get('If-None-Match'), meta.httpEtag)) {
+      return withCors(new Response(null, { status: 304, headers }))
+    }
+    return withCors(new Response(null, { status: 200, headers }))
+  }
+
+  if (parsedRange.kind !== 'none') {
+    const meta = await env.BUCKET.head(key)
+    if (!meta) {
+      return withCors(new Response(request.method === 'HEAD' ? null : 'Not found', { status: 404 }))
+    }
+    let start = 0
+    let end = meta.size - 1
+    if (parsedRange.kind === 'offset') {
+      if (parsedRange.offset >= meta.size) {
+        return withCors(
+          new Response(null, {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${meta.size}` },
+          })
+        )
+      }
+      start = parsedRange.offset
+      if (parsedRange.length !== undefined) {
+        end = Math.min(meta.size - 1, start + parsedRange.length - 1)
+      }
+    } else {
+      if (meta.size === 0) {
+        return withCors(
+          new Response(null, {
+            status: 416,
+            headers: { 'Content-Range': 'bytes */0' },
+          })
+        )
+      }
+      const len = Math.min(meta.size, parsedRange.suffix)
+      start = meta.size - len
+      end = meta.size - 1
+    }
+    const sliceLength = end - start + 1
+    const headers = buildObjectHeaders(key, meta)
+    headers.set('Content-Range', `bytes ${start}-${end}/${meta.size}`)
+    headers.set('Content-Length', String(sliceLength))
+    if (request.method === 'HEAD') {
+      return withCors(new Response(null, { status: 206, headers }))
+    }
+    const object = await env.BUCKET.get(key, { range: { offset: start, length: sliceLength } })
+    if (!object) {
+      return withCors(new Response('Not found', { status: 404 }))
+    }
+    return withCors(new Response(object.body, { status: 206, headers }))
+  }
+
+  const object = await env.BUCKET.get(key)
+  if (!object) {
+    return withCors(
+      new Response('Not found', {
+        status: 404,
+        headers: { 'Cache-Control': 'public, max-age=60' },
+      })
+    )
+  }
+
+  const headers = buildObjectHeaders(key, object)
+  headers.set('Content-Length', String(object.size))
+
+  if (etagMatches(request.headers.get('If-None-Match'), object.httpEtag)) {
+    return withCors(new Response(null, { status: 304, headers }))
+  }
+
+  const response = withCors(new Response(object.body, { status: 200, headers }))
+  if (cacheKey && edgeCache) {
+    const toCache = response.clone()
+    const putPromise = edgeCache.put(cacheKey, toCache).catch(() => {})
+    if (ctx) {
+      ctx.waitUntil(putPromise)
+    } else {
+      await putPromise
+    }
+  }
+  return response
+}
+
+const worker = {
+  async fetch(request: Request, env: Env, ctx?: ExecutionCtx): Promise<Response> {
+    try {
+      return await handleCdnRequest(request, env, ctx)
+    } catch {
+      return withCors(
+        new Response('CDN storage request failed', {
+          status: 502,
+          headers: { 'Cache-Control': 'no-store' },
+        })
+      )
+    }
+  },
+}
+
+export default worker

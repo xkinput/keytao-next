@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { fetchCdnKeytaoSchemeRelease } from '@/lib/appReleases'
 import { findUniversalKeytaoAsset } from '@/lib/releaseAssets'
 
 type ReleaseAsset = { name: string; browser_download_url: string }
-type ReleaseSource = 'github' | 'gitee'
+type ReleaseSource = 'cdn' | 'github' | 'gitee'
 
 async function fetchGithubAssets(): Promise<ReleaseAsset[] | null> {
   try {
@@ -53,16 +54,32 @@ function getIosAsset(assets: ReleaseAsset[]): ReleaseAsset | undefined {
 }
 
 export async function GET(req: NextRequest) {
-  const sourceParam = req.nextUrl.searchParams.get('source') ?? req.nextUrl.searchParams.get('platform') ?? 'gitee'
+  const explicitSource = req.nextUrl.searchParams.get('source') ?? req.nextUrl.searchParams.get('platform')
+  const sourceParam = explicitSource ?? 'cdn'
 
-  if (sourceParam !== 'github' && sourceParam !== 'gitee') {
+  if (sourceParam !== 'cdn' && sourceParam !== 'github' && sourceParam !== 'gitee') {
     return NextResponse.json(
-      { error: 'Invalid source, expected github or gitee' },
+      { error: 'Invalid source, expected cdn, github, or gitee' },
       { status: 400 }
     )
   }
 
   const source = sourceParam as ReleaseSource
+  if (source === 'cdn') {
+    const cdn = await fetchCdnKeytaoSchemeRelease()
+    if (cdn?.url) {
+      return NextResponse.redirect(cdn.url, { status: 302 })
+    }
+    // Graceful fallback to Gitee then GitHub if CDN manifest is not yet populated
+    const fallbackAssets = (await fetchGiteeAssets()) ?? (await fetchGithubAssets())
+    const fallbackAsset = fallbackAssets ? getIosAsset(fallbackAssets) : undefined
+    if (!fallbackAsset) {
+      return NextResponse.json({ error: 'Failed to resolve latest release from CDN or upstream' }, { status: 502 })
+    }
+    return NextResponse.redirect(fallbackAsset.browser_download_url, { status: 302 })
+  }
+
+  // Even when ?source=gitee or ?source=github is passed from legacy links, prefer CDN if no explicit source override is forced, otherwise honor requested source
   const assets = source === 'github'
     ? await fetchGithubAssets()
     : await fetchGiteeAssets()
