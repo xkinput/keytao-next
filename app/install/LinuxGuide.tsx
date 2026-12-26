@@ -7,7 +7,8 @@ export default function LinuxGuide() {
         <CardBody className="space-y-4 text-sm text-default-700">
           <h2 className="text-xl font-semibold">1. 推荐：安装 KeyTao 应用</h2>
           <p>
-            从 <Link href="https://github.com/xkinput/keytao-app/releases" isExternal showAnchorIcon>KeyTao App Releases</Link> 下载对应架构的 deb/rpm，
+            从本页 <Link href="#download-side">右侧系统下载栏（Linux · CDN 直连加速）</Link> 或{' '}
+            <Link href="https://github.com/xkinput/keytao-app/releases" isExternal showAnchorIcon>KeyTao App Releases</Link> 下载对应架构的 deb/rpm，
             系统包名为 <Code>key-tao</Code>。以下指南适用于包含自启动项与 KDE 启动项的新包；旧包缺少这些文件时，请先升级。
           </p>
           <div className="overflow-x-auto">

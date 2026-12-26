@@ -122,6 +122,7 @@ interface PracticeSchemeReleaseInfo {
   scheme: PracticeSchemeKey
   label: string
   version: string
+  cdnUrl?: string | null
   downloadUrl: string
   assetName: string
 }
@@ -1553,7 +1554,18 @@ export default function KeyTaoPracticePage() {
 
       setSchemeMessage(`正在下载 ${release.label} ${release.version} 的 ${release.assetName}`)
       setSchemeDownloadProgress(null)
-      const downloadResponse = await fetch(`/api/install/download?url=${encodeURIComponent(release.downloadUrl)}`)
+      let downloadResponse: Response | null = null
+      if (release.cdnUrl) {
+        try {
+          const cdnRes = await fetch(release.cdnUrl)
+          if (cdnRes.ok) downloadResponse = cdnRes
+        } catch {
+          // Fall back to /api/install/download proxy if CDN direct fetch fails
+        }
+      }
+      if (!downloadResponse) {
+        downloadResponse = await fetch(`/api/install/download?url=${encodeURIComponent(release.downloadUrl)}`)
+      }
       if (!downloadResponse.ok) throw new Error(`${scheme.label} 方案包下载失败`)
       if (activeSchemeDownloadIdRef.current !== downloadId) return
 

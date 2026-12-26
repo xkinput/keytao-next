@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { resolvePublicCdnBaseUrl } from '@/lib/appReleases'
 import { findUniversalKeytaoAsset } from '@/lib/releaseAssets'
 
 type PracticeSchemeKey = 'keytao' | 'xmjd' | 'xmjd-feiding' | 'txjx' | 'keydo'
@@ -120,8 +121,58 @@ async function fetchGiteeJson(url: string) {
   })
 }
 
+async function fetchCdnPracticeScheme(
+  scheme: PracticeSchemeKey,
+  source: ReleaseAssetSchemeSource
+) {
+  const cdnBase = resolvePublicCdnBaseUrl()
+  try {
+    const res = await fetch(`${cdnBase}/schemes/manifest.json`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'KeyTao-Next' },
+      signal: AbortSignal.timeout(3500),
+      next: { revalidate: 300 },
+    })
+    if (!res.ok) return null
+    const manifest = (await res.json()) as {
+      schemes?: Record<string, Record<string, unknown>>
+    }
+    const entry = manifest?.schemes?.[scheme]
+    if (!entry || typeof entry.version !== 'string' || typeof entry.url !== 'string') {
+      return null
+    }
+    if (!entry.version.trim() || !entry.url.startsWith('https://')) {
+      return null
+    }
+    const fallbackUrl =
+      (typeof entry.giteeFallbackUrl === 'string' && entry.giteeFallbackUrl) ||
+      (typeof entry.fallbackUrl === 'string' && entry.fallbackUrl) ||
+      entry.url
+    const assetName =
+      (typeof entry.assetName === 'string' && entry.assetName) ||
+      entry.url.split('/').pop() ||
+      `${scheme}.zip`
+    return NextResponse.json({
+      scheme,
+      sourceType: 'cdn',
+      label: source.label,
+      version: entry.version,
+      name: typeof entry.name === 'string' && entry.name ? entry.name : entry.version,
+      publishedAt: typeof entry.publishedAt === 'string' ? entry.publishedAt : '',
+      cdnUrl: entry.url,
+      downloadUrl: fallbackUrl,
+      assetName,
+    })
+  } catch {
+    return null
+  }
+}
+
 async function getReleaseAsset(scheme: PracticeSchemeKey, source: ReleaseAssetSchemeSource) {
-  // Prefer Gitee mirror when available (fast & reliable from China mainland ECS), fall back to GitHub.
+  // 1. Prefer Cloudflare R2 public CDN manifest first (zero ECS proxy load, global edge cache)
+  const cdnResponse = await fetchCdnPracticeScheme(scheme, source)
+  if (cdnResponse) return cdnResponse
+
+  // 2. Fall back to Gitee mirror when available, then GitHub.
   if (source.giteeRepo && source.releaseChannel !== 'prerelease') {
     const giteeRelease = await fetchGiteeJson(
       `https://gitee.com/api/v5/repos/${source.giteeRepo.owner}/${source.giteeRepo.repo}/releases/latest`
