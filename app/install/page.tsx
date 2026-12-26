@@ -374,14 +374,14 @@ export default function InstallPage() {
             </section>
           </div>
 
-          {/* Right Sticky Side: Platform Selector + Standalone Rime Scheme Package */}
+          {/* Right Side: Platform Selector + Standalone Rime Scheme Package */}
           <aside
             id="download-side"
             aria-label="选择系统平台与下载"
-            className="flex flex-col gap-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:self-start lg:overflow-y-auto lg:overscroll-contain lg:pb-16 lg:pr-0.5 [scrollbar-gutter:stable]"
+            className="flex flex-col gap-4 lg:self-start"
           >
             {/* 1. Platform Selector & Client Download Card */}
-            <section className="control-island rounded-2xl p-4 sm:p-5">
+            <section className="control-island shrink-0 rounded-2xl p-4 sm:p-5">
               <div className="space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
@@ -671,7 +671,7 @@ export default function InstallPage() {
             <section
               id="rime-package"
               aria-labelledby="rime-package-heading"
-              className="surface-panel space-y-3.5 rounded-2xl p-4 sm:p-5"
+              className="surface-panel shrink-0 space-y-3.5 rounded-2xl p-4 sm:p-5"
             >
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">

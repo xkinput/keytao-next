@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   findRole: vi.fn(),
   createUser: vi.fn(),
   consumeRateLimit: vi.fn(),
+  verifyAltchaPayload: vi.fn(),
 }))
 
 vi.mock('@/lib/prisma', () => ({
@@ -20,6 +21,7 @@ vi.mock('@/lib/auth', async importOriginal => ({
   signToken: vi.fn().mockResolvedValue('test-token'),
 }))
 vi.mock('@/lib/sharedRateLimit', () => ({ consumeRateLimit: mocks.consumeRateLimit }))
+vi.mock('@/lib/altcha', () => ({ verifyAltchaPayload: mocks.verifyAltchaPayload }))
 vi.mock('bcrypt', () => ({ genSaltSync: vi.fn(() => 'test-salt'), hashSync: vi.fn(() => 'test-hash') }))
 
 const registration = {
@@ -40,9 +42,20 @@ function register(fields: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.consumeRateLimit.mockReset().mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
+  mocks.verifyAltchaPayload.mockReset().mockResolvedValue({ ok: true })
   mocks.findUser.mockResolvedValue(null)
   mocks.findRole.mockResolvedValue({ id: 1 })
   mocks.createUser.mockResolvedValue({ id: 42, ...registration, tokenVersion: 0, roles: [] })
+})
+
+it('rejects registration when ALTCHA verification fails before user lookup', async () => {
+  mocks.verifyAltchaPayload.mockResolvedValueOnce({ ok: false, error: '请先完成人机安全验证' })
+
+  const response = await register()
+
+  expect(response.status).toBe(403)
+  expect(await response.json()).toEqual({ error: '请先完成人机安全验证' })
+  expect(mocks.findUser).not.toHaveBeenCalled()
 })
 
 it('limits registration to three attempts per IP each hour and six per day', async () => {

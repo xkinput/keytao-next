@@ -18,7 +18,7 @@ export async function POST(request: Request) {
     if (!userLimit.allowed) throw new BillingError('请求过于频繁，请稍后再试', 429)
 
     // Native KeyTao desktop/mobile apps call this endpoint directly, so keep trial abuse defense
-    // on per-account + per-IP weekly rate limits while Turnstile guards web registration.
+    // on per-account + per-IP weekly rate limits while ALTCHA guards web registration.
     const ip = extractClientIp(request)
     if (ip) {
       const ipLimit = await consumeRateLimit(`ai:trial:ip:${hashIp(ip)}`, {

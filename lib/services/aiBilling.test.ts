@@ -114,6 +114,16 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
     expect(claims.sort()).toEqual([false, true])
     expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'trial', daysRemaining: 3,
       expiresAt: new Date(date.getTime() + 3 * day), canClaimTrial: false })
+    const trialOrders = await prisma.paymentOrder.findMany({ where: { userId }, include: { plan: true } })
+    expect(trialOrders).toHaveLength(1)
+    expect(trialOrders[0]).toMatchObject({
+      purpose: 'TRIAL',
+      channel: 'TRIAL',
+      amountFen: 0,
+      status: 'PAID',
+      plan: expect.objectContaining({ slug: 'trial' }),
+    })
+    expect(trialOrders[0].orderNo).toMatch(/^TR[0-9A-F]{24}$/)
     await prisma.aiUsageDaily.create({ data: { userId, dateKey, trialPredictCount: 149, predictCount: 149 } })
     const attempts = await Promise.all([checkAndConsumeAiQuota(userId, 'predict'), checkAndConsumeAiQuota(userId, 'predict')])
     expect(attempts.filter(result => result.allowed)).toHaveLength(1)

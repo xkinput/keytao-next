@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect, useRef } from 'react'
 import Link from 'next/link'
 import { Button, Chip, Divider, Input, Spinner } from '@/lib/heroui-compat'
 import {
@@ -128,14 +129,22 @@ export function AiSubscriptionSidebar({
       ? 'warning'
       : 'default'
 
+  const activeOrderRef = useRef<HTMLDivElement | null>(null)
+  const activeOrderNo = activeOrder?.orderNo ?? null
+
+  useEffect(() => {
+    if (!activeOrderNo || !activeOrderRef.current) return
+    activeOrderRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }, [activeOrderNo])
+
   return (
     <aside
       id="subscribe"
       aria-label="KeyTao AI 订阅与额度面板"
-      className="flex flex-col gap-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:self-start lg:overflow-y-auto lg:overscroll-contain lg:pb-16 lg:pr-0.5 [scrollbar-gutter:stable]"
+      className="flex flex-col gap-4 lg:self-start"
     >
       {/* 1. Account & Current Quota Card */}
-      <section className="surface-panel rounded-2xl p-4 sm:p-5">
+      <section className="surface-panel shrink-0 rounded-2xl p-4 sm:p-5">
         {!isClientReady ? (
           <div className="flex justify-center py-6">
             <Spinner size="sm" label="加载账户信息…" />
@@ -213,7 +222,7 @@ export function AiSubscriptionSidebar({
                 size="sm"
                 isLoading={busy}
                 onPress={onClaimTrial}
-                className="w-full"
+                className="h-auto min-h-9 w-full whitespace-normal py-2 text-center leading-snug"
               >
                 免费开启 {entitlement.trialDays} 天试用（{entitlement.trialPredictTotal} 次联想 + {entitlement.trialTransformTotal} 次润色）
               </Button>
@@ -252,12 +261,12 @@ export function AiSubscriptionSidebar({
       </section>
 
       {/* 2. Plan Selector + Instant Checkout / Active QR Order */}
-      <section className="control-island rounded-2xl p-4 sm:p-5">
+      <section className="control-island shrink-0 rounded-2xl p-4 sm:p-5">
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-bold text-foreground">订阅方案</h2>
-              <p className="text-[11px] text-default-500">付款成功即刻绑定账号并多端同步</p>
+              <h2 className="text-base font-bold text-foreground">额度方案</h2>
+              <p className="text-[11px] text-default-500">一次性购买，不自动续费；用量或周期用完即停，按需再买</p>
             </div>
             <div
               role="group"
@@ -338,7 +347,7 @@ export function AiSubscriptionSidebar({
 
           {/* Active Payment QR Panel OR Checkout Buttons */}
           {activeOrder ? (
-            <div className="space-y-3.5 rounded-xl border border-default-200 bg-background/90 p-3.5">
+            <div ref={activeOrderRef} className="space-y-3.5 rounded-xl border border-default-200 bg-background/90 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-xs font-semibold text-foreground">
@@ -390,7 +399,7 @@ export function AiSubscriptionSidebar({
                             <img
                               src={activeOrder.wechatQrUrl || channels?.manualQr.wechatQrUrl}
                               alt="微信收款码"
-                              className="h-36 w-36 rounded-xl border bg-white object-contain p-1.5 shadow-sm"
+                              className="aspect-square w-full max-w-36 rounded-xl border bg-white object-contain p-1.5 shadow-sm"
                             />
                           </div>
                         )}
@@ -401,7 +410,7 @@ export function AiSubscriptionSidebar({
                             <img
                               src={activeOrder.alipayQrUrl || channels?.manualQr.alipayQrUrl}
                               alt="支付宝收款码"
-                              className="h-36 w-36 rounded-xl border bg-white object-contain p-1.5 shadow-sm"
+                              className="aspect-square w-full max-w-36 rounded-xl border bg-white object-contain p-1.5 shadow-sm"
                             />
                           </div>
                         )}

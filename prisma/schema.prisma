@@ -207,6 +207,7 @@ enum PaymentChannel {
   APPLE_IAP
   GOOGLE_PLAY
   ADMIN_GRANT
+  TRIAL
 }
 
 enum PaymentStatus {

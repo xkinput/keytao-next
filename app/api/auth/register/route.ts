@@ -7,7 +7,7 @@ import { summarizeServerError } from '@/lib/serverErrorLog'
 import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { consumeRateLimit } from '@/lib/sharedRateLimit'
 import { extractClientIp } from '@/lib/services/aiPredictGuard'
-import { verifyTurnstileToken } from '@/lib/turnstile'
+import { verifyAltchaPayload } from '@/lib/altcha'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}-]{2,32}$/u
@@ -62,13 +62,12 @@ export async function POST(request: NextRequest) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new InvalidJsonBodyError('请求格式错误')
     }
-    const { name, nickname, email, password, turnstileToken } = body as Record<string, unknown>
-    const turnstile = await verifyTurnstileToken(
-      turnstileToken ?? request.headers.get('x-turnstile-token'),
-      ip !== 'unknown' ? ip : undefined,
+    const { name, nickname, email, password, altchaPayload } = body as Record<string, unknown>
+    const captcha = await verifyAltchaPayload(
+      altchaPayload ?? request.headers.get('x-altcha-payload'),
     )
-    if (!turnstile.ok) {
-      return NextResponse.json({ error: turnstile.error ?? '安全验证失败' }, { status: 403 })
+    if (!captcha.ok) {
+      return NextResponse.json({ error: captcha.error ?? '安全验证失败' }, { status: 403 })
     }
     const normalizedName = typeof name === 'string' ? name.trim().normalize('NFKC') : ''
     const normalizedNickname = typeof nickname === 'string' ? nickname.trim() : ''

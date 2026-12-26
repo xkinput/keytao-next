@@ -113,7 +113,7 @@ export default function AiPage() {
     try {
       await apiRequest('/api/ai/trial/claim', { method: 'POST' })
       toast.success('3 天免费试用已开启！')
-      await mutateEntitlement()
+      await Promise.all([mutateEntitlement(), mutateOrders()])
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '领取试用失败')
     } finally {

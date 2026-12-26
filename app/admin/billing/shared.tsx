@@ -139,6 +139,7 @@ const channelNames: Record<string, string> = {
   APPLE_IAP: 'Apple IAP',
   GOOGLE_PLAY: 'Google Play',
   ADMIN_GRANT: '后台发放',
+  TRIAL: '免费体验',
 }
 
 export function OrdersTable({ orders, actions }: { orders: Order[]; actions?: (order: Order) => ReactNode }) {
@@ -163,6 +164,10 @@ export function OrdersTable({ orders, actions }: { orders: Order[]; actions?: (o
             const xp = order.xorpayStatus ? xorpayStatusLabel[order.xorpayStatus] : null
             const isSponsor = order.purpose === 'SPONSOR'
             const isAdminGrant = order.purpose === 'ADMIN_GRANT' || order.channel === 'ADMIN_GRANT'
+            const isTrial = order.purpose === 'TRIAL' || order.channel === 'TRIAL'
+            const displayStatus = isTrial && order.status === 'PAID'
+              ? { label: '已领取', color: 'success' as const }
+              : st
             return (
               <TableRow key={order.orderNo}>
                 <TableCell className="whitespace-nowrap">
@@ -171,10 +176,10 @@ export function OrdersTable({ orders, actions }: { orders: Order[]; actions?: (o
                     <Chip
                       size="sm"
                       variant="flat"
-                      color={isSponsor ? 'secondary' : isAdminGrant ? 'warning' : 'primary'}
+                      color={isSponsor ? 'secondary' : isAdminGrant ? 'warning' : isTrial ? 'success' : 'primary'}
                       className="w-fit h-4 text-[10px]"
                     >
-                      {isSponsor ? '项目赞助' : isAdminGrant ? '后台发放' : 'AI 订阅'}
+                      {isSponsor ? '项目赞助' : isAdminGrant ? '后台发放' : isTrial ? '免费体验' : 'AI 订阅'}
                     </Chip>
                   </div>
                 </TableCell>
@@ -184,7 +189,7 @@ export function OrdersTable({ orders, actions }: { orders: Order[]; actions?: (o
                     <span className="text-xs text-default-400">ID #{order.user.id}</span>
                   </div>
                 </TableCell>
-                <TableCell>{isSponsor ? '项目赞助' : (order.plan?.name ?? (isAdminGrant ? '额度 / 订阅调整' : '—'))}</TableCell>
+                <TableCell>{isSponsor ? '项目赞助' : (order.plan?.name ?? (isAdminGrant ? '额度 / 订阅调整' : isTrial ? 'Trial' : '—'))}</TableCell>
                 <TableCell className="whitespace-nowrap">{channelNames[order.channel] ?? order.channel}</TableCell>
                 <TableCell className="whitespace-nowrap font-medium">{money(order.amountFen)}</TableCell>
                 <TableCell>
@@ -195,15 +200,15 @@ export function OrdersTable({ orders, actions }: { orders: Order[]; actions?: (o
                     </div>
                   ) : '—'}
                 </TableCell>
-                <TableCell className="max-w-48 break-all text-xs">
+                <TableCell className="min-w-44 max-w-60 break-words text-xs">
                   {order.sponsorMessage || order.payerNote || '—'}
                 </TableCell>
-                <TableCell>
-                  <Chip size="sm" variant="flat" color={st.color}>{st.label}</Chip>
+                <TableCell className="whitespace-nowrap">
+                  <Chip size="sm" variant="flat" color={displayStatus.color} className="whitespace-nowrap">{displayStatus.label}</Chip>
                 </TableCell>
                 <TableCell className="whitespace-nowrap text-xs">
                   <div>{dateText(order.createdAt)}</div>
-                  {order.paidAt && <div className="text-success">到账：{dateText(order.paidAt)}</div>}
+                  {order.paidAt && <div className="text-success">{isTrial ? '生效：' : '到账：'}{dateText(order.paidAt)}</div>}
                 </TableCell>
                 {actions ? [<TableCell key="actions">{actions(order)}</TableCell>] : []}
               </TableRow>

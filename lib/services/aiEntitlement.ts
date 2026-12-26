@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto'
 import type { Prisma, SubscriptionSource, SubscriptionTier } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { billingChannels } from './billingChannels'
@@ -201,12 +202,32 @@ export async function claimFreeTrial(userId: number) {
     const state = await snapshot(tx, userId, now)
     if (!state.canClaimTrial) return false
     const plan = await tx.subscriptionPlan.findUniqueOrThrow({ where: { slug: 'trial' } })
+    const expiresAt = new Date(now.getTime() + plan.durationDays * DAY)
     const data = {
       planId: plan.id, tier: 'trial' as const, status: 'TRIAL' as const, source: 'TRIAL' as const,
-      trialClaimedAt: now, startsAt: now, expiresAt: new Date(now.getTime() + plan.durationDays * DAY),
+      trialClaimedAt: now, startsAt: now, expiresAt,
       externalSubId: null,
     }
     await tx.userSubscription.upsert({ where: { userId }, create: { userId, ...data }, update: data })
+    await tx.paymentOrder.create({
+      data: {
+        orderNo: 'TR' + randomBytes(12).toString('hex').toUpperCase(),
+        userId,
+        purpose: 'TRIAL',
+        planId: plan.id,
+        channel: 'TRIAL',
+        amountFen: 0,
+        status: 'PAID',
+        paidAt: now,
+        payerNote: `用户自助领取 ${plan.durationDays} 天免费体验（${plan.monthlyPredictLimit} 次联想 + ${plan.monthlyTransformLimit} 次润色）`,
+        rawMetadata: {
+          action: 'trial_claim',
+          planSlug: plan.slug,
+          durationDays: plan.durationDays,
+          expiresAt: expiresAt.toISOString(),
+        },
+      },
+    })
     return true
   })
 }

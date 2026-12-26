@@ -217,7 +217,7 @@
 
   .control-island {
     position: relative;
-    overflow: hidden;
+    overflow: clip;
     border: 1px solid color-mix(in oklab, var(--separator) 82%, var(--neon-cyan) 18%);
     background:
       linear-gradient(120deg, color-mix(in oklab, var(--neon-cyan) 9%, transparent), transparent 30%),
@@ -229,6 +229,7 @@
     content: "";
     position: absolute;
     inset: 0;
+    border-radius: inherit;
     pointer-events: none;
     background:
       linear-gradient(90deg, transparent, color-mix(in oklab, var(--neon-cyan) 28%, transparent), transparent) 0 0 / 46% 1px no-repeat,

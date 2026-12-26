@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   peekRateLimit: vi.fn(),
   resetRateLimit: vi.fn(),
   getUserLevelAndBadges: vi.fn(),
+  verifyAltchaPayload: vi.fn(),
 }))
 
 vi.mock('@/lib/prisma', () => ({ prisma: { user: { findFirst: mocks.findFirst } } }))
@@ -22,6 +23,7 @@ vi.mock('@/lib/sharedRateLimit', () => ({
   peekRateLimit: mocks.peekRateLimit,
   resetRateLimit: mocks.resetRateLimit,
 }))
+vi.mock('@/lib/altcha', () => ({ verifyAltchaPayload: mocks.verifyAltchaPayload }))
 vi.mock('@/lib/userBadges', () => ({ getUserLevelAndBadges: mocks.getUserLevelAndBadges }))
 vi.mock('bcrypt', () => ({ compare: mocks.compare, compareSync: mocks.compareSync }))
 
@@ -56,6 +58,7 @@ beforeEach(() => {
   mocks.peekRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 0 })
   mocks.resetRateLimit.mockResolvedValue(undefined)
   mocks.getUserLevelAndBadges.mockResolvedValue({ level: { value: 1, name: '新手', approvedCount: 0 }, badges: [] })
+  mocks.verifyAltchaPayload.mockResolvedValue({ ok: true })
 })
 
 describe('login', () => {
@@ -255,6 +258,24 @@ describe('login', () => {
     const response = await login({ name: 42, password: 'abc123' })
 
     expect(response.status).toBe(400)
+    expect(mocks.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('enforces ALTCHA verification on browser login requests', async () => {
+    mocks.verifyAltchaPayload.mockResolvedValueOnce({ ok: false, error: '请先完成人机安全验证' })
+
+    const response = await POST(new NextRequest('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        origin: 'http://localhost:3000',
+        'x-forwarded-for': '192.0.2.1',
+      },
+      body: JSON.stringify({ name: account.name, password: 'abc123' }),
+    }))
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: '请先完成人机安全验证' })
     expect(mocks.findFirst).not.toHaveBeenCalled()
   })
 })

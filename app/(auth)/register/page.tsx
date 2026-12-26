@@ -7,9 +7,7 @@ import { Card, CardHeader, CardBody, CardFooter, Input, Button, Divider } from '
 import { useAuthStore } from '@/lib/store/auth'
 import { formatAuthErrorMessage } from '@/lib/authErrorMessage'
 import { apiRequest } from '@/lib/hooks/useSWR'
-import { TurnstileWidget } from '@/app/components/TurnstileWidget'
-
-const TURNSTILE_SITE_KEY = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? '').trim()
+import { AltchaWidget } from '@/app/components/AltchaWidget'
 
 interface AdminCheckResponse {
   totalPhrases: number
@@ -29,8 +27,8 @@ export default function RegisterPage() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [nickname, setNickname] = useState('')
   const [email, setEmail] = useState('')
-  const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
-  const [turnstileReset, setTurnstileReset] = useState(0)
+  const [altchaPayload, setAltchaPayload] = useState<string | null>(null)
+  const [altchaReset, setAltchaReset] = useState(0)
   const [fromApp, setFromApp] = useState(false)
   const [redirectPath, setRedirectPath] = useState('')
   const [registeredUser, setRegisteredUser] = useState<string | null>(null)
@@ -63,7 +61,7 @@ export default function RegisterPage() {
       return
     }
 
-    if (TURNSTILE_SITE_KEY && !turnstileToken) {
+    if (!altchaPayload) {
       setError('请先完成人机安全验证')
       return
     }
@@ -80,7 +78,7 @@ export default function RegisterPage() {
             password,
             nickname,
             email: trimmedEmail,
-            ...(turnstileToken ? { turnstileToken } : {}),
+            altchaPayload,
           },
           withAuth: false
         }
@@ -118,7 +116,7 @@ export default function RegisterPage() {
       router.refresh()
     } catch (err: unknown) {
       setError(formatAuthErrorMessage(err, '注册失败'))
-      if (TURNSTILE_SITE_KEY) setTurnstileReset(n => n + 1)
+      setAltchaReset(n => n + 1)
     } finally {
       setLoading(false)
     }
@@ -224,13 +222,10 @@ export default function RegisterPage() {
               variant="bordered"
             />
 
-            {TURNSTILE_SITE_KEY && (
-              <TurnstileWidget
-                siteKey={TURNSTILE_SITE_KEY}
-                onToken={setTurnstileToken}
-                resetNonce={turnstileReset}
-              />
-            )}
+            <AltchaWidget
+              onPayload={setAltchaPayload}
+              resetNonce={altchaReset}
+            />
 
             {error && (
               <p className="text-danger text-small">{error}</p>
@@ -241,7 +236,7 @@ export default function RegisterPage() {
               color="primary"
               size="lg"
               isLoading={loading}
-              isDisabled={Boolean(TURNSTILE_SITE_KEY && !turnstileToken)}
+              isDisabled={!altchaPayload}
               className="w-full"
             >
               注册

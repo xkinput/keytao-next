@@ -109,6 +109,7 @@ export const CHANNEL_LABELS: Record<string, string> = {
   APPLE_IAP: 'Apple IAP',
   GOOGLE_PLAY: 'Google Play',
   ADMIN_GRANT: '后台发放',
+  TRIAL: '免费体验',
 }
 
 export const ORDER_STATUS_META: Record<string, { label: string; color: 'success' | 'warning' | 'danger' | 'default' }> = {

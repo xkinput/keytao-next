@@ -64,6 +64,10 @@ export function AiOrdersSection({
             const xp = order.xorpayStatus ? XORPAY_STATUS_META[order.xorpayStatus] : null
             const isSponsor = order.purpose === 'SPONSOR'
             const isAdminGrant = order.purpose === 'ADMIN_GRANT' || order.channel === 'ADMIN_GRANT'
+            const isTrial = order.purpose === 'TRIAL' || order.channel === 'TRIAL'
+            const displayStatus = isTrial && order.status === 'PAID'
+              ? { label: '已领取', color: 'success' as const }
+              : st
             return (
               <div
                 key={order.orderNo}
@@ -74,23 +78,25 @@ export function AiOrdersSection({
                     <Chip
                       size="sm"
                       variant="flat"
-                      color={isSponsor ? 'secondary' : isAdminGrant ? 'warning' : 'primary'}
+                      color={isSponsor ? 'secondary' : isAdminGrant ? 'warning' : isTrial ? 'success' : 'primary'}
                       className="h-5 text-[11px]"
                     >
-                      {isSponsor ? '项目赞助' : isAdminGrant ? '后台发放' : 'AI 订阅'}
+                      {isSponsor ? '项目赞助' : isAdminGrant ? '后台发放' : isTrial ? '免费体验' : 'AI 订阅'}
                     </Chip>
                     <span className="text-sm font-semibold text-foreground">
                       {isSponsor
                         ? '赞助键道项目'
                         : isAdminGrant
                           ? (order.plan?.name ? `后台发放 · ${order.plan.name}` : '后台额度 / 订阅调整')
-                          : (order.plan?.name ? `KeyTao AI ${order.plan.name}` : 'AI 订阅')}
+                          : isTrial
+                            ? 'KeyTao AI 免费体验'
+                            : (order.plan?.name ? `KeyTao AI ${order.plan.name}` : 'AI 订阅')}
                     </span>
                     <span className="font-mono text-sm font-semibold text-primary">
                       ¥{formatPrice(order.amountFen)}
                     </span>
-                    <Chip size="sm" variant="flat" color={st.color} className="h-5 text-[11px]">
-                      {st.label}
+                    <Chip size="sm" variant="flat" color={displayStatus.color} className="h-5 text-[11px]">
+                      {displayStatus.label}
                     </Chip>
                     {xp && (
                       <Chip size="sm" variant="flat" color={xp.color} className="h-5 text-[11px]">
@@ -101,13 +107,13 @@ export function AiOrdersSection({
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-default-500">
                     <span className="font-mono">订单号：{order.orderNo}</span>
                     <span>{CHANNEL_LABELS[order.channel] ?? order.channel}</span>
-                    <span>下单：{formatDate(order.createdAt)}</span>
-                    {order.paidAt && <span className="text-success">到账：{formatDate(order.paidAt)}</span>}
+                    <span>{isTrial ? '领取：' : '下单：'}{formatDate(order.createdAt)}</span>
+                    {order.paidAt && <span className="text-success">{isTrial ? '生效：' : '到账：'}{formatDate(order.paidAt)}</span>}
                   </div>
                   {order.sponsorMessage && (
                     <p className="text-xs text-default-400">留言：{order.sponsorMessage}</p>
                   )}
-                  {isAdminGrant && order.payerNote && (
+                  {(isAdminGrant || isTrial) && order.payerNote && (
                     <p className="text-xs text-default-400">{order.payerNote}</p>
                   )}
                 </div>

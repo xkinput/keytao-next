@@ -119,9 +119,9 @@ export function AiQuotaSummary({ status, usage, defaultExpanded = false }: AiQuo
   const periodLabel = isTrial ? '试用总量' : '本月计划'
 
   return (
-    <div className="space-y-3">
+    <div className="@container space-y-3">
       {/* Default compact combined summary */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 @md:grid-cols-2">
         <div className="rounded-xl border border-default-200/80 bg-background/60 p-3.5">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-xs font-semibold text-default-500">今日可用</span>
@@ -195,7 +195,7 @@ export function AiQuotaSummary({ status, usage, defaultExpanded = false }: AiQuo
 
       {/* Expanded 2-section detail view: 今日可用明细 + 总量剩余明细 */}
       {expanded && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 @md:grid-cols-2">
           <div className="space-y-3 rounded-xl border border-default-200/70 bg-background/40 p-4">
             <div className="text-xs font-semibold text-default-600">今日可用明细</div>
             <DetailRow
