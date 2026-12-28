@@ -247,14 +247,14 @@ export function checkIpSlidingWindowLimit(
   ip: string,
   options: { max: number; windowMs: number; maxKeys?: number; now?: number },
 ): GuardCheckResult {
-  const key = ip || 'unknown'
+  if (!ip) return { allowed: true, retryAfterSec: 0 }
   let store = scopedIpBuckets.get(namespace)
   if (!store) {
     store = new Map<string, number[]>()
     scopedIpBuckets.set(namespace, store)
   }
   const now = options.now ?? Date.now()
-  const result = consumeSlidingWindow(store, key, now, {
+  const result = consumeSlidingWindow(store, ip, now, {
     max: options.max,
     windowMs: options.windowMs,
     maxKeys: options.maxKeys ?? 10_000,

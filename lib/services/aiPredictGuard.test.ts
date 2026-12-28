@@ -70,5 +70,9 @@ describe('extractClientIp', () => {
     expect(checkIpSlidingWindowLimit('ns', '203.0.113.2', { max: 2, windowMs: 60_000, now: t0 + 200 }).allowed).toBe(true)
     // After window elapses, IP is allowed again.
     expect(checkIpSlidingWindowLimit('ns', '203.0.113.1', { max: 2, windowMs: 60_000, now: t0 + 60_001 }).allowed).toBe(true)
+    // Empty/unknown IP must not share one bucket; always let through (like checkPreAuthIpGuard).
+    for (let i = 0; i < 5; i++) {
+      expect(checkIpSlidingWindowLimit('ns', '', { max: 2, windowMs: 60_000, now: t0 + i }).allowed).toBe(true)
+    }
   })
 })

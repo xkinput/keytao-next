@@ -11,6 +11,7 @@ import {
   MARKET_THEME_MAX_CONTENT_BYTES,
   MARKET_UPLOAD_MAX_REQUEST_BYTES,
   MarketError,
+  reportMarketItem,
   validateAndApplyMarketPatch,
   validateAndNormalizeMarketUpload,
 } from '@/lib/services/market'
@@ -286,6 +287,51 @@ describe('market validation & helpers', () => {
         'invalid',
       )
     }
+  })
+
+  it('caps keyboard key buttons at 2000 across rows, asciiRows, numberRows, symbolRows, and layers', () => {
+    const makeRow = (count: number) => Array.from({ length: count }, () => ({ label: 'a' }))
+
+    // Exactly 2000 keys across all layers passes.
+    const ok2000 = validateAndNormalizeMarketUpload({
+      kind: 'keyboard',
+      name: '2000 Keys OK',
+      content: validKeyboardJson({
+        rows: [makeRow(500)],
+        asciiRows: [makeRow(500)],
+        numberRows: [makeRow(300)],
+        symbolRows: [makeRow(300)],
+        layers: { extra1: [makeRow(200)], extra2: [makeRow(200)] },
+      }),
+    })
+    expect(ok2000.name).toBe('2000 Keys OK')
+
+    // 2001 keys across all layers is rejected with 400 invalid.
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: '2001 Keys Too Many',
+          content: validKeyboardJson({
+            rows: [makeRow(500)],
+            asciiRows: [makeRow(500)],
+            numberRows: [makeRow(300)],
+            symbolRows: [makeRow(300)],
+            layers: { extra1: [makeRow(200)], extra2: [makeRow(201)] },
+          }),
+        }),
+      400,
+      'invalid',
+    )
+  })
+
+  it('returns without writing when an unauthenticated report has no client IP', async () => {
+    const req = new Request('http://localhost/api/market/items/demo/report', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reason: 'spam' }),
+    })
+    await expect(reportMarketItem('demo', req)).resolves.toBeUndefined()
   })
 
   it('rejects non-object JSON, wrong version, and mismatched top-level kind fields', () => {

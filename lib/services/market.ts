@@ -26,6 +26,7 @@ export const MARKET_REPORT_MAX_REQUEST_BYTES = 8 * 1024
 export const MARKET_ADMIN_ACTION_MAX_REQUEST_BYTES = 8 * 1024
 export const MARKET_THEME_MAX_CONTENT_BYTES = 64 * 1024
 export const MARKET_KEYBOARD_MAX_CONTENT_BYTES = 256 * 1024
+export const MARKET_KEYBOARD_MAX_KEYS = 2000
 export const MARKET_MAX_JSON_DEPTH = 8
 export const MARKET_NAME_MIN_CHARS = 1
 export const MARKET_NAME_MAX_CHARS = 64
@@ -436,13 +437,14 @@ function validateMetaId(kind: MarketItemKind, id: unknown): void {
   }
 }
 
-function validateKeyboardRowsMatrix(matrix: unknown, requireNonEmptyRows: boolean): void {
+function validateKeyboardRowsMatrix(matrix: unknown, requireNonEmptyRows: boolean): number {
   if (!Array.isArray(matrix)) {
     throw new MarketError('键盘按键行格式无效', 400, 'invalid')
   }
   if (requireNonEmptyRows && matrix.length === 0) {
     throw new MarketError('键盘配置缺少有效的按键行', 400, 'invalid')
   }
+  let keyCount = 0
   for (const row of matrix) {
     if (!Array.isArray(row) || (requireNonEmptyRows && row.length === 0)) {
       throw new MarketError('键盘按键行必须是按键列表', 400, 'invalid')
@@ -451,8 +453,10 @@ function validateKeyboardRowsMatrix(matrix: unknown, requireNonEmptyRows: boolea
       if (!isPlainObject(key) || typeof key.label !== 'string') {
         throw new MarketError('键盘按键必须是包含 label 的对象', 400, 'invalid')
       }
+      keyCount += 1
     }
   }
+  return keyCount
 }
 
 function validateKindSpecificTopLevel(kind: MarketItemKind, parsed: Record<string, unknown>): void {
@@ -478,10 +482,10 @@ function validateKindSpecificTopLevel(kind: MarketItemKind, parsed: Record<strin
   }
 
   if (kind === 'keyboard') {
-    validateKeyboardRowsMatrix(parsed.rows, true)
+    let totalKeys = validateKeyboardRowsMatrix(parsed.rows, true)
     for (const optionalKey of ['asciiRows', 'numberRows', 'symbolRows'] as const) {
       if (parsed[optionalKey] !== undefined) {
-        validateKeyboardRowsMatrix(parsed[optionalKey], false)
+        totalKeys += validateKeyboardRowsMatrix(parsed[optionalKey], false)
       }
     }
     if (parsed.layers !== undefined) {
@@ -489,8 +493,11 @@ function validateKindSpecificTopLevel(kind: MarketItemKind, parsed: Record<strin
         throw new MarketError('键盘 layers 必须是对象', 400, 'invalid')
       }
       for (const layerRows of Object.values(parsed.layers)) {
-        validateKeyboardRowsMatrix(layerRows, false)
+        totalKeys += validateKeyboardRowsMatrix(layerRows, false)
       }
+    }
+    if (totalKeys > MARKET_KEYBOARD_MAX_KEYS) {
+      throw new MarketError(`键盘按键总数不能超过 ${MARKET_KEYBOARD_MAX_KEYS} 个`, 400, 'invalid')
     }
   }
 }
@@ -1157,14 +1164,12 @@ export async function deleteOwnMarketItem(id: string): Promise<void> {
 export async function reportMarketItem(id: string, request: Request): Promise<void> {
   const reporterId = await getOptionalSessionId(request)
   const ip = extractClientIp(request)
-  const reporterKey =
-    reporterId !== null
-      ? `u:${reporterId}`
-      : `ip:${ip ? hashIp(ip) : 'anonymous'}`
+  if (reporterId === null && !ip) {
+    return
+  }
+  const reporterKey = reporterId !== null ? `u:${reporterId}` : `ip:${hashIp(ip)}`
   const rateKey =
-    reporterId !== null
-      ? `market:report:user:${reporterId}`
-      : `market:report:ip:${ip ? hashIp(ip) : 'anonymous'}`
+    reporterId !== null ? `market:report:user:${reporterId}` : `market:report:ip:${hashIp(ip)}`
   const rate = await consumeRateLimit(rateKey, {
     limit: MARKET_REPORT_RATE_LIMIT,
     windowMs: MARKET_REPORT_RATE_WINDOW_MS,

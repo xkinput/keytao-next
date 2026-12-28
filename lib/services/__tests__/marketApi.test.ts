@@ -492,10 +492,11 @@ describe('Market API integration (DB-backed)', () => {
     expect(otherDelete.status).toBe(403)
     expect((await otherDelete.json()).code).toBe('forbidden')
 
-    // Anonymous user reports item -> 204.
+    // Anonymous user reports item (behind proxy with X-Real-IP) -> 204.
     const repRes = await reportItem(
       makeRequest(`http://localhost/api/market/items/${item.id}/report`, {
         method: 'POST',
+        headers: { 'x-real-ip': '203.0.113.55' },
         body: JSON.stringify({ reason: 'spam', detail: '广告推广' }),
       }),
       { params: Promise.resolve({ id: item.id }) },
@@ -644,6 +645,7 @@ describe('Market API integration (DB-backed)', () => {
     await reportItem(
       makeRequest(`http://localhost/api/market/items/${item.id}/report`, {
         method: 'POST',
+        headers: { 'x-real-ip': '203.0.113.55' },
         body: JSON.stringify({ reason: 'other', detail: '误报' }),
       }),
       { params: Promise.resolve({ id: item.id }) },
@@ -739,6 +741,18 @@ describe('Market API integration (DB-backed)', () => {
     expect(createRes.status).toBe(201)
     const { item } = await createRes.json()
 
+    // Unauthenticated report with no client IP returns 204 and writes nothing.
+    const noIpReport = await reportItem(
+      makeRequest(`http://localhost/api/market/items/${item.id}/report`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'spam', detail: 'no ip' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(noIpReport.status).toBe(204)
+    expect(await prisma.marketReport.count({ where: { itemId: item.id } })).toBe(0)
+    expect(await prisma.rateLimitBucket.count()).toBe(0)
+
     // Same anonymous IP reporting twice writes only 1 row.
     for (let i = 0; i < 2; i++) {
       const r = await reportItem(
@@ -824,6 +838,12 @@ describe('Market API integration (DB-backed)', () => {
     expect((await limited.json()).code).toBe('rate_limited')
     expect(Number(limited.headers.get('retry-after'))).toBeGreaterThanOrEqual(1)
     expect(await prisma.rateLimitBucket.count()).toBe(0)
+
+    // Requests with no known client IP are not grouped into one shared bucket.
+    for (let i = 0; i < 125; i++) {
+      const res = await listItems(makeRequest('http://localhost/api/market/items?kind=theme'))
+      expect(res.status).toBe(200)
+    }
   })
 
   it('prevents deleting a HIDDEN item to republish it and excludes HIDDEN items from the 30-item limit', async () => {
