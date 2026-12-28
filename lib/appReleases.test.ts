@@ -5,7 +5,9 @@ import {
   classifyAppAssets,
   fetchAppReleasesSummary,
   fetchCdnKeytaoSchemeRelease,
+  sanitizeTrustedReleaseUrl,
   shouldShowV4DirectUpgradeNote,
+  shouldShowV4PreviewNotice,
 } from './appReleases'
 
 function makeCdnAppIndex(stableVersion: string, alphaVersion: string) {
@@ -486,5 +488,223 @@ describe('appReleases CDN & GitHub fallback resolution', () => {
       'https://dl.keytao.rea.ink'
     )
     expect(shouldShowV4DirectUpgradeNote(stable412)).toBe(true)
+
+    expect(shouldShowV4PreviewNotice(null)).toBe(true)
+    expect(shouldShowV4PreviewNotice(onlyAlpha4)).toBe(true)
+    expect(shouldShowV4PreviewNotice(stable3WithAlpha4)).toBe(true)
+    expect(shouldShowV4PreviewNotice(stable400)).toBe(false)
+    expect(shouldShowV4PreviewNotice(stable412)).toBe(false)
+  })
+
+  it('F1: accepts only https URLs on trusted release hosts and treats untrusted URLs as missing', async () => {
+    expect(sanitizeTrustedReleaseUrl('https://dl.keytao.rea.ink/a.dmg')).toBe('https://dl.keytao.rea.ink/a.dmg')
+    expect(sanitizeTrustedReleaseUrl('https://github.com/xkinput/keytao-app/releases/tag/v3.0.4')).toBe(
+      'https://github.com/xkinput/keytao-app/releases/tag/v3.0.4'
+    )
+    expect(sanitizeTrustedReleaseUrl('https://gitee.com/xkinput/KeyTao/releases/download/v1.4.9/keytao-v1.4.9.zip')).toBe(
+      'https://gitee.com/xkinput/KeyTao/releases/download/v1.4.9/keytao-v1.4.9.zip'
+    )
+    expect(sanitizeTrustedReleaseUrl('https://evil.example/keytao.dmg')).toBeNull()
+    expect(sanitizeTrustedReleaseUrl('http://dl.keytao.rea.ink/keytao.dmg')).toBeNull()
+    expect(sanitizeTrustedReleaseUrl('javascript:alert(1)')).toBeNull()
+
+    const appSummary = buildSummaryFromCdnIndex(
+      {
+        schemaVersion: 1,
+        releases: [
+          {
+            tag: 'v3.0.4',
+            runtime: 'flutter',
+            prerelease: false,
+            releaseUrl: 'javascript:alert(1)',
+            publishedAt: '2026-12-27T08:00:00Z',
+            assets: [
+              {
+                name: 'keytao-app-3.0.4-macos-arm64.dmg',
+                size: 49_000_000,
+                sha256: 'a'.repeat(64),
+                url: 'https://evil.example/keytao.dmg',
+                fallbackUrl: 'javascript:alert(2)',
+              },
+              {
+                name: 'keytao-app-3.0.4-windows-x64-setup.exe',
+                size: 42_000_000,
+                sha256: 'b'.repeat(64),
+                url: 'https://dl.keytao.rea.ink/releases/app/v3.0.4/keytao-app-3.0.4-windows-x64-setup.exe',
+                fallbackUrl: 'javascript:alert(2)',
+              },
+            ],
+          },
+        ],
+      },
+      'https://dl.keytao.rea.ink'
+    )
+
+    expect(appSummary).not.toBeNull()
+    expect(appSummary!.stable?.releaseUrl).toBe('')
+    expect(appSummary!.stable?.platforms.macos).toHaveLength(0)
+    expect(appSummary!.stable?.platforms.windows).toHaveLength(1)
+    expect(appSummary!.stable?.platforms.windows[0].fallbackUrl).toBe('')
+
+    const badSchemeFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          schemes: {
+            keytao: {
+              version: 'v1.4.9',
+              url: 'https://evil.example/keytao.zip',
+              fallbackUrl: 'javascript:alert(3)',
+              giteeFallbackUrl: 'http://evil.example/g.zip',
+            },
+          },
+        }),
+        { status: 200 }
+      )
+    ) as unknown as typeof fetch
+    expect(await fetchCdnKeytaoSchemeRelease(badSchemeFetch, 'https://cdn-f1-bad.test')).toBeNull()
+
+    const partialSchemeFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          schemes: {
+            keytao: {
+              version: 'v1.4.9',
+              url: 'https://dl.keytao.rea.ink/schemes/packages/schemes/keytao/v1.4.9/keytao-v1.4.9.zip',
+              fallbackUrl: 'javascript:alert(3)',
+              giteeFallbackUrl: 'http://evil.example/g.zip',
+            },
+          },
+        }),
+        { status: 200 }
+      )
+    ) as unknown as typeof fetch
+    const partialScheme = await fetchCdnKeytaoSchemeRelease(partialSchemeFetch, 'https://cdn-f1-partial.test')
+    expect(partialScheme?.url).toBe(
+      'https://dl.keytao.rea.ink/schemes/packages/schemes/keytao/v1.4.9/keytao-v1.4.9.zip'
+    )
+    expect(partialScheme?.fallbackUrl).toBeNull()
+    expect(partialScheme?.giteeFallbackUrl).toBeNull()
+  })
+
+  it('F3: waits ~30s before retrying CDN after cold failure and coalesces concurrent GitHub fallback calls', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-28T10:00:00Z'))
+    const cdnBase = 'https://cdn-cold-outage-f3.test'
+
+    let cdnHealthy = false
+    let cdnCalls = 0
+    let ghCalls = 0
+    let releaseGh!: () => void
+    const ghGate = new Promise<void>(resolve => { releaseGh = resolve })
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith(cdnBase)) {
+        cdnCalls++
+        if (!cdnHealthy) return new Response('Service Unavailable', { status: 503 })
+        return new Response(JSON.stringify(makeCdnAppIndex('3.0.4', '4.0.0-alpha.1')), { status: 200 })
+      }
+      if (url.includes('api.github.com')) {
+        ghCalls++
+        await ghGate
+        return new Response(
+          JSON.stringify([
+            {
+              tag_name: 'v3.0.4',
+              name: 'KeyTao v3.0.4',
+              draft: false,
+              prerelease: false,
+              published_at: '2026-12-27T08:00:00Z',
+              html_url: 'https://github.com/xkinput/keytao-app/releases/tag/v3.0.4',
+              assets: [
+                {
+                  name: 'keytao-app-3.0.4-macos-arm64.dmg',
+                  size: 49_000_000,
+                  browser_download_url:
+                    'https://github.com/xkinput/keytao-app/releases/download/v3.0.4/keytao-app-3.0.4-macos-arm64.dmg',
+                },
+              ],
+            },
+          ]),
+          { status: 200 }
+        )
+      }
+      throw new Error(`Unexpected URL ${url}`)
+    }) as unknown as typeof fetch
+
+    const concurrent = Array.from({ length: 10 }, () => fetchAppReleasesSummary(fetchMock, cdnBase))
+    await vi.advanceTimersByTimeAsync(0)
+    releaseGh()
+    const results = await Promise.all(concurrent)
+
+    expect(cdnCalls).toBe(1)
+    expect(ghCalls).toBe(1)
+    expect(results.every(r => r?.source === 'github' && r.stable?.version === '3.0.4')).toBe(true)
+
+    // Within 30s cooldown, must NOT hit the broken CDN again
+    vi.advanceTimersByTime(15_000)
+    const duringCooldown = await fetchAppReleasesSummary(fetchMock, cdnBase)
+    expect(cdnCalls).toBe(1)
+    expect(duringCooldown?.source).toBe('github')
+
+    // After 30s cooldown, retries CDN and recovers
+    cdnHealthy = true
+    vi.advanceTimersByTime(15_000)
+    const recovered = await fetchAppReleasesSummary(fetchMock, cdnBase)
+    expect(cdnCalls).toBe(2)
+    expect(recovered?.source).toBe('cdn')
+    expect(recovered?.stable?.version).toBe('3.0.4')
+  })
+
+  it('N2: respects prerelease:true from index and hides prereleases older than newest stable', () => {
+    const flaggedPrerelease = buildSummaryFromCdnIndex(
+      {
+        schemaVersion: 1,
+        releases: [
+          {
+            tag: 'v4.0.0',
+            runtime: 'flutter',
+            prerelease: true,
+            publishedAt: '2026-12-28T08:00:00Z',
+            assets: [
+              {
+                name: 'keytao-app-4.0.0-macos-arm64.dmg',
+                size: 51_000_000,
+                sha256: 'a'.repeat(64),
+                url: 'https://dl.keytao.rea.ink/releases/app/v4.0.0/keytao-app-4.0.0-macos-arm64.dmg',
+              },
+            ],
+          },
+          {
+            tag: 'v3.0.4',
+            runtime: 'flutter',
+            prerelease: false,
+            publishedAt: '2026-12-27T08:00:00Z',
+            assets: [
+              {
+                name: 'keytao-app-3.0.4-macos-arm64.dmg',
+                size: 49_000_000,
+                sha256: 'b'.repeat(64),
+                url: 'https://dl.keytao.rea.ink/releases/app/v3.0.4/keytao-app-3.0.4-macos-arm64.dmg',
+              },
+            ],
+          },
+        ],
+      },
+      'https://dl.keytao.rea.ink'
+    )
+    expect(flaggedPrerelease?.stable?.version).toBe('3.0.4')
+    expect(flaggedPrerelease?.alpha?.version).toBe('4.0.0')
+    expect(flaggedPrerelease?.alpha?.prerelease).toBe(true)
+    expect(shouldShowV4DirectUpgradeNote(flaggedPrerelease)).toBe(false)
+
+    const olderAlpha = buildSummaryFromCdnIndex(
+      makeCdnAppIndex('4.0.0', '4.0.0-alpha.1'),
+      'https://dl.keytao.rea.ink'
+    )
+    expect(olderAlpha?.stable?.version).toBe('4.0.0')
+    expect(olderAlpha?.alpha).toBeNull()
   })
 })

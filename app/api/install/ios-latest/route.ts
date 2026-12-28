@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { fetchCdnKeytaoSchemeRelease } from '@/lib/appReleases'
+import { fetchCdnKeytaoSchemeRelease, sanitizeTrustedReleaseUrl } from '@/lib/appReleases'
 import { findUniversalKeytaoAsset } from '@/lib/releaseAssets'
 
 type ReleaseAsset = { name: string; browser_download_url: string }
@@ -67,16 +67,18 @@ export async function GET(req: NextRequest) {
   const source = sourceParam as ReleaseSource
   if (source === 'cdn') {
     const cdn = await fetchCdnKeytaoSchemeRelease()
-    if (cdn?.url) {
-      return NextResponse.redirect(cdn.url, { status: 302 })
+    const safeCdnUrl = sanitizeTrustedReleaseUrl(cdn?.url)
+    if (safeCdnUrl) {
+      return NextResponse.redirect(safeCdnUrl, { status: 302 })
     }
     // Graceful fallback to Gitee then GitHub if CDN manifest is not yet populated
     const fallbackAssets = (await fetchGiteeAssets()) ?? (await fetchGithubAssets())
     const fallbackAsset = fallbackAssets ? getIosAsset(fallbackAssets) : undefined
-    if (!fallbackAsset) {
+    const safeFallbackUrl = sanitizeTrustedReleaseUrl(fallbackAsset?.browser_download_url)
+    if (!safeFallbackUrl) {
       return NextResponse.json({ error: 'Failed to resolve latest release from CDN or upstream' }, { status: 502 })
     }
-    return NextResponse.redirect(fallbackAsset.browser_download_url, { status: 302 })
+    return NextResponse.redirect(safeFallbackUrl, { status: 302 })
   }
 
   // Even when ?source=gitee or ?source=github is passed from legacy links, prefer CDN if no explicit source override is forced, otherwise honor requested source
@@ -92,13 +94,14 @@ export async function GET(req: NextRequest) {
   }
 
   const iosAsset = getIosAsset(assets)
+  const safeAssetUrl = sanitizeTrustedReleaseUrl(iosAsset?.browser_download_url)
 
-  if (!iosAsset) {
+  if (!safeAssetUrl) {
     return NextResponse.json(
       { error: `No iOS asset found in latest ${source} release` },
       { status: 404 }
     )
   }
 
-  return NextResponse.redirect(iosAsset.browser_download_url, { status: 302 })
+  return NextResponse.redirect(safeAssetUrl, { status: 302 })
 }

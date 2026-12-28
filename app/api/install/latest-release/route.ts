@@ -172,11 +172,11 @@ export async function GET(req: NextRequest) {
     )
   }
 
-  // No platform param: fetch CDN, GitHub, and Gitee in parallel
-  const [cdn, github, gitee] = await Promise.all([
-    fetchCdnRelease(),
-    fetchGithubRelease(),
-    fetchGiteeRelease(),
+  // No platform param: ask CDN first, and query GitHub/Gitee only when CDN is missing or lacks that mirror link
+  const cdn = await fetchCdnRelease()
+  const [github, gitee] = await Promise.all([
+    cdn?.fallbackUrl ? Promise.resolve(null) : fetchGithubRelease(),
+    cdn?.giteeFallbackUrl ? Promise.resolve(null) : fetchGiteeRelease(),
   ])
 
   if (!cdn && !github && !gitee) {

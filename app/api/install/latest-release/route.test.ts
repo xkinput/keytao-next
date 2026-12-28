@@ -108,4 +108,89 @@ describe('install release API routes', () => {
     expect(body.github.publishedAt).toBe('2026-12-28T12:00:00Z')
     expect(body.github.size).toBe(1_700_000)
   })
+
+  it('F2: does not query GitHub or Gitee when CDN already supplies download and mirror links', async () => {
+    process.env.CDN_PUBLIC_BASE_URL = 'https://cdn-route-f2.test'
+    let mirrorCalls = 0
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('https://cdn-route-f2.test/schemes/manifest.json')) {
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            schemes: {
+              keytao: {
+                version: 'v1.4.9',
+                name: 'KeyTao v1.4.9',
+                publishedAt: '2026-12-28T08:00:00Z',
+                body: 'Release notes',
+                url: 'https://dl.keytao.rea.ink/schemes/packages/schemes/keytao/v1.4.9/keytao-v1.4.9.zip',
+                fallbackUrl: 'https://github.com/xkinput/KeyTao/releases/download/v1.4.9/keytao-v1.4.9.zip',
+                giteeFallbackUrl: 'https://gitee.com/xkinput/KeyTao/releases/download/v1.4.9/keytao-v1.4.9.zip',
+                size: 1_600_000,
+                sha256: 'c'.repeat(64),
+              },
+            },
+          }),
+          { status: 200 }
+        )
+      }
+      mirrorCalls++
+      // Simulate hanging mirrors
+      return await new Promise<Response>(() => {})
+    }) as unknown as typeof fetch
+
+    const { GET } = await import('./route')
+    const res = await GET(new NextRequest('http://localhost/api/install/latest-release'))
+    expect(res.status).toBe(200)
+    expect(mirrorCalls).toBe(0)
+
+    const body = await res.json()
+    expect(body.version).toBe('v1.4.9')
+    expect(body.cdn.downloadUrl).toBe(
+      'https://dl.keytao.rea.ink/schemes/packages/schemes/keytao/v1.4.9/keytao-v1.4.9.zip'
+    )
+    expect(body.github.downloadUrl).toBe(
+      'https://github.com/xkinput/KeyTao/releases/download/v1.4.9/keytao-v1.4.9.zip'
+    )
+    expect(body.gitee.downloadUrl).toBe(
+      'https://gitee.com/xkinput/KeyTao/releases/download/v1.4.9/keytao-v1.4.9.zip'
+    )
+  })
+
+  it('F1: /api/install/ios-latest refuses to redirect to untrusted hosts from CDN or upstream', async () => {
+    process.env.CDN_PUBLIC_BASE_URL = 'https://cdn-route-ios-f1.test'
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('https://cdn-route-ios-f1.test/schemes/manifest.json')) {
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            schemes: {
+              keytao: {
+                version: 'v1.4.9',
+                url: 'https://evil.example/keytao.zip',
+              },
+            },
+          }),
+          { status: 200 }
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          assets: [
+            {
+              name: 'keytao-v1.4.9.zip',
+              browser_download_url: 'https://evil.example/upstream.zip',
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    }) as unknown as typeof fetch
+
+    const { GET } = await import('../ios-latest/route')
+    const res = await GET(new NextRequest('http://localhost/api/install/ios-latest'))
+    expect(res.status).toBe(502)
+  })
 })

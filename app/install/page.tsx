@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import useSWR from 'swr'
 import {
@@ -19,6 +19,7 @@ import {
 } from '@tabler/icons-react'
 import {
   shouldShowV4DirectUpgradeNote,
+  shouldShowV4PreviewNotice,
   type AppArchId,
   type AppInstallerVariant,
   type AppPlatformId,
@@ -193,7 +194,10 @@ export default function InstallPage() {
   const detectedArch = highEntropyArch ?? syncArch
   const [manualPlatform, setManualPlatform] = useState<PlatformId | null>(null)
   const [manualChannel, setManualChannel] = useState<AppReleaseChannel | null>(null)
+  const [linuxGuideOpen, setLinuxGuideOpen] = useState<boolean | null>(null)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const channelRefs = useRef<Record<string, HTMLButtonElement | null>>({})
+  const platformRefs = useRef<Record<string, HTMLButtonElement | null>>({})
 
   const { data: appReleasesData, isLoading: loadingAppReleases } = useSWR<AppReleasesSummary>(
     '/api/install/app-release',
@@ -242,6 +246,28 @@ export default function InstallPage() {
   const hasStableApp = Boolean(appReleases?.stable)
   const hasAlphaApp = Boolean(appReleases?.alpha)
   const showV4DirectUpgradeNote = shouldShowV4DirectUpgradeNote(appReleases)
+  const showV4PreviewNotice = shouldShowV4PreviewNotice(appReleases)
+  const isLinuxGuideOpen = linuxGuideOpen ?? (detectedOS === 'linux' || selectedPlatformId === 'linux')
+
+  function handleRadioArrow<T extends string>(
+    e: React.KeyboardEvent,
+    items: readonly T[],
+    currentIndex: number,
+    select: (next: T) => void,
+    refs: React.MutableRefObject<Record<string, HTMLButtonElement | null>>
+  ) {
+    let nextIdx: number | null = null
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (currentIndex + 1) % items.length
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (currentIndex - 1 + items.length) % items.length
+    else if (e.key === 'Home') nextIdx = 0
+    else if (e.key === 'End') nextIdx = items.length - 1
+    if (nextIdx !== null) {
+      e.preventDefault()
+      const next = items[nextIdx]
+      select(next)
+      refs.current[next]?.focus()
+    }
+  }
   const showChannelToggle =
     hasStableApp &&
     hasAlphaApp &&
@@ -366,12 +392,13 @@ export default function InstallPage() {
         <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,1fr)_375px] xl:grid-cols-[minmax(0,1fr)_395px]">
           {/* Left Main Column */}
           <div className="min-w-0 space-y-6">
-            <InstallShowcase />
+            <InstallShowcase showV4PreviewNotice={showV4PreviewNotice} />
 
             {/* Linux Enablement Guide (Collapsible; auto-open on Linux) */}
             <section id="linux-guide" aria-labelledby="linux-guide-heading">
               <details
-                open={detectedOS === 'linux' || selectedPlatformId === 'linux'}
+                open={isLinuxGuideOpen}
+                onToggle={e => setLinuxGuideOpen(e.currentTarget.open)}
                 className="surface-panel group rounded-2xl p-5"
               >
                 <summary
@@ -424,9 +451,12 @@ export default function InstallPage() {
                     className="grid grid-cols-2 gap-1 rounded-xl border border-default-200/80 bg-background/70 p-1"
                   >
                     <button
+                      ref={el => { channelRefs.current.stable = el }}
                       type="button"
                       role="radio"
                       aria-checked={activeChannel === 'stable'}
+                      tabIndex={activeChannel === 'stable' ? 0 : -1}
+                      onKeyDown={e => handleRadioArrow(e, ['stable', 'alpha'], 0, setManualChannel, channelRefs)}
                       onClick={() => setManualChannel('stable')}
                       className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-all ${
                         activeChannel === 'stable'
@@ -442,9 +472,12 @@ export default function InstallPage() {
                       )}
                     </button>
                     <button
+                      ref={el => { channelRefs.current.alpha = el }}
                       type="button"
                       role="radio"
                       aria-checked={activeChannel === 'alpha'}
+                      tabIndex={activeChannel === 'alpha' ? 0 : -1}
+                      onKeyDown={e => handleRadioArrow(e, ['stable', 'alpha'], 1, setManualChannel, channelRefs)}
                       onClick={() => setManualChannel('alpha')}
                       className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-all ${
                         activeChannel === 'alpha'
@@ -468,16 +501,27 @@ export default function InstallPage() {
                   aria-label="系统平台列表"
                   className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-2"
                 >
-                  {PLATFORMS.map(item => {
+                  {PLATFORMS.map((item, idx) => {
                     const Icon = item.icon
                     const isSelected = item.id === selectedPlatformId
                     const isDetected = item.id === detectedOS
                     return (
                       <button
                         key={item.id}
+                        ref={el => { platformRefs.current[item.id] = el }}
                         type="button"
                         role="radio"
                         aria-checked={isSelected}
+                        tabIndex={isSelected ? 0 : -1}
+                        onKeyDown={e =>
+                          handleRadioArrow(
+                            e,
+                            PLATFORMS.map(p => p.id),
+                            idx,
+                            setManualPlatform,
+                            platformRefs
+                          )
+                        }
                         onClick={() => setManualPlatform(item.id)}
                         className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition-all ${
                           isSelected
@@ -671,6 +715,11 @@ export default function InstallPage() {
                       ) : (
                         <a
                           href={selectedPlatform.extraLink.href}
+                          onClick={() => {
+                            if (selectedPlatform.extraLink?.href === '#linux-guide') {
+                              setLinuxGuideOpen(true)
+                            }
+                          }}
                           className="inline-flex min-h-8 items-center rounded px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-6"
                         >
                           {selectedPlatform.extraLink.label}
