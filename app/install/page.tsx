@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
+import useSWR from 'swr'
 import {
   IconArrowDown,
   IconBrandAndroid,
@@ -36,6 +37,7 @@ type OSType = PlatformId | 'unknown'
 
 interface PlatformRelease {
   version: string
+  publishedAt?: string | null
   downloadUrl?: string | null
   downloadUrls: Record<string, string>
   size?: number | null
@@ -146,6 +148,21 @@ function formatPublishDate(iso?: string | null): string | null {
   return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' }).format(parsed)
 }
 
+function formatPublishDateTime(iso?: string | null): string | null {
+  if (!iso) return null
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return null
+  return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(parsed)
+}
+
+async function fetchInstallJson<T>(url: string): Promise<T> {
+  const res = await fetch(url)
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`)
+  }
+  return (await res.json()) as T
+}
+
 function pickPrimaryVariant(
   variants: readonly AppInstallerVariant[],
   archHint: AppArchId | null
@@ -175,11 +192,18 @@ export default function InstallPage() {
   const detectedArch = highEntropyArch ?? syncArch
   const [manualPlatform, setManualPlatform] = useState<PlatformId | null>(null)
   const [manualChannel, setManualChannel] = useState<AppReleaseChannel | null>(null)
-  const [appReleases, setAppReleases] = useState<AppReleasesSummary | null>(null)
-  const [loadingAppReleases, setLoadingAppReleases] = useState(true)
-  const [releaseInfo, setReleaseInfo] = useState<ReleaseInfo | null>(null)
-  const [loadingRelease, setLoadingRelease] = useState(true)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
+
+  const { data: appReleasesData, isLoading: loadingAppReleases } = useSWR<AppReleasesSummary>(
+    '/api/install/app-release',
+    fetchInstallJson
+  )
+  const { data: releaseInfoData, isLoading: loadingRelease } = useSWR<ReleaseInfo>(
+    '/api/install/latest-release',
+    fetchInstallJson
+  )
+  const appReleases = appReleasesData ?? null
+  const releaseInfo = releaseInfoData ?? null
 
   const selectedPlatformId: PlatformId =
     manualPlatform ?? (detectedOS === 'unknown' ? 'macos' : detectedOS)
@@ -209,33 +233,6 @@ export default function InstallPage() {
         })
         .catch(() => {})
     }
-    return () => {
-      active = false
-    }
-  }, [])
-
-  useEffect(() => {
-    let active = true
-    fetch('/api/install/app-release')
-      .then(res => (res.ok ? res.json() : null))
-      .then((data: AppReleasesSummary | null) => {
-        if (active && data) setAppReleases(data)
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoadingAppReleases(false)
-      })
-
-    fetch('/api/install/latest-release')
-      .then(res => (res.ok ? res.json() : null))
-      .then((data: ReleaseInfo | null) => {
-        if (active && data) setReleaseInfo(data)
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoadingRelease(false)
-      })
-
     return () => {
       active = false
     }
@@ -279,52 +276,37 @@ export default function InstallPage() {
     ? `/api/install/download?url=${encodeURIComponent(githubDirectUrl)}`
     : SCHEME_GITHUB_RELEASES_URL
 
-  const latestVersion =
-    releaseInfo?.cdn?.version ||
-    releaseInfo?.gitee?.version ||
-    releaseInfo?.github?.version ||
-    releaseInfo?.version ||
-    ''
-
-  const primarySchemeSource = cdnSchemeUrl
-    ? 'cdn'
-    : giteeDirectUrl
-      ? 'gitee'
-      : githubDirectUrl
-        ? 'github'
-        : 'release'
-  const primarySchemeHref =
-    primarySchemeSource === 'cdn'
-      ? cdnSchemeUrl!
-      : primarySchemeSource === 'gitee'
-        ? giteeDownloadHref
-        : primarySchemeSource === 'github'
-          ? githubDownloadHref
-          : SCHEME_GITHUB_RELEASES_URL
-  const primarySchemeVersion =
-    (primarySchemeSource === 'cdn'
-      ? releaseInfo?.cdn?.version
-      : primarySchemeSource === 'gitee'
-        ? releaseInfo?.gitee?.version
-        : primarySchemeSource === 'github'
-          ? releaseInfo?.github?.version
-          : '') || latestVersion
-  const primarySchemeSize =
-    primarySchemeSource === 'cdn'
-      ? formatBytes(releaseInfo?.cdn?.size)
-      : primarySchemeSource === 'gitee'
-        ? formatBytes(releaseInfo?.gitee?.size)
-        : primarySchemeSource === 'github'
-          ? formatBytes(releaseInfo?.github?.size)
+  const primaryScheme =
+    cdnSchemeUrl && releaseInfo?.cdn
+      ? {
+          href: cdnSchemeUrl,
+          copyUrl: cdnSchemeUrl,
+          version: releaseInfo.cdn.version,
+          publishedAt: releaseInfo.cdn.publishedAt ?? null,
+          size: releaseInfo.cdn.size ?? null,
+        }
+      : giteeDirectUrl && releaseInfo?.gitee
+        ? {
+            href: giteeDownloadHref,
+            copyUrl: giteeDirectUrl,
+            version: releaseInfo.gitee.version,
+            publishedAt: releaseInfo.gitee.publishedAt ?? null,
+            size: releaseInfo.gitee.size ?? null,
+          }
+        : githubDirectUrl && releaseInfo?.github
+          ? {
+              href: githubDownloadHref,
+              copyUrl: githubDirectUrl,
+              version: releaseInfo.github.version,
+              publishedAt: releaseInfo.github.publishedAt ?? null,
+              size: releaseInfo.github.size ?? null,
+            }
           : null
 
-  const publishedText = releaseInfo?.publishedAt
-    ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(
-        new Date(releaseInfo.publishedAt)
-      )
-    : null
-
-  const preferredSchemeCopyUrl = cdnSchemeUrl || giteeDirectUrl || githubDirectUrl
+  const primarySchemeVersion = primaryScheme?.version || ''
+  const primarySchemeSize = formatBytes(primaryScheme?.size)
+  const publishedText = formatPublishDateTime(primaryScheme?.publishedAt)
+  const preferredSchemeCopyUrl = primaryScheme?.copyUrl ?? null
 
   async function copyLink(key: string, value: string) {
     try {
@@ -444,15 +426,15 @@ export default function InstallPage() {
                       role="radio"
                       aria-checked={activeChannel === 'stable'}
                       onClick={() => setManualChannel('stable')}
-                      className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all ${
+                      className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-all ${
                         activeChannel === 'stable'
                           ? 'bg-primary text-primary-foreground shadow-xs'
                           : 'text-default-600 hover:text-foreground'
                       }`}
                     >
-                      <span>正式版</span>
+                      <span className="shrink-0">正式版</span>
                       {appReleases?.stable && (
-                        <span className="font-mono text-[10px] opacity-85">
+                        <span className="truncate font-mono text-[10px] opacity-85">
                           {appReleases.stable.tag}
                         </span>
                       )}
@@ -462,15 +444,15 @@ export default function InstallPage() {
                       role="radio"
                       aria-checked={activeChannel === 'alpha'}
                       onClick={() => setManualChannel('alpha')}
-                      className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all ${
+                      className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-all ${
                         activeChannel === 'alpha'
                           ? 'bg-primary text-primary-foreground shadow-xs'
                           : 'text-default-600 hover:text-foreground'
                       }`}
                     >
-                      <span>预览版 Alpha</span>
+                      <span className="shrink-0">测试版</span>
                       {appReleases?.alpha && (
-                        <span className="font-mono text-[10px] opacity-85">
+                        <span className="truncate font-mono text-[10px] opacity-85">
                           {appReleases.alpha.tag}
                         </span>
                       )}
@@ -536,7 +518,7 @@ export default function InstallPage() {
                           )}
                           {activeAppRelease?.prerelease && (
                             <span className="rounded-md bg-warning/15 px-1.5 py-0.5 text-[10px] font-semibold text-warning-700 dark:text-warning">
-                              预览版
+                              测试版
                             </span>
                           )}
                         </div>
@@ -706,9 +688,9 @@ export default function InstallPage() {
                       KeyTao Rime 方案包
                     </h2>
                   </div>
-                  {latestVersion && (
+                  {primarySchemeVersion && (
                     <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-primary">
-                      {latestVersion}
+                      {primarySchemeVersion}
                     </span>
                   )}
                 </div>
@@ -726,10 +708,10 @@ export default function InstallPage() {
               </div>
 
               <a
-                href={loadingRelease ? SCHEME_GITHUB_RELEASES_URL : primarySchemeHref}
-                target={loadingRelease || primarySchemeSource === 'release' ? '_blank' : undefined}
+                href={loadingRelease ? SCHEME_GITHUB_RELEASES_URL : (primaryScheme?.href ?? SCHEME_GITHUB_RELEASES_URL)}
+                target={loadingRelease || !primaryScheme ? '_blank' : undefined}
                 rel={
-                  loadingRelease || primarySchemeSource === 'release'
+                  loadingRelease || !primaryScheme
                     ? 'noopener noreferrer'
                     : undefined
                 }
@@ -739,7 +721,7 @@ export default function InstallPage() {
                 <span className="truncate">
                   {loadingRelease
                     ? '正在获取方案包…'
-                    : primarySchemeSource === 'release'
+                    : !primaryScheme
                       ? '前往下载方案包'
                       : primarySchemeVersion
                         ? `下载 ${primarySchemeVersion}`
@@ -750,7 +732,7 @@ export default function InstallPage() {
                     {primarySchemeSize}
                   </span>
                 )}
-                {!loadingRelease && primarySchemeSource === 'release' && (
+                {!loadingRelease && !primaryScheme && (
                   <IconExternalLink className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
                 )}
               </a>

@@ -392,9 +392,8 @@ export function InstallShowcase() {
 
   return (
     <div className="min-w-0 space-y-4">
-      <div className="space-y-1.5">
-        {/* Single Unified Tabbed Showcase Card */}
-        <section aria-label="KeyTao 界面预览" className="surface-panel overflow-hidden rounded-2xl">
+      {/* Single Unified Tabbed Showcase Card */}
+      <section aria-label="KeyTao 界面预览" className="surface-panel overflow-hidden rounded-2xl">
           {/* Top Tab Bar + Optional Light/Dark Switch */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-default-200/80 bg-content2/45 px-3 py-2.5 sm:px-4">
             <div
@@ -572,9 +571,6 @@ export function InstallShowcase() {
             ) : null}
           </div>
         </section>
-
-        <p className="px-1 text-[11px] text-default-500">截图来自 4.0 预览版</p>
-      </div>
 
       {/* Compact Capability Strip */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
