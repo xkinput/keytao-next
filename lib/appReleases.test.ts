@@ -5,6 +5,7 @@ import {
   classifyAppAssets,
   fetchAppReleasesSummary,
   fetchCdnKeytaoSchemeRelease,
+  shouldShowV4DirectUpgradeNote,
 } from './appReleases'
 
 function makeCdnAppIndex(stableVersion: string, alphaVersion: string) {
@@ -372,5 +373,118 @@ describe('appReleases CDN & GitHub fallback resolution', () => {
     expect(fallbackScheme?.version).toBe('v1.4.8')
     expect(appFetchMock).toHaveBeenCalledTimes(2)
     expect(schemeFetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns the cached CDN answer at once during a CDN outage and refreshes in the background', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-28T10:00:00Z'))
+    const cdnBase = 'https://cdn-outage-swr.test'
+
+    let mode: 'healthy-old' | 'outage-hang' | 'healthy-new' = 'healthy-old'
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (mode === 'healthy-old') {
+        return new Response(JSON.stringify(makeCdnAppIndex('3.0.4', '4.0.0-alpha.1')), { status: 200 })
+      }
+      if (mode === 'healthy-new') {
+        return new Response(JSON.stringify(makeCdnAppIndex('4.0.0', '4.0.1-alpha.1')), { status: 200 })
+      }
+      // Simulate a blackholed CDN that hangs until aborted (4s timeout)
+      return await new Promise<Response>((_, reject) => {
+        const onAbort = () => reject(new Error('The operation was aborted'))
+        if (init?.signal?.aborted) {
+          onAbort()
+          return
+        }
+        init?.signal?.addEventListener('abort', onAbort, { once: true })
+      })
+    }) as unknown as typeof fetch
+
+    const initial = await fetchAppReleasesSummary(fetchMock, cdnBase)
+    expect(initial?.stable?.version).toBe('3.0.4')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // CDN goes into a hanging outage after cache expires
+    mode = 'outage-hang'
+    vi.advanceTimersByTime(60_000)
+
+    let firstSettled = false
+    const firstDuringOutage = fetchAppReleasesSummary(fetchMock, cdnBase).then(res => {
+      firstSettled = true
+      return res
+    })
+
+    // Must settle well before the 4s CDN timeout (e.g. within 600ms)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(firstSettled).toBe(true)
+    expect((await firstDuringOutage)?.stable?.version).toBe('3.0.4')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    // Subsequent calls while degraded must return at once (0ms) without waiting 4s
+    const secondDuringOutage = await fetchAppReleasesSummary(fetchMock, cdnBase)
+    expect(secondDuringOutage?.stable?.version).toBe('3.0.4')
+
+    // Let the hung request time out after 4s
+    await vi.advanceTimersByTimeAsync(4_000)
+    const thirdDuringOutage = await fetchAppReleasesSummary(fetchMock, cdnBase)
+    expect(thirdDuringOutage?.stable?.version).toBe('3.0.4')
+
+    // CDN recovers: once the outage retry cooldown elapses, a call returns cached immediately
+    // and refreshes behind it so the next call sees 4.0.0
+    mode = 'healthy-new'
+    await vi.advanceTimersByTimeAsync(60_000)
+    const triggerRecovery = await fetchAppReleasesSummary(fetchMock, cdnBase)
+    expect(triggerRecovery?.stable?.version).toBe('3.0.4')
+    await vi.advanceTimersByTimeAsync(0)
+
+    const afterRecovery = await fetchAppReleasesSummary(fetchMock, cdnBase)
+    expect(afterRecovery?.stable?.version).toBe('4.0.0')
+  })
+
+  it('shows the 4.0 direct-upgrade note only when the newest stable release is 4.0 or later', () => {
+    expect(shouldShowV4DirectUpgradeNote(null)).toBe(false)
+    expect(shouldShowV4DirectUpgradeNote(undefined)).toBe(false)
+
+    const onlyAlpha4 = buildSummaryFromCdnIndex(
+      {
+        schemaVersion: 1,
+        releases: [
+          {
+            tag: 'v4.0.0-alpha.5',
+            runtime: 'flutter',
+            prerelease: true,
+            publishedAt: '2026-12-28T08:00:00Z',
+            assets: [
+              {
+                name: 'keytao-app-4.0.0-alpha.5-macos-arm64.dmg',
+                size: 51_000_000,
+                sha256: 'a'.repeat(64),
+                url: 'https://dl.keytao.rea.ink/releases/app/v4.0.0-alpha.5/keytao-app-4.0.0-alpha.5-macos-arm64.dmg',
+              },
+            ],
+          },
+        ],
+      },
+      'https://dl.keytao.rea.ink'
+    )
+    expect(shouldShowV4DirectUpgradeNote(onlyAlpha4)).toBe(false)
+
+    const stable3WithAlpha4 = buildSummaryFromCdnIndex(
+      makeCdnAppIndex('3.0.4', '4.0.0-alpha.5'),
+      'https://dl.keytao.rea.ink'
+    )
+    expect(shouldShowV4DirectUpgradeNote(stable3WithAlpha4)).toBe(false)
+
+    const stable400 = buildSummaryFromCdnIndex(
+      makeCdnAppIndex('4.0.0', '4.0.1-alpha.1'),
+      'https://dl.keytao.rea.ink'
+    )
+    expect(shouldShowV4DirectUpgradeNote(stable400)).toBe(true)
+
+    const stable412 = buildSummaryFromCdnIndex(
+      makeCdnAppIndex('4.1.2', '4.2.0-alpha.1'),
+      'https://dl.keytao.rea.ink'
+    )
+    expect(shouldShowV4DirectUpgradeNote(stable412)).toBe(true)
   })
 })

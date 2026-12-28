@@ -83,6 +83,16 @@ export function parseFlutterTag(tag: string): { version: string; prerelease: boo
   }
 }
 
+export function shouldShowV4DirectUpgradeNote(
+  summary: AppReleasesSummary | null | undefined
+): boolean {
+  const stableTag = summary?.stable?.tag
+  if (!stableTag) return false
+  const parsed = parseFlutterTag(stableTag)
+  if (!parsed || parsed.prerelease) return false
+  return parsed.semver.major >= 4
+}
+
 export function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
   if (a.major !== b.major) return a.major - b.major
   if (a.minor !== b.minor) return a.minor - b.minor
@@ -485,51 +495,58 @@ export function buildSummaryFromGithubReleases(releasesJson: unknown, cdnBaseUrl
 }
 
 const CDN_CACHE_TTL_MS = 60_000
+const CDN_STALE_WAIT_MS = 500
+const CDN_OUTAGE_RETRY_MS = 30_000
 
 interface CdnCacheEntry<T> {
   value?: T
   expiresAt: number
+  degraded?: boolean
+  nextRetryAt?: number
   inflight?: Promise<T | null>
 }
 
 const cdnCache = new Map<string, CdnCacheEntry<unknown>>()
 
-async function fetchCdnCached<T>(
+function startCdnRefresh<T>(
   url: string,
+  entry: CdnCacheEntry<T>,
   parse: (data: unknown) => T | null,
   fetchImpl: typeof fetch,
   timeoutMs: number
 ): Promise<T | null> {
-  const existing = cdnCache.get(url) as CdnCacheEntry<T> | undefined
-  if (existing && existing.value !== undefined && Date.now() < existing.expiresAt) {
-    return existing.value
-  }
-  if (existing?.inflight) {
-    return existing.inflight
-  }
-
-  const entry: CdnCacheEntry<T> = existing ?? { expiresAt: 0 }
-  cdnCache.set(url, entry as CdnCacheEntry<unknown>)
+  if (entry.inflight) return entry.inflight
 
   const inflight = (async (): Promise<T | null> => {
+    const controller = new AbortController()
+    const abortTimer = setTimeout(() => controller.abort(), timeoutMs)
     try {
       const res = await fetchImpl(url, {
         headers: { Accept: 'application/json', 'User-Agent': 'KeyTao-Next' },
         cache: 'no-store',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: controller.signal,
       })
       if (res.ok) {
         const parsed = parse(await res.json())
         if (parsed !== null) {
           entry.value = parsed
           entry.expiresAt = Date.now() + CDN_CACHE_TTL_MS
+          entry.degraded = false
+          entry.nextRetryAt = undefined
           return parsed
         }
       }
     } catch {
       // Fall through to last good CDN answer or caller fallback
+    } finally {
+      clearTimeout(abortTimer)
     }
-    return entry.value !== undefined ? entry.value : null
+    if (entry.value !== undefined) {
+      entry.degraded = true
+      entry.nextRetryAt = Date.now() + CDN_OUTAGE_RETRY_MS
+      return entry.value
+    }
+    return null
   })().finally(() => {
     entry.inflight = undefined
     if (entry.value === undefined) {
@@ -539,6 +556,49 @@ async function fetchCdnCached<T>(
 
   entry.inflight = inflight
   return inflight
+}
+
+async function fetchCdnCached<T>(
+  url: string,
+  parse: (data: unknown) => T | null,
+  fetchImpl: typeof fetch,
+  timeoutMs: number
+): Promise<T | null> {
+  const now = Date.now()
+  const existing = cdnCache.get(url) as CdnCacheEntry<T> | undefined
+  if (existing && existing.value !== undefined) {
+    if (now < existing.expiresAt) {
+      return existing.value
+    }
+    if (existing.degraded) {
+      if (!existing.inflight && now >= (existing.nextRetryAt ?? 0)) {
+        void startCdnRefresh(url, existing, parse, fetchImpl, timeoutMs)
+      }
+      return existing.value
+    }
+    const inflight = startCdnRefresh(url, existing, parse, fetchImpl, timeoutMs)
+    const waitMs = Math.min(CDN_STALE_WAIT_MS, timeoutMs)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const softTimeout = new Promise<T>(resolve => {
+      timer = setTimeout(() => {
+        existing.degraded = true
+        resolve(existing.value as T)
+      }, waitMs)
+    })
+    try {
+      return await Promise.race([inflight, softTimeout])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
+  if (existing?.inflight) {
+    return existing.inflight
+  }
+
+  const entry: CdnCacheEntry<T> = existing ?? { expiresAt: 0 }
+  cdnCache.set(url, entry as CdnCacheEntry<unknown>)
+  return startCdnRefresh(url, entry, parse, fetchImpl, timeoutMs)
 }
 
 function parseCdnKeytaoSchemeRelease(data: unknown): CdnSchemeReleaseInfo | null {
