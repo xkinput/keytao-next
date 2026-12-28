@@ -124,6 +124,20 @@ function matchesAnyTerm(normalized: string, terms: readonly string[]): boolean {
 }
 
 /**
+ * Returns true if the text matches the political/illegal, abusive, or operator-configured
+ * safety word lists (without rejecting ordinary URLs, paths, or personal names).
+ */
+export function containsBlockedSafetyTerm(text: string): boolean {
+  const normalized = normalizeForMatch(text)
+  if (!normalized) return false
+  if (matchesAnyTerm(normalized, NORMALIZED_POLITICAL_ILLEGAL)) return true
+  if (matchesAnyTerm(normalized, NORMALIZED_ABUSIVE_OUTPUT)) return true
+  const extra = getExtraBlockedTerms()
+  if (extra.length > 0 && matchesAnyTerm(normalized, extra)) return true
+  return false
+}
+
+/**
  * Returns true if the input context/candidates should be blocked before calling the LLM
  * (politically sensitive, violent/illegal, or operator-configured blocked terms).
  */
