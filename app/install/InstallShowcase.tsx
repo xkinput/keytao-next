@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
   IconArrowRight,
@@ -105,8 +105,8 @@ const OVERVIEW_DESKTOP = stillShot(
   '桌面端',
   1280,
   800,
-  'KeyTao 4.0 桌面端输入页，包含当前方案、试打区与下方方案库',
-  '桌面端在同一页面展示当前方案、试打区与方案库，Windows、macOS 和 Linux 体验一致。',
+  '桌面端输入工作台，包含当前方案、试打区和下方方案库',
+  '电脑和手机用的是同一个 App，只按屏幕大小调整排布，方案和主题都能带到另一台设备接着用。',
 )
 
 const OVERVIEW_PHONE = stillShot(
@@ -114,8 +114,8 @@ const OVERVIEW_PHONE = stillShot(
   '手机端',
   390,
   844,
-  'KeyTao 4.0 手机端输入页与触控键盘预览',
-  '手机端在输入页同步显示键盘预览，Android 和 iOS 沿用同一套结构。',
+  '手机端输入工作台与键盘预览',
+  '手机端直接预览键盘并调整设置，登录后键道6自造词可在设备间双向同步。',
   'phone',
 )
 
@@ -125,25 +125,25 @@ const TAB_SHOTS: Record<Exclude<MainTab, 'overview'>, readonly ShowcaseShot[]> =
       'theme-editing',
       '编辑演示',
       760,
-      475,
-      'KeyTao 4.0 主题编辑动态演示，调整强调色、圆角、阴影、字号与背景图',
-      '调整强调色、圆角、阴影、字号或背景图时，键盘与候选栏会立即跟随更新。',
+      512,
+      '在主题编辑器中调整强调色、圆角、按键底色、切换电脑预览并设置背景图',
+      '改主题时键盘和候选框就在旁边跟着变，浅色和深色分开设置。',
     ),
     stillShot(
       'editor-desktop',
       '桌面编辑器',
       1280,
       800,
-      'KeyTao 4.0 桌面端主题编辑器，同时显示手机键盘与电脑候选栏预览',
-      '桌面端主题编辑器同时预览手机键盘与电脑候选栏，并可选用系统里已安装的字体。',
+      '桌面端主题编辑器，同时预览手机键盘和电脑候选框',
+      '在电脑上就能改手机键盘和电脑候选框，圆角、阴影、字号都可细调，字体从系统已安装的字体里选。',
     ),
     stillShot(
       'editor-phone',
       '手机编辑器',
       390,
       844,
-      'KeyTao 4.0 手机端主题编辑器，顶部固定显示实时预览',
-      '手机端将实时预览固定在顶部，配色、边距与透明度等细节都能逐项微调。',
+      '手机端主题编辑器，顶部固定显示实时预览',
+      '手机端把预览固定在顶部，随时微调配色和间距，也能顺手改电脑候选框。',
       'phone',
     ),
     stillShot(
@@ -151,37 +151,37 @@ const TAB_SHOTS: Record<Exclude<MainTab, 'overview'>, readonly ShowcaseShot[]> =
       '主题库',
       1280,
       800,
-      'KeyTao 4.0 桌面端主题库页面，展示多套不同风格的主题',
-      '主题库内置多套浅色与深色主题，点选即可切换并在本地继续调整。',
+      '桌面端皮肤与键盘页，展示多套内置主题与双端预览',
+      'App 自带四十多套主题，有素色的也有图片背景的，挑一套改成自己的后可导出分享。',
     ),
   ],
   effects: [
     animShot(
       'press-effects',
       '按键特效演示',
-      760,
-      475,
-      'KeyTao 4.0 触控键盘按键特效动态演示，展示键帽特效、叠加特效与邻键特效组合',
-      '触控键盘的按键特效支持组合键帽特效、叠加特效与邻键特效，打字时即时反馈。',
+      720,
+      444,
+      '触屏键盘四组键帽特效、叠加特效与邻键特效组合演示',
+      '手机键盘支持 11 种键帽特效、8 种叠加特效和 4 种邻键特效自由组合，颜色和时长都能调。',
     ),
   ],
   keyboard: [
     stillShot(
       'keyboard',
-      '触控键盘',
+      '手机键盘',
       1170,
-      846,
-      'KeyTao 4.0 触控键盘与顶部候选栏，采用 KeyTao 默认主题',
-      '触控键盘采用 KeyTao 默认主题，顶部候选栏直接显示当前候选项。',
+      669,
+      '手机触屏键盘与顶部候选栏',
+      '手机键盘配色、键高、数字行和工具栏都能按习惯调整。',
       'keyboard',
     ),
     stillShot(
       'candidate',
-      '桌面候选栏',
-      1287,
-      144,
-      'KeyTao 4.0 桌面端横排候选栏，显示六个候选项',
-      '桌面横排候选栏清晰排布候选项，配色与字体随当前主题同步生效。',
+      '电脑候选框',
+      1881,
+      417,
+      '桌面端横排候选框',
+      '电脑候选框跟随主题配色和字号，横排竖排都清晰好认。',
       'candidate',
     ),
     stillShot(
@@ -189,8 +189,8 @@ const TAB_SHOTS: Record<Exclude<MainTab, 'overview'>, readonly ShowcaseShot[]> =
       '布局编辑器',
       1280,
       800,
-      'KeyTao 4.0 键盘布局编辑器，选中单个按键进行参数编辑',
-      '键盘布局编辑器可选中单个按键，单独修改键位内容与触发行为。',
+      '键盘布局编辑器，选中单个按键编辑显示与滑动动作',
+      '在布局编辑器里点选任意按键，可以改显示内容，以及点按、长按和四个方向滑动的动作。',
     ),
   ],
   schemes: [
@@ -199,45 +199,78 @@ const TAB_SHOTS: Record<Exclude<MainTab, 'overview'>, readonly ShowcaseShot[]> =
       '方案库',
       1280,
       800,
-      'KeyTao 4.0 桌面端方案库页面，支持 Rime 与 ime-jd 引擎方案',
-      '方案库同时接入 Rime 与 ime-jd 两套引擎，可在应用内挑选和切换输入方案。',
+      '桌面端方案库，收录拼音、双拼与键道等多种输入方案',
+      '内置 Rime 和 ime-jd 两个输入引擎，全拼、双拼、键道6等方案在方案库里点一下就能下载切换。',
+    ),
+    animShot(
+      'learning',
+      '键位学习演示',
+      760,
+      550,
+      '键位编码学习演示，逐键高亮下一步按键并提示误按键位',
+      '跟着键盘学键位：按当前方案标出下一个键，按错了会告诉你该按哪个。',
+    ),
+    stillShot(
+      'learning',
+      '键位学习页',
+      1280,
+      800,
+      '键位编码学习页面，展示句子编码与键盘提示',
+      '把句子拆成词显示编码，可用内置句库、在线句库，也可以贴自己的文字来练。',
     ),
   ],
   ai: [
     animShot(
       'ai',
       '功能演示',
-      760,
-      475,
-      'KeyTao 4.0 AI 功能动态演示，依次展示联想、纠错、实时翻译与润色',
-      '依次演示联想、纠错、实时翻译与润色四项 AI 功能，全部可选开启，需登录并按额度使用。',
+      720,
+      428,
+      'AI 联想、纠错、边输边译与润色演示',
+      '支持联想、纠错、边输边译和润色四项辅助，默认关闭，需要登录并有可用额度。',
     ),
     stillShot(
       'ai',
       'AI 页面',
       1280,
       800,
-      'KeyTao 4.0 桌面端 AI 设置页面，管理联想、纠错、实时翻译与润色开关',
-      '在 AI 页面按需开关联想、纠错、实时翻译与润色，并查看登录状态与剩余额度。',
+      '桌面端 AI 设置页面',
+      '在 AI 页面按需开启各项功能，查看登录状态和剩余额度。',
     ),
   ],
 }
 
 const QUICK_HIGHLIGHTS = [
-  { icon: IconDeviceDesktop, label: '五系统统一客户端，桌面与移动一致体验' },
-  { icon: IconPalette, label: '双端实时主题编辑，可选用系统里已安装的字体' },
-  { icon: IconCpu, label: 'Rime 与 ime-jd 双引擎，触控键盘支持组合按键特效' },
-  { icon: IconSparkles, label: '可选 AI 联想、纠错、实时翻译与润色（需登录，含额度）' },
+  { icon: IconDeviceDesktop, label: '五个系统同一个 App，配置可导出带走' },
+  { icon: IconPalette, label: '四十多套主题边改边看，字体从系统已安装的字体里选' },
+  { icon: IconCpu, label: '内置全拼、双拼与键道方案，手机键盘支持 11/8/4 组合特效' },
+  { icon: IconSparkles, label: 'AI 联想、纠错、边输边译与润色，默认关闭需登录' },
 ]
+
+function useIsSiteDark(): boolean | null {
+  const [isDark, setIsDark] = useState<boolean | null>(null)
+
+  useEffect(() => {
+    const root = document.documentElement
+    const update = () => setIsDark(root.classList.contains('dark'))
+    update()
+    const observer = new MutationObserver(update)
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] })
+    return () => observer.disconnect()
+  }, [])
+
+  return isDark
+}
 
 function ThemedShot({
   shot,
   previewTheme,
+  isSiteDark,
   className,
   priority = false,
 }: {
   shot: StillShot
   previewTheme: PreviewTheme
+  isSiteDark: boolean | null
   className?: string
   priority?: boolean
 }) {
@@ -245,7 +278,7 @@ function ThemedShot({
     ? { fetchPriority: 'high' as const, decoding: 'async' as const }
     : { loading: 'lazy' as const, decoding: 'async' as const }
 
-  if (previewTheme === 'light') {
+  if (previewTheme === 'light' || (previewTheme === 'auto' && isSiteDark === false)) {
     return (
       /* eslint-disable-next-line @next/next/no-img-element */
       <img
@@ -259,7 +292,7 @@ function ThemedShot({
     )
   }
 
-  if (previewTheme === 'dark') {
+  if (previewTheme === 'dark' || (previewTheme === 'auto' && isSiteDark === true)) {
     return (
       /* eslint-disable-next-line @next/next/no-img-element */
       <img
@@ -274,26 +307,17 @@ function ThemedShot({
   }
 
   return (
-    <>
-      {/* eslint-disable-next-line @next/next/no-img-element */}
+    <picture className="flex h-full w-full items-center justify-center">
+      <source srcSet={shot.darkSrc} media="(prefers-color-scheme: dark)" type="image/webp" />
       <img
         src={shot.lightSrc}
         alt={shot.alt}
         width={shot.width}
         height={shot.height}
-        className={`block dark:hidden ${className ?? ''}`}
+        className={className}
         {...imgProps}
       />
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={shot.darkSrc}
-        alt={shot.alt}
-        width={shot.width}
-        height={shot.height}
-        className={`hidden dark:block ${className ?? ''}`}
-        {...imgProps}
-      />
-    </>
+    </picture>
   )
 }
 
@@ -333,6 +357,7 @@ function shotImageClass(shot: ShowcaseShot): string {
 export function InstallShowcase() {
   const [activeTab, setActiveTab] = useState<MainTab>('overview')
   const [previewTheme, setPreviewTheme] = useState<PreviewTheme>('auto')
+  const isSiteDark = useIsSiteDark()
   const [subIndices, setSubIndices] = useState<Record<Exclude<MainTab, 'overview'>, number>>({
     theme: 0,
     effects: 0,
@@ -367,182 +392,189 @@ export function InstallShowcase() {
 
   return (
     <div className="min-w-0 space-y-4">
-      {/* Single Unified Tabbed Showcase Card */}
-      <section aria-label="KeyTao 4.0 界面预览" className="surface-panel overflow-hidden rounded-2xl">
-        {/* Top Tab Bar + Optional Light/Dark Switch */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-default-200/80 bg-content2/45 px-3 py-2.5 sm:px-4">
-          <div
-            role="tablist"
-            aria-label="KeyTao 功能预览切换"
-            className="flex items-center gap-1 overflow-x-auto pb-0.5 sm:pb-0"
-          >
-            {MAIN_TABS.map((tab, idx) => {
-              const Icon = tab.icon
-              const selected = activeTab === tab.key
-              return (
-                <button
-                  key={tab.key}
-                  ref={el => { tabRefs.current[tab.key] = el }}
-                  id={`install-tab-${tab.key}`}
-                  role="tab"
-                  type="button"
-                  aria-selected={selected}
-                  aria-controls={`install-panel-${tab.key}`}
-                  tabIndex={selected ? 0 : -1}
-                  onKeyDown={e => onTabKeyDown(e, idx)}
-                  onClick={() => setActiveTab(tab.key)}
-                  className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary ${
-                    selected
-                      ? 'bg-primary/12 text-primary'
-                      : 'text-default-600 hover:bg-content2 hover:text-foreground'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{tab.label}</span>
-                  {selected && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-x-2 bottom-0 border-b-2 border-primary"
-                    />
-                  )}
-                </button>
-              )
-            })}
+      <div className="space-y-1.5">
+        {/* Single Unified Tabbed Showcase Card */}
+        <section aria-label="KeyTao 界面预览" className="surface-panel overflow-hidden rounded-2xl">
+          {/* Top Tab Bar + Optional Light/Dark Switch */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-default-200/80 bg-content2/45 px-3 py-2.5 sm:px-4">
+            <div
+              role="tablist"
+              aria-label="KeyTao 功能预览切换"
+              className="flex items-center gap-1 overflow-x-auto pb-0.5 sm:pb-0"
+            >
+              {MAIN_TABS.map((tab, idx) => {
+                const Icon = tab.icon
+                const selected = activeTab === tab.key
+                return (
+                  <button
+                    key={tab.key}
+                    ref={el => { tabRefs.current[tab.key] = el }}
+                    id={`install-tab-${tab.key}`}
+                    role="tab"
+                    type="button"
+                    aria-selected={selected}
+                    aria-controls={`install-panel-${tab.key}`}
+                    tabIndex={selected ? 0 : -1}
+                    onKeyDown={e => onTabKeyDown(e, idx)}
+                    onClick={() => setActiveTab(tab.key)}
+                    className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary ${
+                      selected
+                        ? 'bg-primary/12 text-primary'
+                        : 'text-default-600 hover:bg-content2 hover:text-foreground'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{tab.label}</span>
+                    {selected && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-2 bottom-0 border-b-2 border-primary"
+                      />
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+
+            {supportsThemeToggle && (
+              <div
+                role="group"
+                aria-label="预览浅深色切换"
+                className="inline-flex shrink-0 rounded-lg border border-default-200 bg-background p-0.5 text-[11px]"
+              >
+                {(
+                  [
+                    ['auto', '自动'],
+                    ['light', '浅色'],
+                    ['dark', '深色'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={previewTheme === mode}
+                    onClick={() => setPreviewTheme(mode)}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                      previewTheme === mode
+                        ? 'bg-primary text-primary-foreground'
+                        : 'text-default-600 hover:text-foreground'
+                    }`}
+                  >
+                    {mode === 'light' && <IconSun className="h-3 w-3" aria-hidden="true" />}
+                    {mode === 'dark' && <IconMoon className="h-3 w-3" aria-hidden="true" />}
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          {supportsThemeToggle && (
-            <div
-              role="group"
-              aria-label="预览浅深色切换"
-              className="inline-flex shrink-0 rounded-lg border border-default-200 bg-background p-0.5 text-[11px]"
-            >
-              {(
-                [
-                  ['auto', '自动'],
-                  ['light', '浅色'],
-                  ['dark', '深色'],
-                ] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={previewTheme === mode}
-                  onClick={() => setPreviewTheme(mode)}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
-                    previewTheme === mode
-                      ? 'bg-primary text-primary-foreground'
-                      : 'text-default-600 hover:text-foreground'
-                  }`}
-                >
-                  {mode === 'light' && <IconSun className="h-3 w-3" aria-hidden="true" />}
-                  {mode === 'dark' && <IconMoon className="h-3 w-3" aria-hidden="true" />}
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Tab Panel Body */}
-        <div
-          id={`install-panel-${activeTab}`}
-          role="tabpanel"
-          aria-labelledby={`install-tab-${activeTab}`}
-          className="space-y-3 p-4 sm:p-5"
-        >
-          {activeTab === 'overview' ? (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,11fr)_minmax(0,4fr)] sm:gap-3">
-              <figure className="space-y-2">
-                <div className="flex aspect-[16/10] w-full items-center justify-center overflow-hidden rounded-xl border border-default-200/80 bg-content2/30 p-1.5 sm:p-2">
-                  <ThemedShot
-                    shot={OVERVIEW_DESKTOP}
-                    previewTheme={previewTheme}
-                    priority
-                    className="h-full w-full rounded-lg object-contain"
-                  />
-                </div>
-                <figcaption className="text-xs leading-relaxed text-default-600">
-                  {OVERVIEW_DESKTOP.caption}
-                </figcaption>
-              </figure>
-
-              <figure className="space-y-2">
-                <div className="mx-auto flex aspect-[390/844] w-full max-w-[220px] items-center justify-center overflow-hidden rounded-xl border border-default-200/80 bg-content2/30 p-1.5 sm:mx-0 sm:aspect-[32/55] sm:max-w-none sm:p-2">
-                  <ThemedShot
-                    shot={OVERVIEW_PHONE}
-                    previewTheme={previewTheme}
-                    priority
-                    className="h-full w-full rounded-lg object-contain"
-                  />
-                </div>
-                <figcaption className="text-xs leading-relaxed text-default-600">
-                  {OVERVIEW_PHONE.caption}
-                </figcaption>
-              </figure>
-            </div>
-          ) : currentShot && activeShots ? (
-            <div className="space-y-3">
-              {activeShots.length > 1 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {activeShots.map((item, idx) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      aria-pressed={activeShotIndex === idx}
-                      onClick={() => setCurrentSubIndex(activeTab, idx)}
-                      className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                        activeShotIndex === idx
-                          ? 'border-primary bg-primary text-primary-foreground'
-                          : 'border-default-200 bg-background text-default-700 hover:border-default-400'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <figure className="space-y-2.5">
-                <div
-                  className={`flex max-h-[420px] w-full items-center justify-center overflow-hidden rounded-xl border border-default-200/80 bg-content2/30 p-2 sm:p-3 ${
-                    currentShot.kind === 'still' && currentShot.stage === 'phone'
-                      ? 'aspect-[4/5] sm:aspect-[16/10]'
-                      : 'aspect-[16/10]'
-                  }`}
-                >
-                  {currentShot.kind === 'animation' ? (
-                    <AnimatedShot
-                      key={currentShot.id}
-                      shot={currentShot}
-                      className={shotImageClass(currentShot)}
-                    />
-                  ) : (
+          {/* Tab Panel Body */}
+          <div
+            id={`install-panel-${activeTab}`}
+            role="tabpanel"
+            aria-labelledby={`install-tab-${activeTab}`}
+            className="space-y-3 p-4 sm:p-5"
+          >
+            {activeTab === 'overview' ? (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,11fr)_minmax(0,4fr)] sm:gap-3">
+                <figure className="space-y-2">
+                  <div className="flex aspect-[16/10] w-full items-center justify-center overflow-hidden rounded-xl border border-default-200/80 bg-content2/30 p-1.5 sm:p-2">
                     <ThemedShot
-                      key={currentShot.id}
-                      shot={currentShot}
+                      shot={OVERVIEW_DESKTOP}
                       previewTheme={previewTheme}
-                      className={shotImageClass(currentShot)}
+                      isSiteDark={isSiteDark}
+                      priority
+                      className="h-full w-full rounded-lg object-contain"
                     />
-                  )}
-                </div>
+                  </div>
+                  <figcaption className="text-xs leading-relaxed text-default-600">
+                    {OVERVIEW_DESKTOP.caption}
+                  </figcaption>
+                </figure>
 
-                <figcaption className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs leading-relaxed text-default-600">
-                  <span>{currentShot.caption}</span>
-                  {activeTab === 'ai' && (
-                    <Link
-                      href="/ai"
-                      className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
-                    >
-                      <span>查看 AI 详情与额度说明</span>
-                      <IconArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    </Link>
-                  )}
-                </figcaption>
-              </figure>
-            </div>
-          ) : null}
-        </div>
-      </section>
+                <figure className="space-y-2">
+                  <div className="mx-auto flex aspect-[390/844] w-full max-w-[220px] items-center justify-center overflow-hidden rounded-xl border border-default-200/80 bg-content2/30 p-1.5 sm:mx-0 sm:aspect-[32/55] sm:max-w-none sm:p-2">
+                    <ThemedShot
+                      shot={OVERVIEW_PHONE}
+                      previewTheme={previewTheme}
+                      isSiteDark={isSiteDark}
+                      priority
+                      className="h-full w-full rounded-lg object-contain"
+                    />
+                  </div>
+                  <figcaption className="text-xs leading-relaxed text-default-600">
+                    {OVERVIEW_PHONE.caption}
+                  </figcaption>
+                </figure>
+              </div>
+            ) : currentShot && activeShots ? (
+              <div className="space-y-3">
+                {activeShots.length > 1 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeShots.map((item, idx) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={activeShotIndex === idx}
+                        onClick={() => setCurrentSubIndex(activeTab, idx)}
+                        className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                          activeShotIndex === idx
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-default-200 bg-background text-default-700 hover:border-default-400'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <figure className="space-y-2.5">
+                  <div
+                    className={`flex max-h-[420px] w-full items-center justify-center overflow-hidden rounded-xl border border-default-200/80 bg-content2/30 p-2 sm:p-3 ${
+                      currentShot.kind === 'still' && currentShot.stage === 'phone'
+                        ? 'aspect-[4/5] sm:aspect-[16/10]'
+                        : 'aspect-[16/10]'
+                    }`}
+                  >
+                    {currentShot.kind === 'animation' ? (
+                      <AnimatedShot
+                        key={currentShot.id}
+                        shot={currentShot}
+                        className={shotImageClass(currentShot)}
+                      />
+                    ) : (
+                      <ThemedShot
+                        key={currentShot.id}
+                        shot={currentShot}
+                        previewTheme={previewTheme}
+                        isSiteDark={isSiteDark}
+                        className={shotImageClass(currentShot)}
+                      />
+                    )}
+                  </div>
+
+                  <figcaption className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs leading-relaxed text-default-600">
+                    <span>{currentShot.caption}</span>
+                    {activeTab === 'ai' && (
+                      <Link
+                        href="/ai"
+                        className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+                      >
+                        <span>查看 AI 说明与额度</span>
+                        <IconArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Link>
+                    )}
+                  </figcaption>
+                </figure>
+              </div>
+            ) : null}
+          </div>
+        </section>
+
+        <p className="px-1 text-[11px] text-default-500">截图来自 4.0 预览版</p>
+      </div>
 
       {/* Compact Capability Strip */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">

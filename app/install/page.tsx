@@ -310,12 +310,12 @@ export default function InstallPage() {
         {/* Compact Header */}
         <header className="flex flex-col gap-4 border-b border-default-200/70 pb-5 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-2xl space-y-2">
-            <div className="page-kicker">KEYTAO 4.0 · 五平台统一输入法</div>
+            <div className="page-kicker">KEYTAO 输入法 · 开源跨平台客户端</div>
             <h1 className="text-balance text-2xl font-bold tracking-tight text-foreground sm:text-3xl lg:text-[2.1rem]">
               下载 KeyTao 输入法
             </h1>
             <p className="text-sm leading-relaxed text-default-600">
-              一套输入法覆盖 macOS、Windows、Linux、Android 与 iOS，五个系统体验一致。内置 Rime 与 ime-jd 双引擎，支持双端同步预览的主题编辑、触控按键特效，以及可选的 AI 辅助。
+              支持 macOS、Windows、Linux、Android 和 iOS，五个系统用的是同一个 App。内置拼音、双拼和键道等多种输入方案，自带四十多套可改主题、手机按键特效，以及默认关闭的 AI 辅助。
             </p>
           </div>
 
