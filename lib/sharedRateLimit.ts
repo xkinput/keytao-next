@@ -64,7 +64,15 @@ export async function resetRateLimit(key: string): Promise<void> {
   await prisma.$executeRaw`DELETE FROM "rate_limit_buckets" WHERE "key" = ${key}`
 }
 
-export async function decrementRateLimit(key: string): Promise<void> {
+export async function decrementRateLimit(key: string, opts?: { windowStart?: Date }): Promise<void> {
+  if (opts?.windowStart) {
+    await prisma.$executeRaw`
+      UPDATE "rate_limit_buckets"
+      SET "count" = GREATEST(0, "count" - 1)
+      WHERE "key" = ${key} AND "count" > 0 AND "windowStart" = ${opts.windowStart}
+    `
+    return
+  }
   await prisma.$executeRaw`
     UPDATE "rate_limit_buckets"
     SET "count" = GREATEST(0, "count" - 1)

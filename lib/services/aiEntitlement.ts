@@ -234,7 +234,7 @@ export async function claimFreeTrial(userId: number) {
 
 export type QuotaConsumeSource = 'trial' | 'plan' | 'bonus'
 
-type QuotaResult = { allowed: true; dateKey: string; source: QuotaConsumeSource } | {
+type QuotaResult = { allowed: true; dateKey: string; source: QuotaConsumeSource; dailyLimit?: number } | {
   allowed: false
   status: 403 | 429 | 503
   body: {
@@ -252,7 +252,7 @@ type QuotaResult = { allowed: true; dateKey: string; source: QuotaConsumeSource 
   }
 }
 
-function globalDailyCap(kind: AiKind) {
+export function globalDailyCap(kind: AiKind) {
   const raw = kind === 'predict'
     ? process.env.AI_GLOBAL_DAILY_PREDICT_CAP
     : process.env.AI_GLOBAL_DAILY_TRANSFORM_CAP
@@ -357,7 +357,8 @@ export async function checkAiQuotaAvailable(userId: number, kind: AiKind): Promi
   const globalUsed = predict ? globalToday.predict : globalToday.transform
   const decision = evaluateQuotaEligibility(state, globalUsed, kind, period)
   if (!decision.allowed) return decision
-  return { allowed: true, dateKey: period.dateKey, source: decision.source }
+  const dailyLimit = predict ? state.usage.limits.dailyPredict : state.usage.limits.dailyTransform
+  return { allowed: true, dateKey: period.dateKey, source: decision.source, dailyLimit }
 }
 
 export async function checkAndConsumeAiQuota(userId: number, kind: AiKind): Promise<QuotaResult> {

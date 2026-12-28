@@ -12,6 +12,7 @@ interface SealedClaimPayload {
   u: number
   j: string
   e: number
+  w?: number
   i: PredictionItem[]
 }
 
@@ -30,6 +31,7 @@ export function sealPredictionClaim(params: {
   items: PredictionItem[]
   nowMs?: number
   ttlMs?: number
+  windowStart?: Date
 }): string {
   const nowMs = params.nowMs ?? Date.now()
   const ttlMs = params.ttlMs ?? CLAIM_TOKEN_TTL_MS
@@ -38,6 +40,7 @@ export function sealPredictionClaim(params: {
     u: params.userId,
     j: params.jti,
     e: nowMs + ttlMs,
+    ...(params.windowStart ? { w: params.windowStart.getTime() } : {}),
     i: params.items,
   }
   const iv = randomBytes(IV_BYTES)
@@ -54,7 +57,7 @@ export function openPredictionClaim(
   token: string,
   expectedUserId: number,
   nowMs = Date.now(),
-): { jti: string; items: PredictionItem[] } | null {
+): { jti: string; items: PredictionItem[]; windowStart?: Date } | null {
   if (!token || token.length > MAX_TOKEN_LENGTH || !/^[A-Za-z0-9_-]+$/.test(token)) {
     return null
   }
@@ -98,8 +101,11 @@ export function openPredictionClaim(
     || nowMs > record.e
     || !Array.isArray(record.i)
     || record.i.length === 0
+    || (record.w !== undefined && (typeof record.w !== 'number' || !Number.isSafeInteger(record.w) || record.w <= 0))
   ) {
     return null
   }
-  return { jti: record.j, items: record.i }
+  return record.w !== undefined
+    ? { jti: record.j, items: record.i, windowStart: new Date(record.w) }
+    : { jti: record.j, items: record.i }
 }

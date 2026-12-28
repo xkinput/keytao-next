@@ -650,6 +650,17 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   return new TextDecoder('utf-8', { fatal: false }).decode(combined)
 }
 
+export class ModelTimeoutError extends Error {
+  constructor() {
+    super('Model timeout')
+    this.name = 'ModelTimeoutError'
+  }
+}
+
+export function isModelTimeoutError(error: unknown): boolean {
+  return error instanceof ModelTimeoutError
+}
+
 export async function predictContinuation(context: string, config: {
   baseUrl: string
   apiKey: string
@@ -666,7 +677,12 @@ export async function predictContinuation(context: string, config: {
   const controller = new AbortController()
   const onExternalAbort = () => controller.abort(config.signal?.reason)
   config.signal?.addEventListener('abort', onExternalAbort, { once: true })
-  const timeoutId = setTimeout(() => controller.abort(), config.timeoutMs)
+  const timeoutError = new ModelTimeoutError()
+  let timedOut = false
+  const timeoutId = setTimeout(() => {
+    timedOut = true
+    controller.abort(timeoutError)
+  }, config.timeoutMs)
   try {
     const response = await fetch(config.baseUrl + '/chat/completions', {
       method: 'POST',
@@ -706,6 +722,11 @@ export async function predictContinuation(context: string, config: {
     const choice: unknown = data.choices[0]
     const message = isRecord(choice) ? choice.message : null
     return parsePrediction(isRecord(message) ? message.content : null, context, composing)
+  } catch (error) {
+    if (timedOut && !config.signal?.aborted) {
+      throw timeoutError
+    }
+    throw error
   } finally {
     clearTimeout(timeoutId)
     config.signal?.removeEventListener('abort', onExternalAbort)

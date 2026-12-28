@@ -32,9 +32,13 @@ import {
   MAX_TRANSFORM_TEXT_CHARS,
   transformText,
   type AiPolishStyle,
-  type AiTransformResult,
   type AiTranslateTarget,
 } from '@/lib/services/aiTransform'
+import {
+  checkUnchargedReservation,
+  releaseAiUnchargedCall,
+  reserveAiUnchargedCall,
+} from '@/lib/services/aiUnchargedLimit'
 import { consumeRateLimit } from '@/lib/sharedRateLimit'
 import { containsControlCharacters } from '@/lib/validation/phraseInput'
 
@@ -240,7 +244,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const [rpmLimit, ipRpmLimit, quotaCheck] = await Promise.all([
+    const [rpmLimit, ipRpmLimit, uncharged, quotaCheck] = await Promise.all([
       consumeRateLimit(`ai:transform:rpm:${session.id}`, {
         limit: config.userRpm,
         windowMs: 60_000,
@@ -251,18 +255,34 @@ export async function POST(request: Request) {
             windowMs: 60_000,
           }).catch(() => null)
         : Promise.resolve({ allowed: true, retryAfterMs: 0, count: 0 }),
+      reserveAiUnchargedCall(session.id, 'transform').catch(() => null),
       checkAiQuotaAvailable(session.id, 'transform').catch(() => null),
     ])
-    if (!rpmLimit || !ipRpmLimit) return respond({ error: 'AI 服务暂不可用' }, 503)
+    if (!rpmLimit || !ipRpmLimit || !uncharged) {
+      if (uncharged) {
+        scheduleBackground(() => releaseAiUnchargedCall(session.id, 'transform', uncharged.windowStart))
+      }
+      return respond({ error: 'AI 服务暂不可用' }, 503)
+    }
+    const releaseUncharged = () => scheduleBackground(
+      () => releaseAiUnchargedCall(session.id, 'transform', uncharged.windowStart),
+    )
+
     if (!rpmLimit.allowed) {
       recordUserViolation(session.id)
+      releaseUncharged()
       return respond({ error: '请求过于频繁，请稍后重试' }, 429, Math.ceil(rpmLimit.retryAfterMs / 1000))
     }
     if (!ipRpmLimit.allowed) {
+      releaseUncharged()
       return respond({ error: '请求过于频繁，请稍后重试' }, 429, Math.ceil(ipRpmLimit.retryAfterMs / 1000))
     }
-    if (!quotaCheck) return respond({ error: 'AI 服务暂不可用' }, 503)
+    if (!quotaCheck) {
+      releaseUncharged()
+      return respond({ error: 'AI 服务暂不可用' }, 503)
+    }
     if (!quotaCheck.allowed) {
+      releaseUncharged()
       const resetAt = quotaCheck.body.resetAt
       return respond(
         quotaCheck.body,
@@ -270,7 +290,15 @@ export async function POST(request: Request) {
         resetAt ? Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000)) : undefined,
       )
     }
+
+    const unchargedRejection = checkUnchargedReservation(uncharged, quotaCheck.dailyLimit)
+    if (unchargedRejection) {
+      releaseUncharged()
+      return respond(unchargedRejection.body, unchargedRejection.status, unchargedRejection.retryAfterSec)
+    }
+
     if (request.signal.aborted) {
+      releaseUncharged()
       return respond({ error: '请求已取消' }, 499)
     }
 
@@ -302,11 +330,13 @@ export async function POST(request: Request) {
           resetAt ? Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000)) : undefined,
         )
       }
+      releaseUncharged()
       return respond(transformed)
     } catch {
       if (request.signal.aborted) {
         return respond({ error: '请求已取消' }, 499)
       }
+      releaseUncharged()
       return respond({ error: 'AI 服务暂时不可用，请稍后重试' }, 502)
     }
   } finally {
