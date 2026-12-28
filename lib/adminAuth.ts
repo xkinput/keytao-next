@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 
+const ADMIN_AUTH_ERROR_HEADERS = { 'Cache-Control': 'private, no-store' } as const
+
 /**
  * 检查用户是否为管理员
  */
@@ -14,14 +16,20 @@ export async function checkAdminPermission() {
     if (!(error instanceof AuthInfrastructureError)) throw error
     return {
       authorized: false,
-      response: NextResponse.json({ error: '认证服务暂不可用' }, { status: 503 })
+      response: NextResponse.json(
+        { error: '认证服务暂不可用' },
+        { status: 503, headers: ADMIN_AUTH_ERROR_HEADERS }
+      )
     }
   }
 
   if (!session) {
     return {
       authorized: false,
-      response: NextResponse.json({ error: '未登录' }, { status: 401 })
+      response: NextResponse.json(
+        { error: '未登录' },
+        { status: 401, headers: ADMIN_AUTH_ERROR_HEADERS }
+      )
     }
   }
 
@@ -36,7 +44,10 @@ export async function checkAdminPermission() {
   if (!user) {
     return {
       authorized: false,
-      response: NextResponse.json({ error: '用户不存在' }, { status: 404 })
+      response: NextResponse.json(
+        { error: '用户不存在' },
+        { status: 404, headers: ADMIN_AUTH_ERROR_HEADERS }
+      )
     }
   }
 
@@ -45,7 +56,10 @@ export async function checkAdminPermission() {
   if (!isAdmin) {
     return {
       authorized: false,
-      response: NextResponse.json({ error: '权限不足' }, { status: 403 })
+      response: NextResponse.json(
+        { error: '权限不足' },
+        { status: 403, headers: ADMIN_AUTH_ERROR_HEADERS }
+      )
     }
   }
 

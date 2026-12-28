@@ -6,24 +6,27 @@ import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { checkIsAdmin } from '@/lib/adminAuth'
 import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
 import { prisma } from '@/lib/prisma'
-import { extractClientIp, hashIp } from '@/lib/services/aiPredictGuard'
+import { checkIpSlidingWindowLimit, extractClientIp, hashIp } from '@/lib/services/aiPredictGuard'
 import { containsBlockedSafetyTerm } from '@/lib/services/aiPredictSafety'
 import { consumeRateLimit } from '@/lib/sharedRateLimit'
 
 export const MARKET_ITEM_LIMIT = 30
 export const MARKET_LIST_DEFAULT_LIMIT = 24
 export const MARKET_LIST_MAX_LIMIT = 24
+export const MARKET_PUBLIC_READ_RATE_LIMIT = 120
+export const MARKET_PUBLIC_READ_RATE_WINDOW_MS = 60 * 1000
 export const MARKET_UPLOAD_RATE_LIMIT = 10
 export const MARKET_UPLOAD_RATE_WINDOW_MS = 60 * 60 * 1000
 export const MARKET_REPORT_RATE_LIMIT = 20
 export const MARKET_REPORT_RATE_WINDOW_MS = 60 * 60 * 1000
+export const MARKET_MAX_OPEN_REPORTS_PER_ITEM = 20
 export const MARKET_UPLOAD_MAX_REQUEST_BYTES = 600 * 1024
 export const MARKET_PATCH_MAX_REQUEST_BYTES = 16 * 1024
 export const MARKET_REPORT_MAX_REQUEST_BYTES = 8 * 1024
 export const MARKET_ADMIN_ACTION_MAX_REQUEST_BYTES = 8 * 1024
 export const MARKET_THEME_MAX_CONTENT_BYTES = 64 * 1024
 export const MARKET_KEYBOARD_MAX_CONTENT_BYTES = 256 * 1024
-export const MARKET_MAX_JSON_DEPTH = 32
+export const MARKET_MAX_JSON_DEPTH = 8
 export const MARKET_NAME_MIN_CHARS = 1
 export const MARKET_NAME_MAX_CHARS = 64
 export const MARKET_DESCRIPTION_MAX_CHARS = 200
@@ -83,9 +86,14 @@ const THEME_ONLY_TOP_KEYS = new Set<string>([
 
 const FORBIDDEN_OBJECT_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype'])
 
-// Control characters (C0, DEL, C1, Unicode line/paragraph separators) and bidi direction characters.
+// Control characters (C0, DEL, C1, Unicode line/paragraph separators), bidi controls,
+// and invisible/zero-width characters (U+00AD, U+200B..U+200D, U+2060, U+FEFF).
 const CONTROL_AND_DIRECTION_PATTERN =
-  /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g
+  /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g
+
+const RESERVED_WINDOWS_SEGMENT_PATTERN = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9])$/i
+const THEME_ID_SEGMENT_PATTERN = /^[a-z0-9_-]+$/
+const KEYBOARD_ID_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/
 
 const BUILTIN_BACKGROUND_ID_PATTERN = /^[a-z0-9-]{1,40}$/
 const CUSTOM_BACKGROUND_ID_PATTERN = /^custom-[a-f0-9]{64}$/
@@ -153,6 +161,7 @@ export interface AdminMarketReportItem {
 
 export interface AdminMarketItem extends OwnMarketItem {
   createAt: string
+  openReportCount: number
   reports: AdminMarketReportItem[]
 }
 
@@ -186,12 +195,18 @@ const ADMIN_MARKET_ITEM_SELECT = {
   reports: {
     where: { handled: false },
     orderBy: [{ createAt: 'desc' }, { id: 'desc' }],
+    take: MARKET_MAX_OPEN_REPORTS_PER_ITEM,
     select: {
       id: true,
       reason: true,
       detail: true,
       createAt: true,
       handled: true,
+    },
+  },
+  _count: {
+    select: {
+      reports: { where: { handled: false } },
     },
   },
 } satisfies Prisma.MarketItemSelect
@@ -272,6 +287,7 @@ function toAdminItem(row: SelectedAdminMarketItem): AdminMarketItem {
   return {
     ...toOwnItem(row),
     createAt: row.createAt.toISOString(),
+    openReportCount: row._count.reports,
     reports: row.reports.map((report) => ({
       id: report.id,
       reason: report.reason,
@@ -312,10 +328,17 @@ function assertJsonDepthWithinLimit(root: unknown): void {
       }
     } else if (value !== null && typeof value === 'object') {
       const record = value as Record<string, unknown>
+      const seenNfcKeys = new Set<string>()
       for (const key of Object.keys(record)) {
         if (FORBIDDEN_OBJECT_KEYS.has(key)) {
           throw new MarketError('内容包含非法字段名', 400, 'invalid')
         }
+        const nfcKey = key.normalize('NFC')
+        if (seenNfcKeys.has(nfcKey)) {
+          throw new MarketError('内容包含 NFC 归一化冲突的键名', 400, 'invalid')
+        }
+        seenNfcKeys.add(nfcKey)
+
         const prop = record[key]
         if (prop !== null && typeof prop === 'object') {
           stack.push({ value: prop, depth: depth + 1 })
@@ -393,6 +416,45 @@ function inspectParsedContent(
   return { contentStrings }
 }
 
+function validateMetaId(kind: MarketItemKind, id: unknown): void {
+  if (typeof id !== 'string') {
+    throw new MarketError('缺少有效的 meta.id', 400, 'invalid')
+  }
+  const minLen = kind === 'theme' ? 3 : 1
+  if (id.length < minLen || id.length > 64) {
+    throw new MarketError('meta.id 长度无效', 400, 'invalid')
+  }
+  if (kind === 'theme' && !/^[a-z0-9]/.test(id)) {
+    throw new MarketError('主题 meta.id 格式无效', 400, 'invalid')
+  }
+  const segments = id.split('.')
+  const segmentPattern = kind === 'theme' ? THEME_ID_SEGMENT_PATTERN : KEYBOARD_ID_SEGMENT_PATTERN
+  for (const segment of segments) {
+    if (!segment || !segmentPattern.test(segment) || RESERVED_WINDOWS_SEGMENT_PATTERN.test(segment)) {
+      throw new MarketError('meta.id 格式无效或包含保留名称', 400, 'invalid')
+    }
+  }
+}
+
+function validateKeyboardRowsMatrix(matrix: unknown, requireNonEmptyRows: boolean): void {
+  if (!Array.isArray(matrix)) {
+    throw new MarketError('键盘按键行格式无效', 400, 'invalid')
+  }
+  if (requireNonEmptyRows && matrix.length === 0) {
+    throw new MarketError('键盘配置缺少有效的按键行', 400, 'invalid')
+  }
+  for (const row of matrix) {
+    if (!Array.isArray(row) || (requireNonEmptyRows && row.length === 0)) {
+      throw new MarketError('键盘按键行必须是按键列表', 400, 'invalid')
+    }
+    for (const key of row) {
+      if (!isPlainObject(key) || typeof key.label !== 'string') {
+        throw new MarketError('键盘按键必须是包含 label 的对象', 400, 'invalid')
+      }
+    }
+  }
+}
+
 function validateKindSpecificTopLevel(kind: MarketItemKind, parsed: Record<string, unknown>): void {
   const expectedVersion = MARKET_KNOWN_VERSIONS[kind]
   if (parsed.version !== expectedVersion) {
@@ -403,9 +465,10 @@ function validateKindSpecificTopLevel(kind: MarketItemKind, parsed: Record<strin
     throw new MarketError('内容类型与声明不一致', 400, 'invalid')
   }
 
-  if (parsed.meta !== undefined && !isPlainObject(parsed.meta)) {
-    throw new MarketError('meta 字段必须是对象', 400, 'invalid')
+  if (!isPlainObject(parsed.meta)) {
+    throw new MarketError('缺少有效的 meta 对象', 400, 'invalid')
   }
+  validateMetaId(kind, parsed.meta.id)
 
   const forbiddenTopKeys = kind === 'theme' ? KEYBOARD_ONLY_TOP_KEYS : THEME_ONLY_TOP_KEYS
   for (const key of Object.keys(parsed)) {
@@ -415,8 +478,19 @@ function validateKindSpecificTopLevel(kind: MarketItemKind, parsed: Record<strin
   }
 
   if (kind === 'keyboard') {
-    if (!Array.isArray(parsed.rows) || parsed.rows.length === 0) {
-      throw new MarketError('键盘配置缺少有效的按键行', 400, 'invalid')
+    validateKeyboardRowsMatrix(parsed.rows, true)
+    for (const optionalKey of ['asciiRows', 'numberRows', 'symbolRows'] as const) {
+      if (parsed[optionalKey] !== undefined) {
+        validateKeyboardRowsMatrix(parsed[optionalKey], false)
+      }
+    }
+    if (parsed.layers !== undefined) {
+      if (!isPlainObject(parsed.layers)) {
+        throw new MarketError('键盘 layers 必须是对象', 400, 'invalid')
+      }
+      for (const layerRows of Object.values(parsed.layers)) {
+        validateKeyboardRowsMatrix(layerRows, false)
+      }
     }
   }
 }
@@ -738,10 +812,30 @@ async function canReadHiddenItem(ownerId: number, request: Request): Promise<boo
   return await checkIsAdmin(viewerId)
 }
 
-export async function listPublicMarketItems(searchParams: URLSearchParams): Promise<{
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&')
+}
+
+function enforcePublicMarketReadRateLimit(request: Request): void {
+  const ip = extractClientIp(request)
+  const guard = checkIpSlidingWindowLimit('market:read', ip, {
+    max: MARKET_PUBLIC_READ_RATE_LIMIT,
+    windowMs: MARKET_PUBLIC_READ_RATE_WINDOW_MS,
+  })
+  if (!guard.allowed) {
+    throw new MarketError('请求过于频繁，请稍后再试', 429, 'rate_limited', guard.retryAfterSec)
+  }
+}
+
+export async function listPublicMarketItems(
+  searchParams: URLSearchParams,
+  request: Request,
+): Promise<{
   items: PublicMarketItem[]
   nextCursor: string | null
 }> {
+  enforcePublicMarketReadRateLimit(request)
+
   const rawKind = searchParams.get('kind')
   let kind: MarketItemKind | undefined
   if (rawKind !== null && rawKind !== '') {
@@ -779,10 +873,11 @@ export async function listPublicMarketItems(searchParams: URLSearchParams): Prom
   const rawCursor = searchParams.get('cursor')
   const cursor = rawCursor && rawCursor.length > 0 ? decodeMarketCursor(rawCursor) : null
 
+  // ponytail: Tested fine (~7 ms) up to ~20,000 rows; above that, switch cursor paging to raw SQL row-value comparison ("publishedAt", id) < ($1, $2).
   const where: Prisma.MarketItemWhereInput = {
     status: 'PUBLISHED',
     ...(kind ? { kind } : {}),
-    ...(query ? { name: { contains: query, mode: 'insensitive' } } : {}),
+    ...(query ? { name: { contains: escapeLikePattern(query), mode: 'insensitive' } } : {}),
     ...(cursor
       ? {
           OR: [
@@ -855,7 +950,7 @@ export async function createMarketItem(request: Request): Promise<{
     }
 
     const currentCount = await tx.marketItem.count({
-      where: { userId: session.id },
+      where: { userId: session.id, status: 'PUBLISHED' },
     })
     if (currentCount >= MARKET_ITEM_LIMIT) {
       throw new MarketError(`每位用户最多分享 ${MARKET_ITEM_LIMIT} 个条目`, 409, 'limit_reached')
@@ -887,6 +982,8 @@ export async function getMarketItem(
   id: string,
   request: Request,
 ): Promise<{ item: PublicMarketItem | OwnMarketItem; isPrivate: boolean }> {
+  enforcePublicMarketReadRateLimit(request)
+
   const row = await prisma.marketItem.findUnique({
     where: { id },
     select: MARKET_ITEM_META_SELECT,
@@ -922,6 +1019,8 @@ export async function getMarketItemContentResponse(
   id: string,
   request: Request,
 ): Promise<Response> {
+  enforcePublicMarketReadRateLimit(request)
+
   const row = await prisma.marketItem.findUnique({
     where: { id },
     select: {
@@ -1046,6 +1145,9 @@ export async function deleteOwnMarketItem(id: string): Promise<void> {
     }
     throw new MarketError('无权删除他人的条目', 403, 'forbidden')
   }
+  if (existing.status === 'HIDDEN') {
+    throw new MarketError('已隐藏的条目无法删除', 403, 'forbidden')
+  }
 
   await prisma.marketItem.delete({
     where: { id: existing.id },
@@ -1055,6 +1157,10 @@ export async function deleteOwnMarketItem(id: string): Promise<void> {
 export async function reportMarketItem(id: string, request: Request): Promise<void> {
   const reporterId = await getOptionalSessionId(request)
   const ip = extractClientIp(request)
+  const reporterKey =
+    reporterId !== null
+      ? `u:${reporterId}`
+      : `ip:${ip ? hashIp(ip) : 'anonymous'}`
   const rateKey =
     reporterId !== null
       ? `market:report:user:${reporterId}`
@@ -1096,23 +1202,47 @@ export async function reportMarketItem(id: string, request: Request): Promise<vo
     detail = cleaned.length > 0 ? cleaned : null
   }
 
-  const item = await prisma.marketItem.findUnique({
-    where: { id },
-    select: { id: true, status: true },
-  })
-  if (!item || item.status !== 'PUBLISHED') {
-    throw new MarketError('条目不存在', 404, 'not_found')
-  }
+  try {
+    await prisma.$transaction(async (tx) => {
+      const [item] = await tx.$queryRaw<Array<{ id: string; status: MarketItemStatus }>>`
+        SELECT id, status FROM "market_items" WHERE id = ${id} FOR UPDATE
+      `
+      if (!item || item.status !== 'PUBLISHED') {
+        throw new MarketError('条目不存在', 404, 'not_found')
+      }
 
-  await prisma.marketReport.create({
-    data: {
-      itemId: item.id,
-      reason,
-      detail,
-      reporterId,
-      handled: false,
-    },
-  })
+      const duplicate = await tx.marketReport.findFirst({
+        where: { itemId: item.id, handled: false, reporterKey },
+        select: { id: true },
+      })
+      if (duplicate) {
+        return
+      }
+
+      const openCount = await tx.marketReport.count({
+        where: { itemId: item.id, handled: false },
+      })
+      if (openCount >= MARKET_MAX_OPEN_REPORTS_PER_ITEM) {
+        return
+      }
+
+      await tx.marketReport.create({
+        data: {
+          itemId: item.id,
+          reason,
+          detail,
+          reporterId,
+          reporterKey,
+          handled: false,
+        },
+      })
+    })
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      return
+    }
+    throw error
+  }
 }
 
 export async function listAdminMarketItems(

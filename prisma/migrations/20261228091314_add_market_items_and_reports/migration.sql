@@ -33,6 +33,7 @@ CREATE TABLE "market_reports" (
     "reason" "MarketReportReason" NOT NULL,
     "detail" TEXT,
     "reporterId" INTEGER,
+    "reporterKey" TEXT NOT NULL,
     "createAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "handled" BOOLEAN NOT NULL DEFAULT false,
 
@@ -50,6 +51,12 @@ CREATE UNIQUE INDEX "market_items_userId_kind_contentHash_key" ON "market_items"
 
 -- CreateIndex
 CREATE INDEX "market_reports_itemId_handled_idx" ON "market_reports"("itemId", "handled");
+
+-- CreateIndex
+CREATE INDEX "market_reports_itemId_handled_reporterKey_idx" ON "market_reports"("itemId", "handled", "reporterKey");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "market_reports_open_item_reporter_key" ON "market_reports"("itemId", "reporterKey") WHERE "handled" = false;
 
 -- CreateIndex
 CREATE INDEX "market_reports_handled_createAt_idx" ON "market_reports"("handled", "createAt" DESC);

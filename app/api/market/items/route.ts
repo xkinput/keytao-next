@@ -8,7 +8,7 @@ import {
 
 export async function GET(request: NextRequest) {
   return handleMarketRoute(async () => {
-    const result = await listPublicMarketItems(request.nextUrl.searchParams)
+    const result = await listPublicMarketItems(request.nextUrl.searchParams, request)
     return marketJson(result, {
       status: 200,
       cacheControl: 'public, max-age=60',

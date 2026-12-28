@@ -24,6 +24,7 @@ const ABORT_REFUND_WINDOW_MS = 60_000
 const ABORT_REFUND_LIMIT = 8
 
 const ipBurstBuckets = new Map<string, number[]>()
+const scopedIpBuckets = new Map<string, Map<string, number[]>>()
 const userBurstBuckets = new Map<number, number[]>()
 const repeatPayloadBuckets = new Map<string, number[]>()
 const abortRefundBuckets = new Map<number, number[]>()
@@ -241,8 +242,36 @@ export function allowAbortRefund(userId: number, now = Date.now()): boolean {
   return true
 }
 
+export function checkIpSlidingWindowLimit(
+  namespace: string,
+  ip: string,
+  options: { max: number; windowMs: number; maxKeys?: number; now?: number },
+): GuardCheckResult {
+  const key = ip || 'unknown'
+  let store = scopedIpBuckets.get(namespace)
+  if (!store) {
+    store = new Map<string, number[]>()
+    scopedIpBuckets.set(namespace, store)
+  }
+  const now = options.now ?? Date.now()
+  const result = consumeSlidingWindow(store, key, now, {
+    max: options.max,
+    windowMs: options.windowMs,
+    maxKeys: options.maxKeys ?? 10_000,
+  })
+  if (!result.allowed) {
+    return {
+      allowed: false,
+      retryAfterSec: Math.ceil(result.retryAfterMs / 1000),
+      reason: 'ip_burst',
+    }
+  }
+  return { allowed: true, retryAfterSec: 0 }
+}
+
 export function resetPredictionGuardState() {
   ipBurstBuckets.clear()
+  scopedIpBuckets.clear()
   userBurstBuckets.clear()
   repeatPayloadBuckets.clear()
   abortRefundBuckets.clear()

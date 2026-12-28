@@ -28,6 +28,7 @@ interface AdminMarketItem {
   note: string | null
   createAt: string
   publishedAt: string
+  openReportCount: number
   reports: AdminMarketReport[]
 }
 
@@ -144,8 +145,11 @@ export default function AdminMarketPage() {
                   <p className="text-xs text-danger break-words">隐藏原因：{item.note}</p>
                 )}
 
-                {item.reports.length > 0 && (
+                {item.openReportCount > 0 && (
                   <div className="rounded-xl border border-default-200 divide-y divide-default-100">
+                    <div className="px-3 py-1.5 text-xs text-default-500">
+                      未处理举报：{item.openReportCount} 条
+                    </div>
                     {item.reports.map((report) => (
                       <div key={report.id} className="px-3 py-2 flex flex-col gap-1 text-xs">
                         <div className="flex items-center justify-between gap-2">

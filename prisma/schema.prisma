@@ -846,17 +846,19 @@ model MarketItem {
 }
 
 model MarketReport {
-  id         Int                @id @default(autoincrement())
-  itemId     String
-  item       MarketItem         @relation(fields: [itemId], references: [id], onDelete: Cascade)
-  reason     MarketReportReason
-  detail     String?            @db.Text
-  reporterId Int?
-  reporter   User?              @relation("UserMarketReports", fields: [reporterId], references: [id], onDelete: SetNull)
-  createAt   DateTime           @default(now())
-  handled    Boolean            @default(false)
+  id          Int                @id @default(autoincrement())
+  itemId      String
+  item        MarketItem         @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  reason      MarketReportReason
+  detail      String?            @db.Text
+  reporterId  Int?
+  reporter    User?              @relation("UserMarketReports", fields: [reporterId], references: [id], onDelete: SetNull)
+  reporterKey String
+  createAt    DateTime           @default(now())
+  handled     Boolean            @default(false)
 
   @@index([itemId, handled])
+  @@index([itemId, handled, reporterKey])
   @@index([handled, createAt(sort: Desc)])
   @@map("market_reports")
 }
