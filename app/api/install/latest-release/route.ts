@@ -1,13 +1,31 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { fetchCdnKeytaoSchemeRelease } from '@/lib/appReleases'
-import { extractKeytaoDownloadInfo } from '@/lib/releaseAssets'
+import { extractKeytaoDownloadInfo, findUniversalKeytaoAsset, type ReleaseAssetLike } from '@/lib/releaseAssets'
+
+const NO_CACHE_HEADERS = { 'Cache-Control': 'no-cache' } as const
+
+interface ReleaseAssetWithSize extends ReleaseAssetLike {
+  size?: unknown
+}
 
 interface PlatformRelease {
   version: string
   downloadUrl: string | null
   downloadUrls: Record<string, string>
+  publishedAt?: string
   size?: number | null
   sha256?: string | null
+}
+
+interface SourceRelease extends PlatformRelease {
+  name: string
+  publishedAt: string
+  body: string
+}
+
+function extractUniversalAssetSize(assets: readonly ReleaseAssetWithSize[]): number | null {
+  const universal = findUniversalKeytaoAsset(assets)
+  return typeof universal?.size === 'number' && universal.size > 0 ? universal.size : null
 }
 
 function buildUniversalUrls(url: string): Record<string, string> {
@@ -21,7 +39,7 @@ function buildUniversalUrls(url: string): Record<string, string> {
 }
 
 async function fetchCdnRelease(): Promise<
-  (PlatformRelease & { name: string; publishedAt: string; body: string; fallbackUrl: string | null; giteeFallbackUrl: string | null }) | null
+  (SourceRelease & { fallbackUrl: string | null; giteeFallbackUrl: string | null }) | null
 > {
   const cdn = await fetchCdnKeytaoSchemeRelease()
   if (!cdn) return null
@@ -39,18 +57,20 @@ async function fetchCdnRelease(): Promise<
   }
 }
 
-async function fetchGithubRelease(): Promise<PlatformRelease & { name: string; publishedAt: string; body: string } | null> {
+async function fetchGithubRelease(): Promise<SourceRelease | null> {
   try {
     const res = await fetch(
       'https://api.github.com/repos/xkinput/KeyTao/releases/latest',
       {
         headers: { Accept: 'application/vnd.github.v3+json', 'User-Agent': 'KeyTao-Next' },
         next: { revalidate: 600 },
+        signal: AbortSignal.timeout(5000),
       }
     )
     if (!res.ok) return null
     const data = await res.json()
-    const { downloadUrl, downloadUrls } = extractKeytaoDownloadInfo(data.assets ?? [])
+    const assets: ReleaseAssetWithSize[] = Array.isArray(data.assets) ? data.assets : []
+    const { downloadUrl, downloadUrls } = extractKeytaoDownloadInfo(assets)
     return {
       version: data.tag_name ?? '',
       name: data.name ?? '',
@@ -58,28 +78,35 @@ async function fetchGithubRelease(): Promise<PlatformRelease & { name: string; p
       body: data.body ?? '',
       downloadUrl,
       downloadUrls,
+      size: extractUniversalAssetSize(assets),
     }
   } catch {
     return null
   }
 }
 
-async function fetchGiteeRelease(): Promise<PlatformRelease | null> {
+async function fetchGiteeRelease(): Promise<SourceRelease | null> {
   try {
     const res = await fetch(
       'https://gitee.com/api/v5/repos/xkinput/KeyTao/releases/latest',
       {
         headers: { 'User-Agent': 'KeyTao-Next' },
         next: { revalidate: 600 },
+        signal: AbortSignal.timeout(5000),
       }
     )
     if (!res.ok) return null
     const data = await res.json()
-    const { downloadUrl, downloadUrls } = extractKeytaoDownloadInfo(data.assets ?? [])
+    const assets: ReleaseAssetWithSize[] = Array.isArray(data.assets) ? data.assets : []
+    const { downloadUrl, downloadUrls } = extractKeytaoDownloadInfo(assets)
     return {
       version: data.tag_name ?? '',
+      name: data.name ?? '',
+      publishedAt: data.created_at ?? '',
+      body: data.body ?? '',
       downloadUrl,
       downloadUrls,
+      size: extractUniversalAssetSize(assets),
     }
   } catch {
     return null
@@ -94,16 +121,19 @@ export async function GET(req: NextRequest) {
     if (!cdn) {
       return NextResponse.json({ error: 'Failed to fetch CDN release' }, { status: 502 })
     }
-    return NextResponse.json({
-      version: cdn.version,
-      name: cdn.name,
-      publishedAt: cdn.publishedAt,
-      body: cdn.body,
-      downloadUrl: cdn.downloadUrl,
-      downloadUrls: cdn.downloadUrls,
-      size: cdn.size,
-      sha256: cdn.sha256,
-    })
+    return NextResponse.json(
+      {
+        version: cdn.version,
+        name: cdn.name,
+        publishedAt: cdn.publishedAt,
+        body: cdn.body,
+        downloadUrl: cdn.downloadUrl,
+        downloadUrls: cdn.downloadUrls,
+        size: cdn.size,
+        sha256: cdn.sha256,
+      },
+      { headers: NO_CACHE_HEADERS }
+    )
   }
 
   if (platform === 'github') {
@@ -111,14 +141,18 @@ export async function GET(req: NextRequest) {
     if (!github) {
       return NextResponse.json({ error: 'Failed to fetch GitHub release' }, { status: 502 })
     }
-    return NextResponse.json({
-      version: github.version,
-      name: github.name,
-      publishedAt: github.publishedAt,
-      body: github.body,
-      downloadUrl: github.downloadUrl,
-      downloadUrls: github.downloadUrls,
-    })
+    return NextResponse.json(
+      {
+        version: github.version,
+        name: github.name,
+        publishedAt: github.publishedAt,
+        body: github.body,
+        downloadUrl: github.downloadUrl,
+        downloadUrls: github.downloadUrls,
+        size: github.size,
+      },
+      { headers: NO_CACHE_HEADERS }
+    )
   }
 
   if (platform === 'gitee') {
@@ -126,11 +160,16 @@ export async function GET(req: NextRequest) {
     if (!gitee) {
       return NextResponse.json({ error: 'Failed to fetch Gitee release' }, { status: 502 })
     }
-    return NextResponse.json({
-      version: gitee.version,
-      downloadUrl: gitee.downloadUrl,
-      downloadUrls: gitee.downloadUrls,
-    })
+    return NextResponse.json(
+      {
+        version: gitee.version,
+        publishedAt: gitee.publishedAt,
+        downloadUrl: gitee.downloadUrl,
+        downloadUrls: gitee.downloadUrls,
+        size: gitee.size,
+      },
+      { headers: NO_CACHE_HEADERS }
+    )
   }
 
   // No platform param: fetch CDN, GitHub, and Gitee in parallel
@@ -145,32 +184,67 @@ export async function GET(req: NextRequest) {
   }
 
   const githubPayload = github
-    ? { version: github.version, downloadUrl: github.downloadUrl, downloadUrls: github.downloadUrls }
+    ? {
+        version: github.version,
+        publishedAt: github.publishedAt,
+        downloadUrl: github.downloadUrl,
+        downloadUrls: github.downloadUrls,
+        size: github.size,
+      }
     : cdn?.fallbackUrl
-      ? { version: cdn.version, downloadUrl: cdn.fallbackUrl, downloadUrls: buildUniversalUrls(cdn.fallbackUrl) }
+      ? {
+          version: cdn.version,
+          publishedAt: cdn.publishedAt,
+          downloadUrl: cdn.fallbackUrl,
+          downloadUrls: buildUniversalUrls(cdn.fallbackUrl),
+          size: cdn.size,
+        }
       : null
 
   const giteePayload = gitee
-    ? { version: gitee.version, downloadUrl: gitee.downloadUrl, downloadUrls: gitee.downloadUrls }
+    ? {
+        version: gitee.version,
+        publishedAt: gitee.publishedAt,
+        downloadUrl: gitee.downloadUrl,
+        downloadUrls: gitee.downloadUrls,
+        size: gitee.size,
+      }
     : cdn?.giteeFallbackUrl
-      ? { version: cdn.version, downloadUrl: cdn.giteeFallbackUrl, downloadUrls: buildUniversalUrls(cdn.giteeFallbackUrl) }
-      : null
-
-  return NextResponse.json({
-    version: cdn?.version ?? gitee?.version ?? github?.version ?? '',
-    name: cdn?.name || github?.name || '',
-    publishedAt: cdn?.publishedAt || github?.publishedAt || '',
-    body: cdn?.body || github?.body || '',
-    cdn: cdn
       ? {
           version: cdn.version,
-          downloadUrl: cdn.downloadUrl,
-          downloadUrls: cdn.downloadUrls,
+          publishedAt: cdn.publishedAt,
+          downloadUrl: cdn.giteeFallbackUrl,
+          downloadUrls: buildUniversalUrls(cdn.giteeFallbackUrl),
           size: cdn.size,
-          sha256: cdn.sha256,
         }
-      : null,
-    github: githubPayload,
-    gitee: giteePayload,
-  })
+      : null
+
+  const primary =
+    cdn ??
+    (gitee && (gitee.downloadUrl || gitee.downloadUrls.macos) ? gitee : null) ??
+    (github && (github.downloadUrl || github.downloadUrls.macos) ? github : null) ??
+    gitee ??
+    github
+
+  return NextResponse.json(
+    {
+      version: primary?.version ?? '',
+      name: primary?.name ?? '',
+      publishedAt: primary?.publishedAt ?? '',
+      body: primary?.body ?? '',
+      cdn: cdn
+        ? {
+            version: cdn.version,
+            publishedAt: cdn.publishedAt,
+            downloadUrl: cdn.downloadUrl,
+            downloadUrls: cdn.downloadUrls,
+            size: cdn.size,
+            sha256: cdn.sha256,
+          }
+        : null,
+      github: githubPayload,
+      gitee: giteePayload,
+    },
+    { headers: NO_CACHE_HEADERS }
+  )
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildSummaryFromCdnIndex,
   buildSummaryFromGithubReleases,
@@ -6,6 +6,65 @@ import {
   fetchAppReleasesSummary,
   fetchCdnKeytaoSchemeRelease,
 } from './appReleases'
+
+function makeCdnAppIndex(stableVersion: string, alphaVersion: string) {
+  return {
+    schemaVersion: 1,
+    releases: [
+      {
+        tag: `v${alphaVersion}`,
+        runtime: 'flutter',
+        prerelease: true,
+        publishedAt: '2026-12-28T08:00:00Z',
+        assets: [
+          {
+            name: `keytao-app-${alphaVersion}-macos-arm64.dmg`,
+            size: 51_000_000,
+            sha256: 'a'.repeat(64),
+            url: `https://dl.keytao.rea.ink/releases/app/v${alphaVersion}/keytao-app-${alphaVersion}-macos-arm64.dmg`,
+          },
+        ],
+      },
+      {
+        tag: `v${stableVersion}`,
+        runtime: 'flutter',
+        prerelease: false,
+        publishedAt: '2026-12-27T08:00:00Z',
+        assets: [
+          {
+            name: `keytao-app-${stableVersion}-macos-arm64.dmg`,
+            size: 49_000_000,
+            sha256: 'b'.repeat(64),
+            url: `https://dl.keytao.rea.ink/releases/app/v${stableVersion}/keytao-app-${stableVersion}-macos-arm64.dmg`,
+          },
+        ],
+      },
+    ],
+  }
+}
+
+function makeCdnSchemeManifest(version: string) {
+  return {
+    schemaVersion: 1,
+    schemes: {
+      keytao: {
+        version,
+        name: `KeyTao ${version}`,
+        publishedAt: '2026-12-28T08:00:00Z',
+        body: 'Changelog',
+        url: `https://dl.keytao.rea.ink/schemes/packages/schemes/keytao/${version}/keytao-${version}.zip`,
+        fallbackUrl: `https://github.com/xkinput/KeyTao/releases/download/${version}/keytao-${version}.zip`,
+        giteeFallbackUrl: `https://gitee.com/xkinput/KeyTao/releases/download/${version}/keytao-${version}.zip`,
+        size: 1_600_000,
+        sha256: 'e'.repeat(64),
+      },
+    },
+  }
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('appReleases CDN & GitHub fallback resolution', () => {
   it('classifies all cross-platform installer assets in deterministic architecture order', () => {
@@ -172,5 +231,146 @@ describe('appReleases CDN & GitHub fallback resolution', () => {
       'https://dl.keytao.rea.ink/schemes/packages/schemes/keytao/v1.4.2/keytao-v1.4.2.zip'
     )
     expect(scheme?.size).toBe(123456)
+  })
+
+  it('shows a new stable and new alpha on the first call after one minute without query params or Next revalidate', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-28T10:00:00Z'))
+    const cdnBase = 'https://cdn-app-fresh.test'
+    let current = makeCdnAppIndex('3.0.4', '4.0.0-alpha.1')
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe(`${cdnBase}/releases/app/index.json`)
+      expect(init?.cache).toBe('no-store')
+      expect((init as { next?: unknown } | undefined)?.next).toBeUndefined()
+      return new Response(JSON.stringify(current), { status: 200 })
+    }) as unknown as typeof fetch
+
+    const initial = await fetchAppReleasesSummary(fetchMock, cdnBase)
+    expect(initial?.stable?.version).toBe('3.0.4')
+    expect(initial?.alpha?.version).toBe('4.0.0-alpha.1')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    current = makeCdnAppIndex('3.0.5', '4.0.0-alpha.2')
+
+    // Within one minute, stays on the in-process cached copy
+    vi.advanceTimersByTime(59_000)
+    const cached = await fetchAppReleasesSummary(fetchMock, cdnBase)
+    expect(cached?.stable?.version).toBe('3.0.4')
+    expect(cached?.alpha?.version).toBe('4.0.0-alpha.1')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // After one minute, the very first caller waits for and receives the new release
+    vi.advanceTimersByTime(1_000)
+    const refreshed = await fetchAppReleasesSummary(fetchMock, cdnBase)
+    expect(refreshed?.stable?.version).toBe('3.0.5')
+    expect(refreshed?.alpha?.version).toBe('4.0.0-alpha.2')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows a new Rime package on the first call after one minute without query params or Next revalidate', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-28T10:00:00Z'))
+    const cdnBase = 'https://cdn-scheme-fresh.test'
+    let current = makeCdnSchemeManifest('v1.4.8')
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe(`${cdnBase}/schemes/manifest.json`)
+      expect(init?.cache).toBe('no-store')
+      expect((init as { next?: unknown } | undefined)?.next).toBeUndefined()
+      return new Response(JSON.stringify(current), { status: 200 })
+    }) as unknown as typeof fetch
+
+    const initial = await fetchCdnKeytaoSchemeRelease(fetchMock, cdnBase)
+    expect(initial?.version).toBe('v1.4.8')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    current = makeCdnSchemeManifest('v1.4.9')
+
+    vi.advanceTimersByTime(59_000)
+    const cached = await fetchCdnKeytaoSchemeRelease(fetchMock, cdnBase)
+    expect(cached?.version).toBe('v1.4.8')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(1_000)
+    const refreshed = await fetchCdnKeytaoSchemeRelease(fetchMock, cdnBase)
+    expect(refreshed?.version).toBe('v1.4.9')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('coalesces 20 concurrent calls into a single CDN request per file', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-28T10:00:00Z'))
+    const cdnBase = 'https://cdn-coalesce.test'
+
+    let resolveApp!: () => void
+    let resolveScheme!: () => void
+    const appGate = new Promise<void>(resolve => { resolveApp = resolve })
+    const schemeGate = new Promise<void>(resolve => { resolveScheme = resolve })
+
+    const appFetchMock = vi.fn(async () => {
+      await appGate
+      return new Response(JSON.stringify(makeCdnAppIndex('3.1.0', '4.0.0-alpha.3')), { status: 200 })
+    }) as unknown as typeof fetch
+
+    const schemeFetchMock = vi.fn(async () => {
+      await schemeGate
+      return new Response(JSON.stringify(makeCdnSchemeManifest('v1.5.0')), { status: 200 })
+    }) as unknown as typeof fetch
+
+    const appPromises = Array.from({ length: 20 }, () => fetchAppReleasesSummary(appFetchMock, cdnBase))
+    const schemePromises = Array.from({ length: 20 }, () => fetchCdnKeytaoSchemeRelease(schemeFetchMock, cdnBase))
+
+    resolveApp()
+    resolveScheme()
+
+    const [appResults, schemeResults] = await Promise.all([
+      Promise.all(appPromises),
+      Promise.all(schemePromises),
+    ])
+
+    expect(appFetchMock).toHaveBeenCalledTimes(1)
+    expect(schemeFetchMock).toHaveBeenCalledTimes(1)
+    expect(appResults.every(item => item?.stable?.version === '3.1.0')).toBe(true)
+    expect(schemeResults.every(item => item?.version === 'v1.5.0')).toBe(true)
+  })
+
+  it('returns the last good CDN answer before falling back when a later CDN fetch fails', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-28T10:00:00Z'))
+    const cdnBase = 'https://cdn-stale-fallback.test'
+
+    let failCdn = false
+    const appFetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith(cdnBase)) {
+        if (failCdn) return new Response('Service Unavailable', { status: 503 })
+        return new Response(JSON.stringify(makeCdnAppIndex('3.0.4', '4.0.0-alpha.1')), { status: 200 })
+      }
+      throw new Error(`Unexpected fallback fetch to ${url}`)
+    }) as unknown as typeof fetch
+
+    const schemeFetchMock = vi.fn(async () => {
+      if (failCdn) throw new Error('CDN network timeout')
+      return new Response(JSON.stringify(makeCdnSchemeManifest('v1.4.8')), { status: 200 })
+    }) as unknown as typeof fetch
+
+    const firstApp = await fetchAppReleasesSummary(appFetchMock, cdnBase)
+    const firstScheme = await fetchCdnKeytaoSchemeRelease(schemeFetchMock, cdnBase)
+    expect(firstApp?.source).toBe('cdn')
+    expect(firstApp?.stable?.version).toBe('3.0.4')
+    expect(firstScheme?.version).toBe('v1.4.8')
+
+    failCdn = true
+    vi.advanceTimersByTime(60_000)
+
+    const fallbackApp = await fetchAppReleasesSummary(appFetchMock, cdnBase)
+    const fallbackScheme = await fetchCdnKeytaoSchemeRelease(schemeFetchMock, cdnBase)
+    expect(fallbackApp?.source).toBe('cdn')
+    expect(fallbackApp?.stable?.version).toBe('3.0.4')
+    expect(fallbackApp?.alpha?.version).toBe('4.0.0-alpha.1')
+    expect(fallbackScheme?.version).toBe('v1.4.8')
+    expect(appFetchMock).toHaveBeenCalledTimes(2)
+    expect(schemeFetchMock).toHaveBeenCalledTimes(2)
   })
 })

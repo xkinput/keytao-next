@@ -484,26 +484,103 @@ export function buildSummaryFromGithubReleases(releasesJson: unknown, cdnBaseUrl
   return pickSummaryFromCandidates(candidates, 'github', cdnBaseUrl)
 }
 
+const CDN_CACHE_TTL_MS = 60_000
+
+interface CdnCacheEntry<T> {
+  value?: T
+  expiresAt: number
+  inflight?: Promise<T | null>
+}
+
+const cdnCache = new Map<string, CdnCacheEntry<unknown>>()
+
+async function fetchCdnCached<T>(
+  url: string,
+  parse: (data: unknown) => T | null,
+  fetchImpl: typeof fetch,
+  timeoutMs: number
+): Promise<T | null> {
+  const existing = cdnCache.get(url) as CdnCacheEntry<T> | undefined
+  if (existing && existing.value !== undefined && Date.now() < existing.expiresAt) {
+    return existing.value
+  }
+  if (existing?.inflight) {
+    return existing.inflight
+  }
+
+  const entry: CdnCacheEntry<T> = existing ?? { expiresAt: 0 }
+  cdnCache.set(url, entry as CdnCacheEntry<unknown>)
+
+  const inflight = (async (): Promise<T | null> => {
+    try {
+      const res = await fetchImpl(url, {
+        headers: { Accept: 'application/json', 'User-Agent': 'KeyTao-Next' },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (res.ok) {
+        const parsed = parse(await res.json())
+        if (parsed !== null) {
+          entry.value = parsed
+          entry.expiresAt = Date.now() + CDN_CACHE_TTL_MS
+          return parsed
+        }
+      }
+    } catch {
+      // Fall through to last good CDN answer or caller fallback
+    }
+    return entry.value !== undefined ? entry.value : null
+  })().finally(() => {
+    entry.inflight = undefined
+    if (entry.value === undefined) {
+      cdnCache.delete(url)
+    }
+  })
+
+  entry.inflight = inflight
+  return inflight
+}
+
+function parseCdnKeytaoSchemeRelease(data: unknown): CdnSchemeReleaseInfo | null {
+  if (!data || typeof data !== 'object') return null
+  const keytao = (data as { schemes?: { keytao?: Record<string, unknown> } }).schemes?.keytao
+  if (!keytao || typeof keytao.version !== 'string' || typeof keytao.url !== 'string') {
+    return null
+  }
+  if (!keytao.version.trim() || !keytao.url.startsWith('https://')) {
+    return null
+  }
+  return {
+    version: keytao.version,
+    name: typeof keytao.name === 'string' ? keytao.name : `KeyTao ${keytao.version}`,
+    publishedAt: typeof keytao.publishedAt === 'string' ? keytao.publishedAt : '',
+    body: typeof keytao.body === 'string' ? keytao.body : '',
+    url: keytao.url,
+    fallbackUrl: typeof keytao.fallbackUrl === 'string' ? keytao.fallbackUrl : null,
+    giteeFallbackUrl:
+      typeof keytao.giteeFallbackUrl === 'string' ? keytao.giteeFallbackUrl : null,
+    size: typeof keytao.size === 'number' && keytao.size > 0 ? keytao.size : null,
+    sha256:
+      typeof keytao.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(keytao.sha256)
+        ? keytao.sha256.toLowerCase()
+        : null,
+  }
+}
+
 export async function fetchAppReleasesSummary(
   fetchImpl: typeof fetch = fetch,
   cdnBaseUrl: string = resolvePublicCdnBaseUrl()
 ): Promise<AppReleasesSummary | null> {
-  // 1. Primary: Cloudflare R2 Public CDN index
-  try {
-    const cdnRes = await fetchImpl(`${cdnBaseUrl}/releases/app/index.json`, {
-      headers: { Accept: 'application/json', 'User-Agent': 'KeyTao-Next' },
-      next: { revalidate: 300 },
-      signal: AbortSignal.timeout(4000),
-    })
-    if (cdnRes.ok) {
-      const summary = buildSummaryFromCdnIndex(await cdnRes.json(), cdnBaseUrl)
-      if (summary) return summary
-    }
-  } catch {
-    // Fall through to GitHub Releases API
-  }
+  // 1. Primary: Cloudflare R2 Public CDN index (1-min in-process cache, coalesced)
+  const cdnSummary = await fetchCdnCached(
+    `${cdnBaseUrl}/releases/app/index.json`,
+    data => buildSummaryFromCdnIndex(data, cdnBaseUrl),
+    fetchImpl,
+    4000
+  )
+  if (cdnSummary) return cdnSummary
 
-  // 2. Fallback: GitHub Releases API
+  // 2. Fallback: GitHub Releases API (only when CDN has no cached answer)
   try {
     const ghRes = await fetchImpl(
       `https://api.github.com/repos/${APP_GITHUB_REPO}/releases?per_page=30`,
@@ -527,39 +604,10 @@ export async function fetchCdnKeytaoSchemeRelease(
   fetchImpl: typeof fetch = fetch,
   cdnBaseUrl: string = resolvePublicCdnBaseUrl()
 ): Promise<CdnSchemeReleaseInfo | null> {
-  try {
-    const res = await fetchImpl(`${cdnBaseUrl}/schemes/manifest.json`, {
-      headers: { Accept: 'application/json', 'User-Agent': 'KeyTao-Next' },
-      next: { revalidate: 300 },
-      signal: AbortSignal.timeout(3500),
-    })
-    if (!res.ok) return null
-    const data = (await res.json()) as {
-      schemes?: { keytao?: Record<string, unknown> }
-    }
-    const keytao = data?.schemes?.keytao
-    if (!keytao || typeof keytao.version !== 'string' || typeof keytao.url !== 'string') {
-      return null
-    }
-    if (!keytao.version.trim() || !keytao.url.startsWith('https://')) {
-      return null
-    }
-    return {
-      version: keytao.version,
-      name: typeof keytao.name === 'string' ? keytao.name : `KeyTao ${keytao.version}`,
-      publishedAt: typeof keytao.publishedAt === 'string' ? keytao.publishedAt : '',
-      body: typeof keytao.body === 'string' ? keytao.body : '',
-      url: keytao.url,
-      fallbackUrl: typeof keytao.fallbackUrl === 'string' ? keytao.fallbackUrl : null,
-      giteeFallbackUrl:
-        typeof keytao.giteeFallbackUrl === 'string' ? keytao.giteeFallbackUrl : null,
-      size: typeof keytao.size === 'number' && keytao.size > 0 ? keytao.size : null,
-      sha256:
-        typeof keytao.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(keytao.sha256)
-          ? keytao.sha256.toLowerCase()
-          : null,
-    }
-  } catch {
-    return null
-  }
+  return fetchCdnCached(
+    `${cdnBaseUrl}/schemes/manifest.json`,
+    parseCdnKeytaoSchemeRelease,
+    fetchImpl,
+    3500
+  )
 }

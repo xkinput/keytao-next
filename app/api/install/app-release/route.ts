@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { fetchAppReleasesSummary } from '@/lib/appReleases'
 
+export const dynamic = 'force-dynamic'
+
 export async function GET() {
   const summary = await fetchAppReleasesSummary()
   if (!summary) {
@@ -12,7 +14,7 @@ export async function GET() {
 
   return NextResponse.json(summary, {
     headers: {
-      'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
+      'Cache-Control': 'no-cache',
     },
   })
 }
