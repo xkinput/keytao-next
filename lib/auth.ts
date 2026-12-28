@@ -206,7 +206,6 @@ export async function verifyToken(
     console.error('[auth/verifyToken] DB error:', JSON.stringify({
       name: err?.name,
       code: err?.code,
-      message: err?.message?.slice(0, 200),
       cause: err?.cause ? {
         name: err.cause.name,
         code: err.cause.code,
