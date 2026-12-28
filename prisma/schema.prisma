@@ -144,6 +144,8 @@ model User {
   aiUsage AiUsageDaily[]
   paymentOrders PaymentOrder[]
   redeemedCodes RedemptionCode[]
+  marketItems MarketItem[] @relation("UserMarketItems")
+  marketReports MarketReport[] @relation("UserMarketReports")
 
   @@map("users")
 }
@@ -799,4 +801,62 @@ model CorpusFrequency {
   frequency Int
 
   @@map("corpus_frequencies")
+}
+
+enum MarketItemKind {
+  theme
+  keyboard
+}
+
+enum MarketItemStatus {
+  PUBLISHED
+  HIDDEN
+}
+
+enum MarketReportReason {
+  infringement
+  sexual
+  violence
+  spam
+  other
+}
+
+model MarketItem {
+  id            String           @id
+  userId        Int
+  user          User             @relation("UserMarketItems", fields: [userId], references: [id], onDelete: Cascade)
+  kind          MarketItemKind
+  name          String
+  description   String           @default("")
+  formatVersion Int
+  content       String           @db.Text
+  contentHash   String
+  contentBytes  Int
+  status        MarketItemStatus @default(PUBLISHED)
+  note          String?          @db.Text
+  createAt      DateTime         @default(now())
+  publishedAt   DateTime         @default(now())
+
+  reports       MarketReport[]
+
+  @@unique([userId, kind, contentHash])
+  @@index([status, kind, publishedAt(sort: Desc), id(sort: Desc)])
+  @@index([userId, createAt(sort: Desc)])
+  @@map("market_items")
+}
+
+model MarketReport {
+  id         Int                @id @default(autoincrement())
+  itemId     String
+  item       MarketItem         @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  reason     MarketReportReason
+  detail     String?            @db.Text
+  reporterId Int?
+  reporter   User?              @relation("UserMarketReports", fields: [reporterId], references: [id], onDelete: SetNull)
+  createAt   DateTime           @default(now())
+  handled    Boolean            @default(false)
+
+  @@index([itemId, handled])
+  @@index([handled, createAt(sort: Desc)])
+  @@map("market_reports")
 }
