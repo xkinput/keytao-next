@@ -7,7 +7,6 @@ import {
   fetchCdnKeytaoSchemeRelease,
   sanitizeTrustedReleaseUrl,
   shouldShowV4DirectUpgradeNote,
-  shouldShowV4PreviewNotice,
 } from './appReleases'
 
 function makeCdnAppIndex(stableVersion: string, alphaVersion: string) {
@@ -488,12 +487,6 @@ describe('appReleases CDN & GitHub fallback resolution', () => {
       'https://dl.keytao.rea.ink'
     )
     expect(shouldShowV4DirectUpgradeNote(stable412)).toBe(true)
-
-    expect(shouldShowV4PreviewNotice(null)).toBe(true)
-    expect(shouldShowV4PreviewNotice(onlyAlpha4)).toBe(true)
-    expect(shouldShowV4PreviewNotice(stable3WithAlpha4)).toBe(true)
-    expect(shouldShowV4PreviewNotice(stable400)).toBe(false)
-    expect(shouldShowV4PreviewNotice(stable412)).toBe(false)
   })
 
   it('F1: accepts only https URLs on trusted release hosts and treats untrusted URLs as missing', async () => {

@@ -354,7 +354,7 @@ function shotImageClass(shot: ShowcaseShot): string {
   }
 }
 
-export function InstallShowcase({ showV4PreviewNotice = false }: { showV4PreviewNotice?: boolean }) {
+export function InstallShowcase() {
   const [activeTab, setActiveTab] = useState<MainTab>('overview')
   const [previewTheme, setPreviewTheme] = useState<PreviewTheme>('auto')
   const isSiteDark = useIsSiteDark()
@@ -392,11 +392,6 @@ export function InstallShowcase({ showV4PreviewNotice = false }: { showV4Preview
 
   return (
     <div className="min-w-0 space-y-4">
-      {showV4PreviewNotice && (
-        <p className="rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2 text-xs font-medium leading-relaxed text-warning-800 dark:text-warning">
-          以下为 4.0 版的界面和功能，正式版发布前，测试版可能还不包含其中一部分。
-        </p>
-      )}
       {/* Single Unified Tabbed Showcase Card */}
       <section aria-label="KeyTao 界面预览" className="surface-panel overflow-hidden rounded-2xl">
           {/* Top Tab Bar + Optional Light/Dark Switch */}

@@ -131,12 +131,6 @@ export function shouldShowV4DirectUpgradeNote(
   return parsed.semver.major >= 4
 }
 
-export function shouldShowV4PreviewNotice(
-  summary: AppReleasesSummary | null | undefined
-): boolean {
-  return !shouldShowV4DirectUpgradeNote(summary)
-}
-
 export function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
   if (a.major !== b.major) return a.major - b.major
   if (a.minor !== b.minor) return a.minor - b.minor

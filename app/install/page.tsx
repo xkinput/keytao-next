@@ -19,7 +19,6 @@ import {
 } from '@tabler/icons-react'
 import {
   shouldShowV4DirectUpgradeNote,
-  shouldShowV4PreviewNotice,
   type AppArchId,
   type AppInstallerVariant,
   type AppPlatformId,
@@ -246,7 +245,6 @@ export default function InstallPage() {
   const hasStableApp = Boolean(appReleases?.stable)
   const hasAlphaApp = Boolean(appReleases?.alpha)
   const showV4DirectUpgradeNote = shouldShowV4DirectUpgradeNote(appReleases)
-  const showV4PreviewNotice = shouldShowV4PreviewNotice(appReleases)
   const isLinuxGuideOpen = linuxGuideOpen ?? (detectedOS === 'linux' || selectedPlatformId === 'linux')
 
   function handleRadioArrow<T extends string>(
@@ -392,7 +390,7 @@ export default function InstallPage() {
         <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,1fr)_375px] xl:grid-cols-[minmax(0,1fr)_395px]">
           {/* Left Main Column */}
           <div className="min-w-0 space-y-6">
-            <InstallShowcase showV4PreviewNotice={showV4PreviewNotice} />
+            <InstallShowcase />
 
             {/* Linux Enablement Guide (Collapsible; auto-open on Linux) */}
             <section id="linux-guide" aria-labelledby="linux-guide-heading">
