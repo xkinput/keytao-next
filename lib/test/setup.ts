@@ -33,6 +33,9 @@ afterEach(async () => {
   try {
     await prisma.$executeRawUnsafe(`
       TRUNCATE TABLE
+        market_reports,
+        market_items,
+        rate_limit_buckets,
         code_conflicts,
         pull_request_dependencies,
         pull_requests,
