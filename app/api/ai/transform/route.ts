@@ -260,12 +260,17 @@ export async function POST(request: Request) {
     ])
     if (!rpmLimit || !ipRpmLimit || !uncharged) {
       if (uncharged) {
-        scheduleBackground(() => releaseAiUnchargedCall(session.id, 'transform', uncharged.windowStart))
+        scheduleBackground(() => releaseAiUnchargedCall(
+          session.id,
+          'transform',
+          uncharged.windowStart,
+          uncharged.globalWindowStart,
+        ))
       }
       return respond({ error: 'AI 服务暂不可用' }, 503)
     }
     const releaseUncharged = () => scheduleBackground(
-      () => releaseAiUnchargedCall(session.id, 'transform', uncharged.windowStart),
+      () => releaseAiUnchargedCall(session.id, 'transform', uncharged.windowStart, uncharged.globalWindowStart),
     )
 
     if (!rpmLimit.allowed) {

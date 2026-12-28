@@ -35,13 +35,13 @@ describe('aiUnchargedLimit', () => {
     vi.useRealTimers()
   })
 
-  it('computes per-plan and bonus-only daily limits for predict and transform', () => {
-    // predict: max(600, 3 * dailyPredictLimit)
+  it('computes per-plan and bonus-only daily limits for predict (max(600, 5x)) and transform (max(30, 1x))', () => {
+    // predict: max(600, 5 * dailyPredictLimit)
     expect(userDailyUnchargedLimit('predict', 0)).toBe(600) // bonus-only
-    expect(userDailyUnchargedLimit('predict', 150)).toBe(600) // trial
-    expect(userDailyUnchargedLimit('predict', 300)).toBe(900) // Lite
-    expect(userDailyUnchargedLimit('predict', 1200)).toBe(3600) // Pro
-    expect(userDailyUnchargedLimit('predict', 3500)).toBe(10500) // Max
+    expect(userDailyUnchargedLimit('predict', 150)).toBe(750) // trial
+    expect(userDailyUnchargedLimit('predict', 300)).toBe(1500) // Lite
+    expect(userDailyUnchargedLimit('predict', 1200)).toBe(6000) // Pro
+    expect(userDailyUnchargedLimit('predict', 3500)).toBe(17500) // Max
 
     // transform: max(30, 1 * dailyTransformLimit)
     expect(userDailyUnchargedLimit('transform', 0)).toBe(30) // bonus-only
@@ -51,7 +51,7 @@ describe('aiUnchargedLimit', () => {
     expect(userDailyUnchargedLimit('transform', 250)).toBe(250) // Max
   })
 
-  it('computes site-wide daily uncharged caps from existing global cap env vars', () => {
+  it('computes site-wide daily uncharged caps (3x predict, 1x transform) from existing global cap env vars', () => {
     vi.stubEnv('AI_GLOBAL_DAILY_PREDICT_CAP', '')
     vi.stubEnv('AI_GLOBAL_DAILY_TRANSFORM_CAP', '')
     expect(globalDailyUnchargedLimit('predict')).toBe(150_000)
@@ -63,20 +63,32 @@ describe('aiUnchargedLimit', () => {
     expect(globalDailyUnchargedLimit('transform')).toBe(200)
   })
 
-  it('uses Beijing calendar day windowStart and returns 429 or 503 with next Beijing midnight resetAt', async () => {
+  it('reserves both user and global counters in one SQL statement (user first, then global) and honors DB-returned windowStart', async () => {
     const now = new Date('2026-12-28T15:59:50.000Z')
     const expectedResetAt = aiCalendar(now).resetAt
     const expectedWindowStart = new Date(expectedResetAt.getTime() - 86_400_000)
     expect(expectedWindowStart.toISOString()).toBe('2026-12-27T16:00:00.000Z')
     expect(expectedResetAt.toISOString()).toBe('2026-12-28T16:00:00.000Z')
 
-    queryRaw
-      .mockResolvedValueOnce([{ count: 601, windowStart: expectedWindowStart }])
-      .mockResolvedValueOnce([{ count: 10, windowStart: expectedWindowStart }])
+    queryRaw.mockResolvedValueOnce([
+      { key: userUnchargedKey('predict', 7), count: 751, windowStart: expectedWindowStart },
+      { key: globalUnchargedKey('predict'), count: 10, windowStart: expectedWindowStart },
+    ])
 
     const reservation = await reserveAiUnchargedCall(7, 'predict', now)
+    expect(queryRaw).toHaveBeenCalledTimes(1)
+    const [sqlStrings, firstKey, firstWindow, secondKey, secondWindow] = queryRaw.mock.calls[0]
+    expect(sqlStrings.join('?').replace(/\s+/g, ' ').trim()).toMatch(
+      /^INSERT INTO "rate_limit_buckets" \("key", "windowStart", "count"\) VALUES \(\?, \?, 1\), \(\?, \?, 1\) ON CONFLICT \("key"\) DO UPDATE/,
+    )
+    expect(firstKey).toBe(userUnchargedKey('predict', 7))
+    expect(firstWindow).toEqual(expectedWindowStart)
+    expect(secondKey).toBe(globalUnchargedKey('predict'))
+    expect(secondWindow).toEqual(expectedWindowStart)
+
     expect(reservation).not.toBeNull()
     expect(reservation?.windowStart).toEqual(expectedWindowStart)
+    expect(reservation?.globalWindowStart).toEqual(expectedWindowStart)
     expect(reservation?.resetAt).toEqual(expectedResetAt)
 
     const userRejection = checkUnchargedReservation(reservation!, 150, now.getTime())
@@ -90,7 +102,7 @@ describe('aiUnchargedLimit', () => {
       retryAfterSec: 10,
     })
 
-    // Same count is still allowed on Lite (900)
+    // Same count (751) is still allowed on Lite (1500)
     expect(checkUnchargedReservation(reservation!, 300, now.getTime())).toBeNull()
 
     // Site-wide uncharged limit returns 503 GLOBAL_BUDGET_EXCEEDED
@@ -110,27 +122,40 @@ describe('aiUnchargedLimit', () => {
     })
   })
 
-  it('releases both user and global keys scoped to windowStart and returns null on storage failure', async () => {
-    const windowStart = new Date('2026-12-27T16:00:00.000Z')
-    await releaseAiUnchargedCall(7, 'predict', windowStart)
-    expect(executeRaw).toHaveBeenCalledTimes(2)
-    expect(executeRaw).toHaveBeenNthCalledWith(1, expect.any(Array), userUnchargedKey('predict', 7), windowStart)
-    expect(executeRaw).toHaveBeenNthCalledWith(2, expect.any(Array), globalUnchargedKey('predict'), windowStart)
+  it('keeps the DB-returned windowStart when midnight rolls over during reservation (Finding 4)', async () => {
+    const beforeMidnight = new Date('2026-12-28T15:59:59.999Z')
+    const day1Start = new Date('2026-12-27T16:00:00.000Z')
+    const day2Start = new Date('2026-12-28T16:00:00.000Z')
 
-    queryRaw
-      .mockResolvedValueOnce([{ count: 1, windowStart }])
-      .mockRejectedValueOnce(new Error('DB down'))
-    executeRaw.mockClear()
+    // Another user already advanced global to Day 2 while this user's row is still Day 1
+    queryRaw.mockResolvedValueOnce([
+      { key: userUnchargedKey('predict', 7), count: 2, windowStart: day1Start },
+      { key: globalUnchargedKey('predict'), count: 2, windowStart: day2Start },
+    ])
+
+    const reservation = await reserveAiUnchargedCall(7, 'predict', beforeMidnight)
+    expect(reservation).not.toBeNull()
+    expect(reservation?.windowStart).toEqual(day1Start)
+    expect(reservation?.globalWindowStart).toEqual(day2Start)
+
+    await releaseAiUnchargedCall(7, 'predict', reservation!.windowStart, reservation!.globalWindowStart)
+    expect(executeRaw).toHaveBeenCalledTimes(2)
+    expect(executeRaw).toHaveBeenNthCalledWith(1, expect.any(Array), userUnchargedKey('predict', 7), day1Start)
+    expect(executeRaw).toHaveBeenNthCalledWith(2, expect.any(Array), globalUnchargedKey('predict'), day2Start)
+  })
+
+  it('returns null without partial cleanup when the single reservation query fails', async () => {
+    queryRaw.mockRejectedValueOnce(new Error('DB down'))
     const failed = await reserveAiUnchargedCall(7, 'predict', new Date('2026-12-28T15:59:50.000Z'))
     expect(failed).toBeNull()
-    expect(executeRaw).toHaveBeenCalledTimes(1)
+    expect(executeRaw).not.toHaveBeenCalled()
   })
 })
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL
 
-describe.skipIf(!testDatabaseUrl)('aiUnchargedLimit real PostgreSQL SQL (Rules 6 & 7)', () => {
-  it('enforces atomic concurrency and prevents post-midnight release from lowering new-day counts', async () => {
+describe.skipIf(!testDatabaseUrl)('aiUnchargedLimit real PostgreSQL SQL (Rules 3, 6 & 7)', () => {
+  it('enforces single-user concurrency, multi-user site concurrency, and midnight rollover without leaks', async () => {
     const { PrismaClient } = await import('@prisma/client')
     const { PrismaPg } = await import('@prisma/adapter-pg')
     const { consumeRateLimit, decrementRateLimit, peekRateLimit, resetRateLimit } = await import('@/lib/sharedRateLimit')
@@ -139,10 +164,11 @@ describe.skipIf(!testDatabaseUrl)('aiUnchargedLimit real PostgreSQL SQL (Rules 6
     executeRaw.mockImplementation(client.$executeRaw.bind(client))
     const random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
 
-    const userId = Math.floor(Math.random() * 1_000_000) + 100_000
-    const userKey = userUnchargedKey('transform', userId)
+    const baseUserId = Math.floor(Math.random() * 1_000_000) + 100_000
+    const userIds = [baseUserId, baseUserId + 1, baseUserId + 2]
+    const userKey = userUnchargedKey('transform', baseUserId)
     const globalKey = globalUnchargedKey('transform')
-    const isolatedKey = `test:ai:uncharged:${userId}:${randomUUID()}`
+    const isolatedKey = `test:ai:uncharged:${baseUserId}:${randomUUID()}`
     const day1Now = new Date('2026-12-28T15:59:58.000Z') // 23:59:58 Beijing
     const day1 = aiCalendar(day1Now)
     const day1Start = new Date(day1.resetAt.getTime() - 86_400_000)
@@ -151,9 +177,9 @@ describe.skipIf(!testDatabaseUrl)('aiUnchargedLimit real PostgreSQL SQL (Rules 6
     const day2Start = new Date(day2.resetAt.getTime() - 86_400_000)
 
     try {
-      // Rule 7: 40 concurrent reserveAiUnchargedCall calls for a trial transform user (limit 30) allow strictly 30
+      // 1. Parallel reservations of ONE user: 40 concurrent trial transform calls -> strictly 30 allowed
       const parallel = await Promise.all(
-        Array.from({ length: 40 }, () => reserveAiUnchargedCall(userId, 'transform', day1Now)),
+        Array.from({ length: 40 }, () => reserveAiUnchargedCall(baseUserId, 'transform', day1Now)),
       )
       expect(parallel.every(r => r !== null)).toBe(true)
       const decisions = parallel.map(r => ({
@@ -166,43 +192,73 @@ describe.skipIf(!testDatabaseUrl)('aiUnchargedLimit real PostgreSQL SQL (Rules 6
       expect(rejected).toHaveLength(10)
       expect(rejected.every(d => d.rejection?.status === 429 && d.rejection.body.code === UNCHARGED_LIMIT_EXCEEDED_CODE)).toBe(true)
 
-      // Rollback the 10 rejected reservations -> count settles back to exact limit (30)
-      await Promise.all(rejected.map(d => releaseAiUnchargedCall(userId, 'transform', d.reservation.windowStart)))
+      await Promise.all(rejected.map(d => releaseAiUnchargedCall(baseUserId, 'transform', d.reservation.windowStart, d.reservation.globalWindowStart)))
       await expect(peekRateLimit(userKey, { limit: 30, windowMs: 86_400_000, windowStart: day1Start }))
         .resolves.toMatchObject({ count: 30, allowed: false })
       await expect(peekRateLimit(globalKey, { limit: 5000, windowMs: 86_400_000, windowStart: day1Start }))
         .resolves.toMatchObject({ count: 30 })
 
-      // Rule 6: charging all 30 calls on day 1 lowers net count back to 0
-      await Promise.all(allowed.map(d => releaseAiUnchargedCall(userId, 'transform', d.reservation.windowStart)))
+      await Promise.all(allowed.map(d => releaseAiUnchargedCall(baseUserId, 'transform', d.reservation.windowStart, d.reservation.globalWindowStart)))
       await expect(peekRateLimit(userKey, { limit: 30, windowMs: 86_400_000, windowStart: day1Start }))
         .resolves.toMatchObject({ count: 0, allowed: true })
       await expect(peekRateLimit(globalKey, { limit: 5000, windowMs: 86_400_000, windowStart: day1Start }))
         .resolves.toMatchObject({ count: 0 })
 
-      // Rule 6 (midnight): reserve at 23:59:58 (day1Start), two calls reserve on day 2 (day2Start),
-      // then late claim from day 1 releases with day1Start -> must NOT lower day 2's count (user or global).
-      const beforeMidnight = await reserveAiUnchargedCall(userId, 'transform', day1Now)
+      // 2. Parallel reservations of SEVERAL users against the site-wide cap (no deadlock, strictly 10 allowed)
+      vi.stubEnv('AI_GLOBAL_DAILY_TRANSFORM_CAP', '10')
+      const multiUserRequests = userIds.flatMap(uid => Array.from({ length: 5 }, () => uid))
+      const multiResults = await Promise.all(
+        multiUserRequests.map(uid => reserveAiUnchargedCall(uid, 'transform', day1Now)),
+      )
+      expect(multiResults.every(r => r !== null)).toBe(true)
+      const multiDecisions = multiResults.map(r => ({
+        reservation: r!,
+        rejection: checkUnchargedReservation(r!, 80, day1Now.getTime()),
+      }))
+      const multiAllowed = multiDecisions.filter(d => d.rejection === null)
+      const multiRejected = multiDecisions.filter(d => d.rejection !== null)
+      expect(multiAllowed).toHaveLength(10)
+      expect(multiRejected).toHaveLength(5)
+      expect(multiRejected.every(d => d.rejection?.status === 503 && d.rejection.body.code === 'GLOBAL_BUDGET_EXCEEDED')).toBe(true)
+      await Promise.all(multiDecisions.map(d => releaseAiUnchargedCall(
+        d.reservation.userId,
+        'transform',
+        d.reservation.windowStart,
+        d.reservation.globalWindowStart,
+      )))
+      await expect(peekRateLimit(globalKey, { limit: 10, windowMs: 86_400_000, windowStart: day1Start }))
+        .resolves.toMatchObject({ count: 0 })
+      vi.unstubAllEnvs()
+
+      // 3. Midnight claim: prepare at 23:59:58 (day1Start), two calls reserve on day 2 (day2Start),
+      // then late claim from day 1 releases with day1Start -> must NOT lower day 2's count.
+      const beforeMidnight = await reserveAiUnchargedCall(baseUserId, 'transform', day1Now)
       expect(beforeMidnight?.windowStart).toEqual(day1Start)
-      await reserveAiUnchargedCall(userId, 'transform', day2Now)
-      await reserveAiUnchargedCall(userId, 'transform', day2Now)
+      await reserveAiUnchargedCall(baseUserId, 'transform', day2Now)
+      await reserveAiUnchargedCall(baseUserId, 'transform', day2Now)
       await expect(peekRateLimit(userKey, { limit: 30, windowMs: 86_400_000, windowStart: day2Start }))
         .resolves.toMatchObject({ count: 2 })
       await expect(peekRateLimit(globalKey, { limit: 5000, windowMs: 86_400_000, windowStart: day2Start }))
         .resolves.toMatchObject({ count: 2 })
 
-      await releaseAiUnchargedCall(userId, 'transform', beforeMidnight!.windowStart)
+      await releaseAiUnchargedCall(baseUserId, 'transform', beforeMidnight!.windowStart, beforeMidnight!.globalWindowStart)
       await expect(peekRateLimit(userKey, { limit: 30, windowMs: 86_400_000, windowStart: day2Start }))
         .resolves.toMatchObject({ count: 2 })
       await expect(peekRateLimit(globalKey, { limit: 5000, windowMs: 86_400_000, windowStart: day2Start }))
         .resolves.toMatchObject({ count: 2 })
 
-      // Releasing with day2Start does lower day 2's count to 1
-      await releaseAiUnchargedCall(userId, 'transform', day2Start)
+      // 4. Finding 4 midnight reservation race: Day 2 is already in DB, late request passes day1Now ->
+      // DB returns day2Start, so releasing that reservation lowers Day 2 cleanly (no +1 leak).
+      const lateRace = await reserveAiUnchargedCall(baseUserId, 'transform', day1Now)
+      expect(lateRace?.windowStart).toEqual(day2Start)
+      expect(lateRace?.globalWindowStart).toEqual(day2Start)
       await expect(peekRateLimit(userKey, { limit: 30, windowMs: 86_400_000, windowStart: day2Start }))
-        .resolves.toMatchObject({ count: 1 })
+        .resolves.toMatchObject({ count: 3 })
+      await releaseAiUnchargedCall(baseUserId, 'transform', lateRace!.windowStart, lateRace!.globalWindowStart)
+      await expect(peekRateLimit(userKey, { limit: 30, windowMs: 86_400_000, windowStart: day2Start }))
+        .resolves.toMatchObject({ count: 2 })
       await expect(peekRateLimit(globalKey, { limit: 5000, windowMs: 86_400_000, windowStart: day2Start }))
-        .resolves.toMatchObject({ count: 1 })
+        .resolves.toMatchObject({ count: 2 })
 
       // Direct SQL check on isolated key for decrementRateLimit windowStart guard
       await consumeRateLimit(isolatedKey, { limit: 5, windowMs: 86_400_000, windowStart: day2Start })
@@ -215,9 +271,11 @@ describe.skipIf(!testDatabaseUrl)('aiUnchargedLimit real PostgreSQL SQL (Rules 6
     } finally {
       random.mockRestore()
       try {
-        await resetRateLimit(userKey)
-        await resetRateLimit(globalKey)
-        await resetRateLimit(isolatedKey)
+        await Promise.all([
+          ...userIds.map(uid => resetRateLimit(userUnchargedKey('transform', uid))),
+          resetRateLimit(globalKey),
+          resetRateLimit(isolatedKey),
+        ])
       } finally {
         await client.$disconnect()
       }

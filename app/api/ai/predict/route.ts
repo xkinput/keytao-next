@@ -295,7 +295,9 @@ export async function POST(request: Request) {
     }
     scheduleBackground(() => Promise.all([
       decrementRateLimit(`ai:predict:unclaimed:${session.id}`),
-      ...(opened.windowStart ? [releaseAiUnchargedCall(session.id, 'predict', opened.windowStart)] : []),
+      ...(opened.windowStart
+        ? [releaseAiUnchargedCall(session.id, 'predict', opened.windowStart, opened.globalWindowStart)]
+        : []),
     ]))
     return respond({ items: opened.items })
   }
@@ -367,17 +369,22 @@ export async function POST(request: Request) {
 
     if (!rpmLimit || !ipRpmLimit || !unclaimedLimit || !uncharged) {
       if (uncharged) {
-        scheduleBackground(() => releaseAiUnchargedCall(session.id, 'predict', uncharged.windowStart))
+        scheduleBackground(() => releaseAiUnchargedCall(
+          session.id,
+          'predict',
+          uncharged.windowStart,
+          uncharged.globalWindowStart,
+        ))
       }
       return respond({ error: '预测服务暂不可用' }, 503)
     }
 
     const releaseBoth = () => scheduleBackground(() => Promise.all([
       decrementRateLimit(unclaimedKey),
-      releaseAiUnchargedCall(session.id, 'predict', uncharged.windowStart),
+      releaseAiUnchargedCall(session.id, 'predict', uncharged.windowStart, uncharged.globalWindowStart),
     ]))
     const releaseUncharged = () => scheduleBackground(
-      () => releaseAiUnchargedCall(session.id, 'predict', uncharged.windowStart),
+      () => releaseAiUnchargedCall(session.id, 'predict', uncharged.windowStart, uncharged.globalWindowStart),
     )
 
     if (!rpmLimit.allowed) {
@@ -458,6 +465,7 @@ export async function POST(request: Request) {
           jti: randomUUID(),
           items,
           windowStart: uncharged.windowStart,
+          globalWindowStart: uncharged.globalWindowStart,
         })
         return respond({ ready: true, claimToken, count: items.length })
       } catch (error) {
@@ -512,11 +520,7 @@ export async function POST(request: Request) {
       }
       if (performance.now() - started >= effectiveLegacyDeadlineMs) {
         // Missed legacy client's 3s window; never charge for an unseen prediction.
-        if (deadlineMs === undefined) {
-          releaseBoth()
-        } else {
-          scheduleBackground(() => decrementRateLimit(unclaimedKey))
-        }
+        scheduleBackground(() => decrementRateLimit(unclaimedKey))
         return respond({ items: [] }, 499)
       }
       const consumed = await checkAndConsumeAiQuota(session.id, 'predict').catch(() => null)

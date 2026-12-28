@@ -135,7 +135,9 @@ export async function POST(request: Request) {
 
   scheduleBackground(() => Promise.all([
     decrementRateLimit(`ai:predict:unclaimed:${session.id}`),
-    ...(opened.windowStart ? [releaseAiUnchargedCall(session.id, 'predict', opened.windowStart)] : []),
+    ...(opened.windowStart
+      ? [releaseAiUnchargedCall(session.id, 'predict', opened.windowStart, opened.globalWindowStart)]
+      : []),
   ]))
   return respond({ items: opened.items })
 }

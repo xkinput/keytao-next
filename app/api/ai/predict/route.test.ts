@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
   getSession,
+  queryRaw,
   consumeRateLimit,
   decrementRateLimit,
   checkAiQuotaAvailable,
@@ -12,6 +13,7 @@ const {
   refundAiQuota,
 } = vi.hoisted(() => ({
   getSession: vi.fn(),
+  queryRaw: vi.fn(),
   checkAiQuotaAvailable: vi.fn(),
   checkAndConsumeAiQuota: vi.fn(),
   claimAiPredictionQuota: vi.fn(),
@@ -24,7 +26,7 @@ vi.mock('@/lib/auth', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/auth')>(),
   getSession,
 }))
-vi.mock('@/lib/prisma', () => ({ prisma: {} }))
+vi.mock('@/lib/prisma', () => ({ prisma: { $queryRaw: queryRaw } }))
 vi.mock('@/lib/services/aiEntitlement', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/services/aiEntitlement')>(),
   checkAiQuotaAvailable,
@@ -100,6 +102,10 @@ beforeEach(async () => {
   refundAiQuota.mockReset().mockResolvedValue(undefined)
   recordAiUsageTokens.mockReset().mockResolvedValue(undefined)
   getSession.mockReset().mockResolvedValue({ id: 7, name: 'test-user' })
+  queryRaw.mockReset().mockImplementation(async (_strings: TemplateStringsArray, userKey: string, userWs: Date, globalKey: string, globalWs: Date) => [
+    { key: userKey, count: 1, windowStart: userWs },
+    { key: globalKey, count: 1, windowStart: globalWs },
+  ])
   consumeRateLimit.mockReset().mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
   decrementRateLimit.mockReset().mockResolvedValue(undefined)
   upstream.mockReset().mockImplementation(async () => completion())
@@ -650,14 +656,26 @@ describe('POST /api/ai/predict', () => {
   describe('daily uncharged AI call cap', () => {
     function createStatefulBuckets() {
       const buckets = new Map<string, { windowStartMs: number; count: number }>()
-      consumeRateLimit.mockReset().mockImplementation(async (key, opts) => {
-        const now = Date.now()
-        const ws = (opts.windowStart ?? new Date(Math.floor(now / opts.windowMs) * opts.windowMs)).getTime()
+      const bump = (key: string, ws: number) => {
         const existing = buckets.get(key)
         const next = !existing || existing.windowStartMs < ws
           ? { windowStartMs: ws, count: 1 }
           : { windowStartMs: existing.windowStartMs, count: existing.count + 1 }
         buckets.set(key, next)
+        return next
+      }
+      queryRaw.mockReset().mockImplementation(async (_strings: TemplateStringsArray, userKey: string, userWs: Date, globalKey: string, globalWs: Date) => {
+        const userNext = bump(userKey, userWs.getTime())
+        const globalNext = bump(globalKey, globalWs.getTime())
+        return [
+          { key: userKey, count: userNext.count, windowStart: new Date(userNext.windowStartMs) },
+          { key: globalKey, count: globalNext.count, windowStart: new Date(globalNext.windowStartMs) },
+        ]
+      })
+      consumeRateLimit.mockReset().mockImplementation(async (key, opts) => {
+        const now = Date.now()
+        const ws = (opts.windowStart ?? new Date(Math.floor(now / opts.windowMs) * opts.windowMs)).getTime()
+        const next = bump(key, ws)
         const allowed = next.count <= opts.limit
         return {
           allowed,
@@ -683,7 +701,7 @@ describe('POST /api/ai/predict', () => {
       checkAiQuotaAvailable.mockResolvedValue({ allowed: true, dateKey: '2026-12-28', source: 'trial', dailyLimit: 150 })
       const store = createStatefulBuckets()
       const dayStart = new Date('2026-12-27T16:00:00.000Z').getTime()
-      store.buckets.set('ai:predict:uncharged:7', { windowStartMs: dayStart, count: 600 })
+      store.buckets.set('ai:predict:uncharged:7', { windowStartMs: dayStart, count: 750 })
 
       // Even after 10 rejections (> USER_VIOLATION_LIMIT=8), user is NOT banned (no violation strike).
       vi.stubEnv('AI_PREDICT_USER_BURST_MAX', '60')
@@ -699,7 +717,7 @@ describe('POST /api/ai/predict', () => {
       }
       expect(upstream).not.toHaveBeenCalled()
       expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
-      expect(store.count('ai:predict:uncharged:7')).toBe(600)
+      expect(store.count('ai:predict:uncharged:7')).toBe(750)
       expect(store.count('ai:predict:uncharged:global')).toBe(0)
 
       // Next day: if user were banned, even with fresh uncharged count they'd get plain 429 without code.
@@ -730,7 +748,7 @@ describe('POST /api/ai/predict', () => {
       expect(store.count('ai:predict:uncharged:7')).toBe(0)
     })
 
-    it('runs uncharged reservation in parallel with other checks and fails closed with 503 on storage error', async () => {
+    it('runs single-query uncharged reservation in parallel with other checks and fails closed with 503 on storage error', async () => {
       const order: string[] = []
       let releaseAll!: () => void
       const gate = new Promise<void>(resolve => { releaseAll = resolve })
@@ -738,6 +756,14 @@ describe('POST /api/ai/predict', () => {
         order.push(key)
         await gate
         return { allowed: true, retryAfterMs: 0, count: 1 }
+      })
+      queryRaw.mockReset().mockImplementation(async (_strings: TemplateStringsArray, userKey: string, userWs: Date, globalKey: string, globalWs: Date) => {
+        order.push(`sql:${userKey},${globalKey}`)
+        await gate
+        return [
+          { key: userKey, count: 1, windowStart: userWs },
+          { key: globalKey, count: 1, windowStart: globalWs },
+        ]
       })
       checkAiQuotaAvailable.mockReset().mockImplementation(async () => {
         order.push('quota')
@@ -749,8 +775,7 @@ describe('POST /api/ai/predict', () => {
       expect(order).toEqual(expect.arrayContaining([
         'ai:predict:rpm:7',
         'ai:predict:unclaimed:7',
-        'ai:predict:uncharged:7',
-        'ai:predict:uncharged:global',
+        'sql:ai:predict:uncharged:7,ai:predict:uncharged:global',
         'quota',
       ]))
       releaseAll()
@@ -758,10 +783,8 @@ describe('POST /api/ai/predict', () => {
 
       // Storage error on uncharged counter returns 503 without calling model
       upstream.mockClear()
-      consumeRateLimit.mockReset().mockImplementation(async key => {
-        if (key.includes(':uncharged:')) throw new Error('DB down')
-        return { allowed: true, retryAfterMs: 0, count: 1 }
-      })
+      consumeRateLimit.mockReset().mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
+      queryRaw.mockReset().mockRejectedValueOnce(new Error('DB down'))
       const res = await post(request({ context: '计数存储异常验证' }))
       expect(res.status).toBe(503)
       expect(upstream).not.toHaveBeenCalled()
@@ -921,7 +944,61 @@ describe('POST /api/ai/predict', () => {
       expect(store.count('ai:predict:uncharged:global')).toBe(1)
     })
 
-    it('attack: trial account looping short deadlineMs stops at 600 with 429 UNCHARGED_LIMIT_EXCEEDED', async () => {
+    it('counts protocol v1 calls that miss the legacy window via slow body streaming or slow model response (Finding 1)', async () => {
+      vi.stubEnv('AI_PREDICT_TIMEOUT_MS', '2500')
+      checkAiQuotaAvailable.mockResolvedValue({ allowed: true, dateKey: '2026-12-28', source: 'trial', dailyLimit: 150 })
+      const store = createStatefulBuckets()
+
+      // 1. Slow-streamed request body pushes elapsed >= effectiveLegacyDeadlineMs (2650ms) before model finishes
+      const nowSpy = vi.spyOn(performance, 'now')
+      let virtualNow = 1_000
+      nowSpy.mockImplementation(() => virtualNow)
+
+      const encoded = new TextEncoder().encode(JSON.stringify({ context: '慢速流式正文绕过测试' }))
+      const half = Math.floor(encoded.length / 2)
+      const slowBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoded.subarray(0, half))
+          queueMicrotask(() => {
+            virtualNow += 2_700
+            controller.enqueue(encoded.subarray(half))
+            controller.close()
+          })
+        },
+      })
+      const slowReq = new Request('http://localhost/api/ai/predict', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: authorization },
+        body: slowBody,
+        // @ts-expect-error Node undici Request requires duplex for ReadableStream body
+        duplex: 'half',
+      })
+      const slowRes = await post(slowReq)
+      expect(slowRes.status).toBe(499)
+      expect(await slowRes.json()).toEqual({ items: [] })
+      expect(upstream).toHaveBeenCalledTimes(1)
+      expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
+      expect(store.count('ai:predict:unclaimed:7')).toBe(0)
+      expect(store.count('ai:predict:uncharged:7')).toBe(1)
+      expect(store.count('ai:predict:uncharged:global')).toBe(1)
+
+      // 2. Normal body where model answers after effectiveLegacyDeadlineMs (without deadlineMs)
+      upstream.mockImplementationOnce(async () => {
+        virtualNow += 2_700
+        return completion()
+      })
+      const lateModelRes = await post(request({ context: '模型晚于旧窗口返回' }))
+      expect(lateModelRes.status).toBe(499)
+      expect(await lateModelRes.json()).toEqual({ items: [] })
+      expect(upstream).toHaveBeenCalledTimes(2)
+      expect(checkAndConsumeAiQuota).not.toHaveBeenCalled()
+      expect(store.count('ai:predict:unclaimed:7')).toBe(0)
+      expect(store.count('ai:predict:uncharged:7')).toBe(2)
+      expect(store.count('ai:predict:uncharged:global')).toBe(2)
+      nowSpy.mockRestore()
+    })
+
+    it('attack: trial account looping short deadlineMs stops at 750 with 429 UNCHARGED_LIMIT_EXCEEDED', async () => {
       vi.stubEnv('AI_PREDICT_USER_BURST_MAX', '60')
       vi.stubEnv('AI_PREDICT_USER_RPM', '600')
       vi.stubEnv('AI_PREDICT_UNCLAIMED_LIMIT', '120')
@@ -935,7 +1012,7 @@ describe('POST /api/ai/predict', () => {
         init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
       }))
 
-      for (let i = 0; i < 600; i++) {
+      for (let i = 0; i < 750; i++) {
         // Simulate attacker pacing across minutes so RPM/burst don't mask the daily cap
         if (i % 40 === 0) {
           guard.resetPredictionGuardState()
@@ -947,19 +1024,19 @@ describe('POST /api/ai/predict', () => {
         const res = await pending
         expect(res.status).toBe(502)
       }
-      expect(upstream).toHaveBeenCalledTimes(600)
-      expect(store.count('ai:predict:uncharged:7')).toBe(600)
+      expect(upstream).toHaveBeenCalledTimes(750)
+      expect(store.count('ai:predict:uncharged:7')).toBe(750)
 
       guard.resetPredictionGuardState()
       store.buckets.delete('ai:predict:rpm:7')
       store.buckets.delete('ai:predict:unclaimed:7')
-      const blocked = await post(request({ context: '第601次攻击', deadlineMs: 500 }))
+      const blocked = await post(request({ context: '第751次攻击', deadlineMs: 500 }))
       expect(blocked.status).toBe(429)
       expect(await blocked.json()).toMatchObject({
         code: 'UNCHARGED_LIMIT_EXCEEDED',
         error: '今日未完成的 AI 请求过多，请明天再试',
       })
-      expect(upstream).toHaveBeenCalledTimes(600)
+      expect(upstream).toHaveBeenCalledTimes(750)
     })
 
     it('normal day: Pro account passes 1200 charged and 1800 interrupted calls', async () => {

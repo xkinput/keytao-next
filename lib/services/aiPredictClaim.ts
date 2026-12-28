@@ -13,6 +13,7 @@ interface SealedClaimPayload {
   j: string
   e: number
   w?: number
+  gw?: number
   i: PredictionItem[]
 }
 
@@ -32,15 +33,22 @@ export function sealPredictionClaim(params: {
   nowMs?: number
   ttlMs?: number
   windowStart?: Date
+  globalWindowStart?: Date
 }): string {
   const nowMs = params.nowMs ?? Date.now()
   const ttlMs = params.ttlMs ?? CLAIM_TOKEN_TTL_MS
+  const hasDistinctGlobalWindow = Boolean(
+    params.windowStart
+    && params.globalWindowStart
+    && params.globalWindowStart.getTime() !== params.windowStart.getTime(),
+  )
   const payload: SealedClaimPayload = {
     v: 1,
     u: params.userId,
     j: params.jti,
     e: nowMs + ttlMs,
     ...(params.windowStart ? { w: params.windowStart.getTime() } : {}),
+    ...(hasDistinctGlobalWindow ? { gw: params.globalWindowStart!.getTime() } : {}),
     i: params.items,
   }
   const iv = randomBytes(IV_BYTES)
@@ -57,7 +65,7 @@ export function openPredictionClaim(
   token: string,
   expectedUserId: number,
   nowMs = Date.now(),
-): { jti: string; items: PredictionItem[]; windowStart?: Date } | null {
+): { jti: string; items: PredictionItem[]; windowStart?: Date; globalWindowStart?: Date } | null {
   if (!token || token.length > MAX_TOKEN_LENGTH || !/^[A-Za-z0-9_-]+$/.test(token)) {
     return null
   }
@@ -102,10 +110,14 @@ export function openPredictionClaim(
     || !Array.isArray(record.i)
     || record.i.length === 0
     || (record.w !== undefined && (typeof record.w !== 'number' || !Number.isSafeInteger(record.w) || record.w <= 0))
+    || (record.gw !== undefined && (typeof record.gw !== 'number' || !Number.isSafeInteger(record.gw) || record.gw <= 0))
   ) {
     return null
   }
-  return record.w !== undefined
-    ? { jti: record.j, items: record.i, windowStart: new Date(record.w) }
-    : { jti: record.j, items: record.i }
+  return {
+    jti: record.j,
+    items: record.i,
+    ...(record.w !== undefined ? { windowStart: new Date(record.w) } : {}),
+    ...(record.gw !== undefined ? { globalWindowStart: new Date(record.gw) } : {}),
+  }
 }

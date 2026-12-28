@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getSession, consumeRateLimit, decrementRateLimit, checkAiQuotaAvailable, checkAndConsumeAiQuota, recordAiUsageTokens } = vi.hoisted(() => ({
+const { getSession, queryRaw, consumeRateLimit, decrementRateLimit, checkAiQuotaAvailable, checkAndConsumeAiQuota, recordAiUsageTokens } = vi.hoisted(() => ({
   getSession: vi.fn(),
+  queryRaw: vi.fn(),
   checkAiQuotaAvailable: vi.fn(),
   checkAndConsumeAiQuota: vi.fn(),
   recordAiUsageTokens: vi.fn(),
@@ -13,7 +14,7 @@ vi.mock('@/lib/auth', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/auth')>(),
   getSession,
 }))
-vi.mock('@/lib/prisma', () => ({ prisma: {} }))
+vi.mock('@/lib/prisma', () => ({ prisma: { $queryRaw: queryRaw } }))
 vi.mock('@/lib/services/aiEntitlement', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/services/aiEntitlement')>(),
   checkAiQuotaAvailable,
@@ -58,6 +59,10 @@ beforeEach(async () => {
   checkAndConsumeAiQuota.mockReset().mockResolvedValue({ allowed: true, dateKey: '2026-12-06', source: 'plan' })
   recordAiUsageTokens.mockReset().mockResolvedValue(undefined)
   getSession.mockReset().mockResolvedValue({ id: 7, name: 'test-user' })
+  queryRaw.mockReset().mockImplementation(async (_strings: TemplateStringsArray, userKey: string, userWs: Date, globalKey: string, globalWs: Date) => [
+    { key: userKey, count: 1, windowStart: userWs },
+    { key: globalKey, count: 1, windowStart: globalWs },
+  ])
   consumeRateLimit.mockReset().mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
   decrementRateLimit.mockReset().mockResolvedValue(undefined)
   upstream.mockReset().mockImplementation(async () => completion('LANG:zh\nHello, world!'))
@@ -204,14 +209,26 @@ describe('POST /api/ai/transform', () => {
   describe('daily uncharged AI call cap', () => {
     function createStatefulBuckets() {
       const buckets = new Map<string, { windowStartMs: number; count: number }>()
-      consumeRateLimit.mockReset().mockImplementation(async (key, opts) => {
-        const now = Date.now()
-        const ws = (opts.windowStart ?? new Date(Math.floor(now / opts.windowMs) * opts.windowMs)).getTime()
+      const bump = (key: string, ws: number) => {
         const existing = buckets.get(key)
         const next = !existing || existing.windowStartMs < ws
           ? { windowStartMs: ws, count: 1 }
           : { windowStartMs: existing.windowStartMs, count: existing.count + 1 }
         buckets.set(key, next)
+        return next
+      }
+      queryRaw.mockReset().mockImplementation(async (_strings: TemplateStringsArray, userKey: string, userWs: Date, globalKey: string, globalWs: Date) => {
+        const userNext = bump(userKey, userWs.getTime())
+        const globalNext = bump(globalKey, globalWs.getTime())
+        return [
+          { key: userKey, count: userNext.count, windowStart: new Date(userNext.windowStartMs) },
+          { key: globalKey, count: globalNext.count, windowStart: new Date(globalNext.windowStartMs) },
+        ]
+      })
+      consumeRateLimit.mockReset().mockImplementation(async (key, opts) => {
+        const now = Date.now()
+        const ws = (opts.windowStart ?? new Date(Math.floor(now / opts.windowMs) * opts.windowMs)).getTime()
+        const next = bump(key, ws)
         const allowed = next.count <= opts.limit
         return {
           allowed,
@@ -231,25 +248,29 @@ describe('POST /api/ai/transform', () => {
       }
     }
 
-    it('counts empty/suppressed and client aborts; excludes charged calls, pre-model rejections, upstream errors, and full server timeouts', async () => {
+    it('counts empty/suppressed and client aborts; excludes charged calls (from non-zero baseline), pre-model rejections, upstream errors, and full server timeouts', async () => {
       vi.stubEnv('AI_TRANSFORM_USER_BURST_MAX', '60')
       checkAiQuotaAvailable.mockResolvedValue({ allowed: true, dateKey: '2026-12-28', source: 'plan', dailyLimit: 80 })
       const store = createStatefulBuckets()
+      const { aiCalendar } = await import('@/lib/services/aiEntitlement')
+      const dayStart = aiCalendar(new Date()).resetAt.getTime() - 86_400_000
+      store.buckets.set('ai:transform:uncharged:7', { windowStartMs: dayStart, count: 5 })
+      store.buckets.set('ai:transform:uncharged:global', { windowStartMs: dayStart, count: 5 })
 
-      // CHARGED -> net 0
+      // CHARGED -> net 0 from non-zero baseline (catches accidental double release)
       expect((await post(makeRequest({ mode: 'polish', text: '正常润色计费' }))).status).toBe(200)
-      expect(store.count('ai:transform:uncharged:7')).toBe(0)
-      expect(store.count('ai:transform:uncharged:global')).toBe(0)
+      expect(store.count('ai:transform:uncharged:7')).toBe(5)
+      expect(store.count('ai:transform:uncharged:global')).toBe(5)
 
       // NOT COUNTED: upstream HTTP 500
       upstream.mockResolvedValueOnce(new Response('err', { status: 500 }))
       expect((await post(makeRequest({ mode: 'polish', text: '上游失败不计' }))).status).toBe(502)
-      expect(store.count('ai:transform:uncharged:7')).toBe(0)
+      expect(store.count('ai:transform:uncharged:7')).toBe(5)
 
       // NOT COUNTED: upstream unreachable
       upstream.mockRejectedValueOnce(new Error('network error'))
       expect((await post(makeRequest({ mode: 'polish', text: '上游不可达不计' }))).status).toBe(502)
-      expect(store.count('ai:transform:uncharged:7')).toBe(0)
+      expect(store.count('ai:transform:uncharged:7')).toBe(5)
 
       // NOT COUNTED: full server timeout
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -259,15 +280,15 @@ describe('POST /api/ai/transform', () => {
       const timeoutPending = post(makeRequest({ mode: 'polish', text: '服务端超时不计' }))
       await vi.advanceTimersByTimeAsync(15_000)
       expect((await timeoutPending).status).toBe(502)
-      expect(store.count('ai:transform:uncharged:7')).toBe(0)
+      expect(store.count('ai:transform:uncharged:7')).toBe(5)
       vi.useRealTimers()
 
-      // COUNTED (+1 -> 1): empty / suppressed model response
+      // COUNTED (+1 -> 6): empty / suppressed model response
       upstream.mockResolvedValueOnce(completion('NONE'))
       expect((await post(makeRequest({ mode: 'polish', text: '空输出计入' }))).status).toBe(502)
-      expect(store.count('ai:transform:uncharged:7')).toBe(1)
+      expect(store.count('ai:transform:uncharged:7')).toBe(6)
 
-      // COUNTED (+1 -> 2): client abort mid-flight
+      // COUNTED (+1 -> 7): client abort mid-flight
       const ac = new AbortController()
       upstream.mockImplementationOnce((_input, init) => new Promise((_resolve, reject) => {
         init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
@@ -282,7 +303,7 @@ describe('POST /api/ai/transform', () => {
       await new Promise(resolve => setTimeout(resolve, 10))
       ac.abort()
       expect((await abortPending).status).toBe(499)
-      expect(store.count('ai:transform:uncharged:7')).toBe(2)
+      expect(store.count('ai:transform:uncharged:7')).toBe(7)
     })
 
     it('enforces site-wide 1x global uncharged cap with 503 GLOBAL_BUDGET_EXCEEDED and 503 on storage failure', async () => {
@@ -304,10 +325,8 @@ describe('POST /api/ai/transform', () => {
       expect(res.headers.get('Retry-After')).toBe('60')
       expect(upstream).not.toHaveBeenCalled()
 
-      consumeRateLimit.mockReset().mockImplementation(async key => {
-        if (key.includes(':uncharged:')) throw new Error('DB unavailable')
-        return { allowed: true, retryAfterMs: 0, count: 1 }
-      })
+      consumeRateLimit.mockReset().mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
+      queryRaw.mockReset().mockRejectedValueOnce(new Error('DB unavailable'))
       const errRes = await post(makeRequest({ mode: 'polish', text: '存储不可用' }))
       expect(errRes.status).toBe(503)
       expect(upstream).not.toHaveBeenCalled()

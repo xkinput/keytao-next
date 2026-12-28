@@ -1,11 +1,14 @@
+import { prisma } from '@/lib/prisma'
 import { aiCalendar, globalDailyCap, type AiKind } from '@/lib/services/aiEntitlement'
-import { consumeRateLimit, decrementRateLimit } from '@/lib/sharedRateLimit'
+import { decrementRateLimit } from '@/lib/sharedRateLimit'
 
 const DAY_MS = 86_400_000
-const PREDICT_MIN_LIMIT = 600
-const PREDICT_MULTIPLIER = 3
-const TRANSFORM_MIN_LIMIT = 30
-const TRANSFORM_MULTIPLIER = 1
+const PREDICT_USER_MIN_LIMIT = 600
+const PREDICT_USER_MULTIPLIER = 5
+const PREDICT_GLOBAL_MULTIPLIER = 3
+const TRANSFORM_USER_MIN_LIMIT = 30
+const TRANSFORM_USER_MULTIPLIER = 1
+const TRANSFORM_GLOBAL_MULTIPLIER = 1
 
 export const UNCHARGED_LIMIT_EXCEEDED_CODE = 'UNCHARGED_LIMIT_EXCEEDED'
 export const UNCHARGED_LIMIT_EXCEEDED_ERROR = '今日未完成的 AI 请求过多，请明天再试'
@@ -14,6 +17,7 @@ export interface UnchargedReservation {
   kind: AiKind
   userId: number
   windowStart: Date
+  globalWindowStart: Date
   resetAt: Date
   userCount: number
   globalCount: number
@@ -40,6 +44,12 @@ export type UnchargedLimitRejection =
       retryAfterSec: number
     }
 
+interface UnchargedBucketRow {
+  key: string
+  count: number
+  windowStart: Date
+}
+
 export function userUnchargedKey(kind: AiKind, userId: number): string {
   return `ai:${kind}:uncharged:${userId}`
 }
@@ -53,57 +63,57 @@ export function userDailyUnchargedLimit(kind: AiKind, planDailyLimit?: number): 
     ? planDailyLimit
     : 0
   return kind === 'predict'
-    ? Math.max(PREDICT_MIN_LIMIT, safeDaily * PREDICT_MULTIPLIER)
-    : Math.max(TRANSFORM_MIN_LIMIT, safeDaily * TRANSFORM_MULTIPLIER)
+    ? Math.max(PREDICT_USER_MIN_LIMIT, safeDaily * PREDICT_USER_MULTIPLIER)
+    : Math.max(TRANSFORM_USER_MIN_LIMIT, safeDaily * TRANSFORM_USER_MULTIPLIER)
 }
 
 export function globalDailyUnchargedLimit(kind: AiKind): number {
   const base = globalDailyCap(kind)
-  return kind === 'predict' ? base * PREDICT_MULTIPLIER : base * TRANSFORM_MULTIPLIER
+  return kind === 'predict' ? base * PREDICT_GLOBAL_MULTIPLIER : base * TRANSFORM_GLOBAL_MULTIPLIER
 }
 
 /**
  * Atomically reserves one daily uncharged slot for both the user and the site-wide
- * bucket (keyed to the current Beijing calendar day). Runs in parallel with quota
- * and RPM checks so there is no extra DB round trip on the hot path.
+ * bucket in a single SQL statement (always ordered user, then site) so the DB pool
+ * uses one connection and concurrent requests never lock in opposite order.
  */
 export async function reserveAiUnchargedCall(
   userId: number,
   kind: AiKind,
   now = new Date(),
 ): Promise<UnchargedReservation | null> {
-  const { resetAt } = aiCalendar(now)
-  const windowStart = new Date(resetAt.getTime() - DAY_MS)
+  const requestedWindowStart = new Date(aiCalendar(now).resetAt.getTime() - DAY_MS)
   const globalLimit = globalDailyUnchargedLimit(kind)
   const userKey = userUnchargedKey(kind, userId)
   const globalKey = globalUnchargedKey(kind)
 
-  const [userBucket, globalBucket] = await Promise.all([
-    consumeRateLimit(userKey, {
-      limit: Number.MAX_SAFE_INTEGER,
-      windowMs: DAY_MS,
-      windowStart,
-    }).catch(() => null),
-    consumeRateLimit(globalKey, {
-      limit: globalLimit,
-      windowMs: DAY_MS,
-      windowStart,
-    }).catch(() => null),
-  ])
+  const rows = await prisma.$queryRaw<UnchargedBucketRow[]>`
+    INSERT INTO "rate_limit_buckets" ("key", "windowStart", "count")
+    VALUES (${userKey}, ${requestedWindowStart}, 1), (${globalKey}, ${requestedWindowStart}, 1)
+    ON CONFLICT ("key") DO UPDATE SET
+      "count" = CASE
+        WHEN "rate_limit_buckets"."windowStart" < EXCLUDED."windowStart" THEN 1
+        ELSE "rate_limit_buckets"."count" + 1
+      END,
+      "windowStart" = GREATEST("rate_limit_buckets"."windowStart", EXCLUDED."windowStart")
+    RETURNING "key", "count", "windowStart"
+  `.catch(() => null)
 
-  if (!userBucket || !globalBucket) {
-    if (userBucket) void decrementRateLimit(userKey, { windowStart }).catch(() => undefined)
-    if (globalBucket) void decrementRateLimit(globalKey, { windowStart }).catch(() => undefined)
-    return null
-  }
+  if (!rows) return null
+  const userRow = rows.find(row => row.key === userKey)
+  const globalRow = rows.find(row => row.key === globalKey)
+  if (!userRow || !globalRow) return null
 
+  const windowStart = new Date(userRow.windowStart.getTime())
+  const globalWindowStart = new Date(globalRow.windowStart.getTime())
   return {
     kind,
     userId,
     windowStart,
-    resetAt,
-    userCount: userBucket.count,
-    globalCount: globalBucket.count,
+    globalWindowStart,
+    resetAt: new Date(windowStart.getTime() + DAY_MS),
+    userCount: userRow.count,
+    globalCount: globalRow.count,
     globalLimit,
   }
 }
@@ -113,44 +123,43 @@ export function checkUnchargedReservation(
   planDailyLimit?: number,
   nowMs = Date.now(),
 ): UnchargedLimitRejection | null {
-  const retryAfterSec = Math.max(1, Math.ceil((reservation.resetAt.getTime() - nowMs) / 1000))
   if (reservation.globalCount > reservation.globalLimit) {
+    const resetAt = new Date(reservation.globalWindowStart.getTime() + DAY_MS)
     return {
       status: 503,
       body: {
         error: '今日全站 AI 调用已达到安全预算上限，请明日再试',
         code: 'GLOBAL_BUDGET_EXCEEDED',
-        resetAt: reservation.resetAt,
+        resetAt,
       },
-      retryAfterSec,
+      retryAfterSec: Math.max(1, Math.ceil((resetAt.getTime() - nowMs) / 1000)),
     }
   }
   const userLimit = userDailyUnchargedLimit(reservation.kind, planDailyLimit)
   if (reservation.userCount > userLimit) {
+    const resetAt = new Date(reservation.windowStart.getTime() + DAY_MS)
     return {
       status: 429,
       body: {
         error: UNCHARGED_LIMIT_EXCEEDED_ERROR,
         code: UNCHARGED_LIMIT_EXCEEDED_CODE,
-        resetAt: reservation.resetAt,
+        resetAt,
       },
-      retryAfterSec,
+      retryAfterSec: Math.max(1, Math.ceil((resetAt.getTime() - nowMs) / 1000)),
     }
   }
   return null
 }
 
-/**
- * Releases a previously reserved uncharged slot for the exact Beijing day bucket
- * (`windowStart`) so claims or completions after midnight never lower the new day's count.
- */
+// Released only for calls that were charged, or never got an answer from the model through no fault of the client.
 export async function releaseAiUnchargedCall(
   userId: number,
   kind: AiKind,
   windowStart: Date,
+  globalWindowStart: Date = windowStart,
 ): Promise<void> {
   await Promise.all([
     decrementRateLimit(userUnchargedKey(kind, userId), { windowStart }),
-    decrementRateLimit(globalUnchargedKey(kind), { windowStart }),
+    decrementRateLimit(globalUnchargedKey(kind), { windowStart: globalWindowStart }),
   ])
 }

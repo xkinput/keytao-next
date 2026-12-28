@@ -24,6 +24,22 @@ describe('aiPredictClaim', () => {
 
     const opened = openPredictionClaim(token, 42, now + CLAIM_TOKEN_TTL_MS - 1)
     expect(opened).toEqual({ jti: 'claim-nonce-window', items, windowStart })
+
+    const globalWindowStart = new Date('2026-12-28T16:00:00.000Z')
+    const splitToken = sealPredictionClaim({
+      userId: 42,
+      jti: 'claim-nonce-split',
+      items,
+      nowMs: now,
+      windowStart,
+      globalWindowStart,
+    })
+    expect(openPredictionClaim(splitToken, 42, now + CLAIM_TOKEN_TTL_MS - 1)).toEqual({
+      jti: 'claim-nonce-split',
+      items,
+      windowStart,
+      globalWindowStart,
+    })
   })
 
   it('rejects expired, cross-user, tampered, and malformed claim tokens', () => {
