@@ -96,9 +96,10 @@ function activeBanRemainingMs<K>(bans: Map<K, number>, key: K, now: number): num
 
 export function extractClientIp(request: Request): string {
   const trustCloudflare = process.env.TRUST_CLOUDFLARE_IP === '1'
+  const trustVercel = Boolean(process.env.VERCEL)
   const candidates = [
     trustCloudflare ? request.headers.get('cf-connecting-ip') : null,
-    request.headers.get('x-vercel-forwarded-for')?.split(',')[0],
+    trustVercel ? request.headers.get('x-vercel-forwarded-for')?.split(',')[0] : null,
     request.headers.get('x-real-ip'),
     request.headers.get('x-forwarded-for')?.split(',')[0],
   ]
