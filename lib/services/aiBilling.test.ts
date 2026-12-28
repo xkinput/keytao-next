@@ -37,7 +37,7 @@ function lantuFields(orderNo: string, trade: string) {
   return { ...fields, pay_channel: 'wxpay', sign: signLantu(fields, 'fixture-key') }
 }
 
-it('ignores spoofed CF-Connecting-IP unless TRUST_CLOUDFLARE_IP=1 and prefers x-vercel-forwarded-for', () => {
+it('ignores spoofed CF-Connecting-IP and x-vercel-forwarded-for unless their platform env is set', () => {
   const req = new Request('http://localhost/api/ai/predict', {
     headers: {
       'cf-connecting-ip': '198.51.100.9',
@@ -45,6 +45,9 @@ it('ignores spoofed CF-Connecting-IP unless TRUST_CLOUDFLARE_IP=1 and prefers x-
       'x-real-ip': '192.0.2.8',
     },
   })
+  vi.stubEnv('VERCEL', '')
+  expect(extractClientIp(req)).toBe('192.0.2.8')
+  vi.stubEnv('VERCEL', '1')
   expect(extractClientIp(req)).toBe('203.0.113.5')
   vi.stubEnv('TRUST_CLOUDFLARE_IP', '1')
   expect(extractClientIp(req)).toBe('198.51.100.9')
