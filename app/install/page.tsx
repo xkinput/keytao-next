@@ -310,12 +310,12 @@ export default function InstallPage() {
         {/* Compact Header */}
         <header className="flex flex-col gap-4 border-b border-default-200/70 pb-5 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-2xl space-y-2">
-            <div className="page-kicker">KEYTAO 输入法 · 开源全平台客户端</div>
+            <div className="page-kicker">KEYTAO 4.0 · 五平台统一输入法</div>
             <h1 className="text-balance text-2xl font-bold tracking-tight text-foreground sm:text-3xl lg:text-[2.1rem]">
               下载 KeyTao 输入法
             </h1>
             <p className="text-sm leading-relaxed text-default-600">
-              原生支持 macOS、Windows、Linux、Android 与 iOS。内置 Rime + ime-jd 双引擎、34 款日夜主题、可定制键盘系统与 AI 助手。
+              一套输入法覆盖 macOS、Windows、Linux、Android 与 iOS，五个系统体验一致。内置 Rime 与 ime-jd 双引擎，支持双端同步预览的主题编辑、触控按键特效，以及可选的 AI 辅助。
             </p>
           </div>
 
@@ -339,7 +339,7 @@ export default function InstallPage() {
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-primary/30 bg-primary/10 px-3.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/16 active:scale-[0.98]"
             >
               <IconSparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              探索 KeyTao AI
+              了解 KeyTao AI
             </Link>
           </div>
         </header>
