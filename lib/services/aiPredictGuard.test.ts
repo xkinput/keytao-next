@@ -26,8 +26,7 @@ describe('extractClientIp', () => {
     expect(extractClientIp(req)).toBe('203.0.113.10')
   })
 
-  it('uses x-vercel-forwarded-for only when process.env.VERCEL is set', () => {
-    vi.stubEnv('VERCEL', '1')
+  it('uses x-vercel-forwarded-for only when process.env.VERCEL === "1"', () => {
     vi.stubEnv('TRUST_CLOUDFLARE_IP', '')
 
     const req = new Request('http://localhost/api/ai/predict', {
@@ -37,6 +36,12 @@ describe('extractClientIp', () => {
       },
     })
 
+    for (const nonVercel of ['', '0', 'false']) {
+      vi.stubEnv('VERCEL', nonVercel)
+      expect(extractClientIp(req)).toBe('203.0.113.10')
+    }
+
+    vi.stubEnv('VERCEL', '1')
     expect(extractClientIp(req)).toBe('198.51.100.2')
   })
 
