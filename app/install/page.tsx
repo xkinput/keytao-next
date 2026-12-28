@@ -7,6 +7,7 @@ import {
   IconArrowDown,
   IconBrandAndroid,
   IconBrandApple,
+  IconBrandGithubFilled,
   IconBrandWindows,
   IconCheck,
   IconCopy,
@@ -28,7 +29,8 @@ import {
 import LinuxGuide from './LinuxGuide'
 import { InstallShowcase } from './InstallShowcase'
 
-const APP_RELEASES_URL = 'https://github.com/xkinput/keytao-app/releases'
+const APP_GITHUB_URL = 'https://github.com/xkinput/keytao-app'
+const APP_RELEASES_URL = `${APP_GITHUB_URL}/releases`
 const IOS_INSTALL_DOC_URL = 'https://github.com/xkinput/keytao-app/blob/main/docs/ios-install.md'
 const SCHEME_GITHUB_RELEASES_URL = 'https://github.com/xkinput/KeyTao/releases/latest'
 const SCHEME_GITEE_RELEASES_URL = 'https://gitee.com/xkinput/KeyTao/releases'
@@ -383,6 +385,15 @@ export default function InstallPage() {
               <IconSparkles className="h-3.5 w-3.5" aria-hidden="true" />
               了解 KeyTao AI
             </Link>
+            <a
+              href={APP_GITHUB_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-default-200 bg-content1 px-3.5 text-xs font-medium text-foreground transition-colors hover:border-default-400 hover:bg-content2 active:scale-[0.98]"
+            >
+              <IconBrandGithubFilled className="h-3.5 w-3.5" aria-hidden="true" />
+              App GitHub
+            </a>
           </div>
         </header>
 
