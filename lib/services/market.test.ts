@@ -168,35 +168,124 @@ describe('market validation & helpers', () => {
     )
   })
 
-  it('enforces JSON nesting depth <= 32', () => {
-    const buildNested = (levels: number) => {
+  it('enforces JSON nesting depth <= 8 (matching App source.rs)', () => {
+    const buildNestedTheme = (levels: number) => {
       let node: Record<string, unknown> = { leaf: 'ok' }
-      // Root is level 1; wrapping (levels - 2) times plus root gives exact depth.
+      // Root is level 1; wrapping (levels - 2) times plus root gives exact container depth.
       for (let i = 0; i < levels - 2; i++) {
         node = { n: node }
       }
-      return JSON.stringify({ version: 3, meta: { id: 'my.d' }, deep: node })
+      return JSON.stringify({ version: 3, meta: { id: 'my.depth' }, deep: node })
     }
 
-    // Depth 32 passes.
+    // Depth 8 passes.
     const ok = validateAndNormalizeMarketUpload({
       kind: 'theme',
-      name: 'Depth 32',
-      content: buildNested(32),
+      name: 'Depth 8',
+      content: buildNestedTheme(8),
     })
-    expect(ok.name).toBe('Depth 32')
+    expect(ok.name).toBe('Depth 8')
 
-    // Depth 33 fails.
+    // Depth 9 fails.
     expectMarketError(
       () =>
         validateAndNormalizeMarketUpload({
           kind: 'theme',
-          name: 'Depth 33',
-          content: buildNested(33),
+          name: 'Depth 9',
+          content: buildNestedTheme(9),
         }),
       400,
       'invalid',
     )
+
+    // Keyboard depth 9 also fails.
+    let deepKb: Record<string, unknown> = { leaf: 'ok' }
+    for (let i = 0; i < 7; i++) deepKb = { n: deepKb }
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: 'Deep KB',
+          content: validKeyboardJson({ deep: deepKb }),
+        }),
+      400,
+      'invalid',
+    )
+  })
+
+  it('rejects themes/keyboards with missing, invalid, or reserved meta.id, NFC-colliding keys, or malformed keyboard rows', () => {
+    // Missing meta.id
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'theme',
+          name: 'No Id',
+          content: JSON.stringify({ version: 3, meta: { name: 'x' } }),
+        }),
+      400,
+      'invalid',
+    )
+    // Invalid / reserved theme meta.id
+    for (const badId of ['ab', '../bad', 'My.Upper', 'my.con', 'my.com1', 'lpt9.theme', 'my..id']) {
+      expectMarketError(
+        () =>
+          validateAndNormalizeMarketUpload({
+            kind: 'theme',
+            name: 'Bad Theme Id',
+            content: validThemeJson({ meta: { id: badId, name: 'x' } }),
+          }),
+        400,
+        'invalid',
+      )
+    }
+    // Missing / invalid / reserved keyboard meta.id
+    for (const badId of ['', '../bad', '.leading', 'trailing.', 'my..kb', 'my.nul', 'my.LPT1']) {
+      expectMarketError(
+        () =>
+          validateAndNormalizeMarketUpload({
+            kind: 'keyboard',
+            name: 'Bad KB Id',
+            content: validKeyboardJson({ meta: { id: badId, name: 'x' } }),
+          }),
+        400,
+        'invalid',
+      )
+    }
+    // NFC-colliding keys in theme and keyboard
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'theme',
+          name: 'NFC Theme',
+          content: '{"version":3,"meta":{"id":"my.nfc"},"\u00e9":1,"e\u0301":2}',
+        }),
+      400,
+      'invalid',
+    )
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: 'NFC KB',
+          content:
+            '{"version":2,"meta":{"id":"my.nfc"},"rows":[[{"label":"a"}]],"\u00e9":1,"e\u0301":2}',
+        }),
+      400,
+      'invalid',
+    )
+    // Malformed keyboard rows (not lists of key objects with string label)
+    for (const badRows of [[123], [[]], [[123]], [[{}]], [[{ label: 123 }]]]) {
+      expectMarketError(
+        () =>
+          validateAndNormalizeMarketUpload({
+            kind: 'keyboard',
+            name: 'Bad Rows',
+            content: validKeyboardJson({ rows: badRows }),
+          }),
+        400,
+        'invalid',
+      )
+    }
   })
 
   it('rejects non-object JSON, wrong version, and mismatched top-level kind fields', () => {
@@ -377,14 +466,26 @@ describe('market validation & helpers', () => {
       'invalid',
     )
 
-    // Empty after stripping control/direction chars -> invalid.
+    // Empty after stripping control/direction/zero-width chars -> invalid.
+    for (const blank of [' \u202E\t\n ', '\u200B', '\u200C\u200D\u2060', '\u00AD\uFEFF']) {
+      expectMarketError(
+        () =>
+          validateAndNormalizeMarketUpload({
+            kind: 'theme',
+            name: blank,
+            content: validThemeJson(),
+          }),
+        400,
+        'invalid',
+      )
+    }
+    const uploadedForPatch = validateAndNormalizeMarketUpload({
+      kind: 'theme',
+      name: '正常名',
+      content: validThemeJson(),
+    })
     expectMarketError(
-      () =>
-        validateAndNormalizeMarketUpload({
-          kind: 'theme',
-          name: ' \u202E\t\n ',
-          content: validThemeJson(),
-        }),
+      () => validateAndApplyMarketPatch(uploadedForPatch, { name: '\u200B\u00AD\uFEFF' }),
       400,
       'invalid',
     )
@@ -518,6 +619,7 @@ describe('market validation & helpers', () => {
 
     expect(formatAuthorName(null)).toBe('键友')
     expect(formatAuthorName('   \u202E  ')).toBe('键友')
+    expect(formatAuthorName('\u00AD\u200B\u200C\u200D\u2060\uFEFF')).toBe('键友')
     expect(formatAuthorName('小明')).toBe('小明')
 
     const a1 = deriveAuthorId(42)

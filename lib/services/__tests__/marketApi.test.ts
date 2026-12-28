@@ -5,6 +5,7 @@ import { signToken } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { createTestUser } from '@/lib/test/helpers'
 import { MARKET_ITEM_LIMIT, MARKET_UPLOAD_MAX_REQUEST_BYTES } from '@/lib/services/market'
+import { resetPredictionGuardState } from '@/lib/services/aiPredictGuard'
 
 const mockHeaders = vi.hoisted(() => ({
   current: new Headers(),
@@ -121,6 +122,7 @@ describe('Market API integration (DB-backed)', () => {
 
   afterEach(() => {
     setAuth(null)
+    resetPredictionGuardState()
   })
 
   it('requires login, enforces rate limit and streaming body limit, and publishes immediately', async () => {
@@ -675,5 +677,256 @@ describe('Market API integration (DB-backed)', () => {
       { params: Promise.resolve({ id: item.id }) },
     )
     expect(afterDel.status).toBe(404)
+  })
+
+  it('escapes %, _, and \\ literally in search q', async () => {
+    const names = ['plain alpha', '100% pct', 'under_score', 'back\\slash']
+    for (let i = 0; i < names.length; i++) {
+      const res = await postItem(
+        makeRequest('http://localhost/api/market/items', {
+          method: 'POST',
+          token: ownerToken,
+          body: JSON.stringify({
+            kind: 'theme',
+            name: names[i],
+            content: sampleTheme(`esc-${i}`),
+          }),
+        }),
+      )
+      expect(res.status).toBe(201)
+    }
+
+    const pctRes = await listItems(
+      makeRequest('http://localhost/api/market/items?kind=theme&q=%25', {
+        headers: { 'x-real-ip': '203.0.113.201' },
+      }),
+    )
+    expect(((await pctRes.json()) as { items: Array<{ name: string }> }).items.map((x) => x.name)).toEqual([
+      '100% pct',
+    ])
+
+    const underRes = await listItems(
+      makeRequest('http://localhost/api/market/items?kind=theme&q=_', {
+        headers: { 'x-real-ip': '203.0.113.201' },
+      }),
+    )
+    expect(((await underRes.json()) as { items: Array<{ name: string }> }).items.map((x) => x.name)).toEqual([
+      'under_score',
+    ])
+
+    const slashRes = await listItems(
+      makeRequest('http://localhost/api/market/items?kind=theme&q=%5C', {
+        headers: { 'x-real-ip': '203.0.113.201' },
+      }),
+    )
+    expect(((await slashRes.json()) as { items: Array<{ name: string }> }).items.map((x) => x.name)).toEqual([
+      'back\\slash',
+    ])
+  })
+
+  it('deduplicates open reports per reporter, caps at 20 per item, and returns bounded reports + count to admin', async () => {
+    const createRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'theme',
+          name: '举报上限测试',
+          content: sampleTheme('repcap'),
+        }),
+      }),
+    )
+    expect(createRes.status).toBe(201)
+    const { item } = await createRes.json()
+
+    // Same anonymous IP reporting twice writes only 1 row.
+    for (let i = 0; i < 2; i++) {
+      const r = await reportItem(
+        makeRequest(`http://localhost/api/market/items/${item.id}/report`, {
+          method: 'POST',
+          headers: { 'x-real-ip': '198.51.100.1' },
+          body: JSON.stringify({ reason: 'spam', detail: `dup ${i}` }),
+        }),
+        { params: Promise.resolve({ id: item.id }) },
+      )
+      expect(r.status).toBe(204)
+    }
+    expect(await prisma.marketReport.count({ where: { itemId: item.id, handled: false } })).toBe(1)
+
+    // Same logged-in user reporting twice writes only 1 additional row.
+    for (let i = 0; i < 2; i++) {
+      const r = await reportItem(
+        makeRequest(`http://localhost/api/market/items/${item.id}/report`, {
+          method: 'POST',
+          token: otherToken,
+          headers: { 'x-real-ip': `198.51.100.${50 + i}` },
+          body: JSON.stringify({ reason: 'other' }),
+        }),
+        { params: Promise.resolve({ id: item.id }) },
+      )
+      expect(r.status).toBe(204)
+    }
+    expect(await prisma.marketReport.count({ where: { itemId: item.id, handled: false } })).toBe(2)
+
+    // 25 more distinct IPs -> all return 204, total open reports capped at 20.
+    for (let i = 2; i <= 26; i++) {
+      const r = await reportItem(
+        makeRequest(`http://localhost/api/market/items/${item.id}/report`, {
+          method: 'POST',
+          headers: { 'x-real-ip': `198.51.100.${i}` },
+          body: JSON.stringify({ reason: 'spam' }),
+        }),
+        { params: Promise.resolve({ id: item.id }) },
+      )
+      expect(r.status).toBe(204)
+    }
+    expect(await prisma.marketReport.count({ where: { itemId: item.id, handled: false } })).toBe(20)
+
+    // Admin sees <= 20 reports plus openReportCount.
+    const admRes = await adminList(
+      makeRequest('http://localhost/api/admin/market?filter=reported', { token: adminToken }),
+    )
+    expect(admRes.status).toBe(200)
+    const admBody = await admRes.json()
+    expect(admBody.items[0].reports).toHaveLength(20)
+    expect(admBody.items[0].openReportCount).toBe(20)
+  })
+
+  it('rate-limits public reads in memory per IP and returns Cache-Control: no-store on admin 401/403', async () => {
+    // Admin 401 and 403 must include Cache-Control: no-store.
+    const adminUnauth = await adminList(makeRequest('http://localhost/api/admin/market'))
+    expect(adminUnauth.status).toBe(401)
+    expect(adminUnauth.headers.get('cache-control')).toContain('no-store')
+
+    const adminForbidden = await adminList(
+      makeRequest('http://localhost/api/admin/market', { token: otherToken }),
+    )
+    expect(adminForbidden.status).toBe(403)
+    expect(adminForbidden.headers.get('cache-control')).toContain('no-store')
+
+    // Public read rate limit: 120/min per IP -> 121st gets 429 + Retry-After, no DB bucket row written.
+    const burstIp = '203.0.113.250'
+    for (let i = 0; i < 120; i++) {
+      const res = await listItems(
+        makeRequest('http://localhost/api/market/items?kind=theme', {
+          headers: { 'x-real-ip': burstIp },
+        }),
+      )
+      expect(res.status).toBe(200)
+      expect(res.headers.get('cache-control')).toBe('public, max-age=60')
+    }
+    const limited = await listItems(
+      makeRequest('http://localhost/api/market/items?kind=theme', {
+        headers: { 'x-real-ip': burstIp },
+      }),
+    )
+    expect(limited.status).toBe(429)
+    expect((await limited.json()).code).toBe('rate_limited')
+    expect(Number(limited.headers.get('retry-after'))).toBeGreaterThanOrEqual(1)
+    expect(await prisma.rateLimitBucket.count()).toBe(0)
+  })
+
+  it('prevents deleting a HIDDEN item to republish it and excludes HIDDEN items from the 30-item limit', async () => {
+    // Seed 29 PUBLISHED + 1 HIDDEN item for owner.
+    const hiddenContent = sampleTheme('hidden-one')
+    const createdHidden = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'theme',
+          name: '被隐藏主题',
+          content: hiddenContent,
+        }),
+      }),
+    )
+    expect(createdHidden.status).toBe(201)
+    const { item: hiddenItem } = await createdHidden.json()
+
+    const hideRes = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${hiddenItem.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'hide', note: '违规内容' }),
+      }),
+      { params: Promise.resolve({ id: hiddenItem.id }) },
+    )
+    expect(hideRes.status).toBe(200)
+
+    // Owner cannot DELETE a HIDDEN item -> 403 forbidden.
+    const delHidden = await deleteItem(
+      makeRequest(`http://localhost/api/market/items/${hiddenItem.id}`, {
+        method: 'DELETE',
+        token: ownerToken,
+      }),
+      { params: Promise.resolve({ id: hiddenItem.id }) },
+    )
+    expect(delHidden.status).toBe(403)
+    expect((await delHidden.json()).code).toBe('forbidden')
+
+    // Re-uploading the identical content returns 200 with HIDDEN (never republished).
+    const reupload = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'theme',
+          name: '被隐藏主题',
+          content: hiddenContent,
+        }),
+      }),
+    )
+    expect(reupload.status).toBe(200)
+    expect((await reupload.json()).item.status).toBe('HIDDEN')
+
+    // Seed 29 PUBLISHED items; the 1 HIDDEN item does NOT count against the 30 limit.
+    const baseTime = new Date('2026-12-28T01:00:00.000Z')
+    await prisma.marketItem.createMany({
+      data: Array.from({ length: MARKET_ITEM_LIMIT - 1 }, (_, i) => {
+        const content = sampleTheme(`pub-${i}`)
+        return {
+          id: `pub_item_${String(i).padStart(2, '0')}`,
+          userId: owner.id,
+          kind: 'theme' as const,
+          name: `Published ${i}`,
+          description: '',
+          formatVersion: 3,
+          content,
+          contentHash: createHash('sha256').update(content).digest('hex'),
+          contentBytes: Buffer.byteLength(content, 'utf8'),
+          status: 'PUBLISHED' as const,
+          publishedAt: new Date(baseTime.getTime() + i * 1000),
+        }
+      }),
+    })
+
+    // 30th PUBLISHED upload succeeds (201) despite the 1 HIDDEN row.
+    const thirtieth = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'theme',
+          name: '第30个已发布',
+          content: sampleTheme('pub-30th'),
+        }),
+      }),
+    )
+    expect(thirtieth.status).toBe(201)
+
+    // 31st PUBLISHED upload fails with 409 limit_reached.
+    const thirtyFirst = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'theme',
+          name: '第31个超限',
+          content: sampleTheme('pub-31st'),
+        }),
+      }),
+    )
+    expect(thirtyFirst.status).toBe(409)
+    expect((await thirtyFirst.json()).code).toBe('limit_reached')
   })
 })

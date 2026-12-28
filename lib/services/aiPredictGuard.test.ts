@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { extractClientIp } from './aiPredictGuard'
+import {
+  checkIpSlidingWindowLimit,
+  extractClientIp,
+  resetPredictionGuardState,
+} from './aiPredictGuard'
 
 describe('extractClientIp', () => {
   afterEach(() => {
     vi.unstubAllEnvs()
+    resetPredictionGuardState()
   })
 
   it('ignores spoofed x-vercel-forwarded-for when not running on Vercel', () => {
@@ -48,5 +53,18 @@ describe('extractClientIp', () => {
 
     vi.stubEnv('TRUST_CLOUDFLARE_IP', '1')
     expect(extractClientIp(req)).toBe('198.51.100.9')
+  })
+
+  it('enforces per-namespace in-memory IP sliding window limits', () => {
+    const t0 = 1_700_000_000_000
+    expect(checkIpSlidingWindowLimit('ns', '203.0.113.1', { max: 2, windowMs: 60_000, now: t0 }).allowed).toBe(true)
+    expect(checkIpSlidingWindowLimit('ns', '203.0.113.1', { max: 2, windowMs: 60_000, now: t0 + 100 }).allowed).toBe(true)
+    const blocked = checkIpSlidingWindowLimit('ns', '203.0.113.1', { max: 2, windowMs: 60_000, now: t0 + 200 })
+    expect(blocked.allowed).toBe(false)
+    expect(blocked.retryAfterSec).toBe(60)
+    // Different IP is unaffected.
+    expect(checkIpSlidingWindowLimit('ns', '203.0.113.2', { max: 2, windowMs: 60_000, now: t0 + 200 }).allowed).toBe(true)
+    // After window elapses, IP is allowed again.
+    expect(checkIpSlidingWindowLimit('ns', '203.0.113.1', { max: 2, windowMs: 60_000, now: t0 + 60_001 }).allowed).toBe(true)
   })
 })
