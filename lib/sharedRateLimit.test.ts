@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { consumeRateLimit, peekRateLimit, resetRateLimit } from './sharedRateLimit'
+import { consumeRateLimit, decrementRateLimit, peekRateLimit, resetRateLimit } from './sharedRateLimit'
 
 const { queryRaw, executeRaw } = vi.hoisted(() => ({
   queryRaw: vi.fn(),
@@ -70,6 +70,23 @@ describe('shared rate limit', () => {
     expect(boundKey).toBe(key)
   })
 
+  it('decrements only the matching windowStart when provided', async () => {
+    await expect(decrementRateLimit(key)).resolves.toBeUndefined()
+    const [plainSql, plainKey] = executeRaw.mock.calls[0]
+    expect(plainSql.join('?').trim().replace(/\s+/g, ' ')).toBe(
+      'UPDATE "rate_limit_buckets" SET "count" = GREATEST(0, "count" - 1) WHERE "key" = ? AND "count" > 0',
+    )
+    expect(plainKey).toBe(key)
+
+    await expect(decrementRateLimit(key, { windowStart })).resolves.toBeUndefined()
+    const [windowedSql, windowedKey, boundWindowStart] = executeRaw.mock.calls[1]
+    expect(windowedSql.join('?').trim().replace(/\s+/g, ' ')).toBe(
+      'UPDATE "rate_limit_buckets" SET "count" = GREATEST(0, "count" - 1) WHERE "key" = ? AND "count" > 0 AND "windowStart" = ?',
+    )
+    expect(windowedKey).toBe(key)
+    expect(boundWindowStart).toEqual(windowStart)
+  })
+
   it('runs cleanup without waiting for it and ignores its failure', async () => {
     vi.mocked(Math.random).mockReturnValue(0)
     queryRaw.mockResolvedValue([{ count: 1, windowStart }])
@@ -77,7 +94,9 @@ describe('shared rate limit', () => {
     executeRaw.mockReturnValue(new Promise((_, reject) => { rejectCleanup = reject }))
 
     await expect(consumeRateLimit(key, opts)).resolves.toEqual({ allowed: true, count: 1, retryAfterMs: 0 })
-    expect(executeRaw.mock.calls[0][0].join('')).toContain('now() - interval \'2 days\'')
+    const cleanupSql = executeRaw.mock.calls[0][0].join('').replace(/\s+/g, ' ').trim()
+    expect(cleanupSql).toContain('now() - interval \'2 days\'')
+    expect(cleanupSql).toContain('FOR UPDATE SKIP LOCKED')
     rejectCleanup(new Error('cleanup failed'))
     executeRaw.mockImplementationOnce(() => { throw new Error('cleanup failed synchronously') })
     await expect(consumeRateLimit(key, opts)).resolves.toMatchObject({ allowed: true })

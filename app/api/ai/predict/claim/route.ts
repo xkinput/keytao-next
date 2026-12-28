@@ -4,6 +4,7 @@ import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody
 import { claimAiPredictionQuota } from '@/lib/services/aiEntitlement'
 import type { PredictionItem } from '@/lib/services/aiPredict'
 import { openPredictionClaim } from '@/lib/services/aiPredictClaim'
+import { releaseAiUnchargedCall } from '@/lib/services/aiUnchargedLimit'
 import {
   checkPreAuthIpGuard,
   extractClientIp,
@@ -33,7 +34,7 @@ function hasJsonContentType(request: Request): boolean {
 
 export async function POST(request: Request) {
   const started = performance.now()
-  let authEnded: number | undefined
+  const stages: { authEnded?: number } = {}
 
   function respond(
     body: { error: string; code?: string; resetAt?: Date; canClaimTrial?: boolean; items?: PredictionItem[] } | { items: PredictionItem[] },
@@ -42,7 +43,7 @@ export async function POST(request: Request) {
   ) {
     const finished = performance.now()
     const timings = [
-      `auth;dur=${((authEnded ?? finished) - started).toFixed(2)}`,
+      `auth;dur=${((stages.authEnded ?? finished) - started).toFixed(2)}`,
       `total;dur=${(finished - started).toFixed(2)}`,
     ]
     const headers = new Headers({
@@ -81,7 +82,7 @@ export async function POST(request: Request) {
     }
     return respond({ error: '认证失败，请稍后重试', items: [] }, 500)
   }
-  authEnded = performance.now()
+  stages.authEnded = performance.now()
   if (!session) {
     recordAuthFailure(clientIp)
     return respond({ error: '未登录', items: [] }, 401)
@@ -132,6 +133,11 @@ export async function POST(request: Request) {
     )
   }
 
-  scheduleBackground(() => decrementRateLimit(`ai:predict:unclaimed:${session.id}`))
+  scheduleBackground(() => Promise.all([
+    decrementRateLimit(`ai:predict:unclaimed:${session.id}`),
+    ...(opened.windowStart
+      ? [releaseAiUnchargedCall(session.id, 'predict', opened.windowStart, opened.globalWindowStart)]
+      : []),
+  ]))
   return respond({ items: opened.items })
 }

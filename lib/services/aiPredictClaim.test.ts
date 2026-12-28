@@ -17,6 +17,31 @@ describe('aiPredictClaim', () => {
     expect(opened).toEqual({ jti: 'claim-nonce-1234', items })
   })
 
+  it('preserves an optional uncharged windowStart across seal and open', () => {
+    const now = 1_700_000_000_000
+    const windowStart = new Date('2026-12-27T16:00:00.000Z')
+    const token = sealPredictionClaim({ userId: 42, jti: 'claim-nonce-window', items, nowMs: now, windowStart })
+
+    const opened = openPredictionClaim(token, 42, now + CLAIM_TOKEN_TTL_MS - 1)
+    expect(opened).toEqual({ jti: 'claim-nonce-window', items, windowStart })
+
+    const globalWindowStart = new Date('2026-12-28T16:00:00.000Z')
+    const splitToken = sealPredictionClaim({
+      userId: 42,
+      jti: 'claim-nonce-split',
+      items,
+      nowMs: now,
+      windowStart,
+      globalWindowStart,
+    })
+    expect(openPredictionClaim(splitToken, 42, now + CLAIM_TOKEN_TTL_MS - 1)).toEqual({
+      jti: 'claim-nonce-split',
+      items,
+      windowStart,
+      globalWindowStart,
+    })
+  })
+
   it('rejects expired, cross-user, tampered, and malformed claim tokens', () => {
     const now = 1_700_000_000_000
     const token = sealPredictionClaim({ userId: 42, jti: 'claim-nonce-5678', items, nowMs: now })

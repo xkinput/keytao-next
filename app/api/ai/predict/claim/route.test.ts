@@ -11,7 +11,10 @@ vi.mock('@/lib/auth', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/auth')>(),
   getSession,
 }))
-vi.mock('@/lib/services/aiEntitlement', () => ({ claimAiPredictionQuota }))
+vi.mock('@/lib/services/aiEntitlement', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/services/aiEntitlement')>(),
+  claimAiPredictionQuota,
+}))
 vi.mock('@/lib/sharedRateLimit', () => ({ decrementRateLimit }))
 
 let post: typeof import('./route').POST
@@ -92,5 +95,22 @@ describe('POST /api/ai/predict/claim', () => {
       resetAt: resetAt.toISOString(),
       items: [],
     })
+    expect(decrementRateLimit).not.toHaveBeenCalled()
+  })
+
+  it('releases user and global uncharged counters scoped to the prepare windowStart (including after midnight)', async () => {
+    const yesterdayWindowStart = new Date('2026-12-27T16:00:00.000Z')
+    const claimToken = sealPredictionClaim({
+      userId: 7,
+      jti: 'claim-jti-midnight',
+      items,
+      windowStart: yesterdayWindowStart,
+    })
+    const res = await post(makeRequest({ claimToken }))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ items })
+    expect(decrementRateLimit).toHaveBeenCalledWith('ai:predict:unclaimed:7')
+    expect(decrementRateLimit).toHaveBeenCalledWith('ai:predict:uncharged:7', { windowStart: yesterdayWindowStart })
+    expect(decrementRateLimit).toHaveBeenCalledWith('ai:predict:uncharged:global', { windowStart: yesterdayWindowStart })
   })
 })
