@@ -138,6 +138,23 @@ describe('aiUnchargedLimit', () => {
     expect(reservation?.windowStart).toEqual(day1Start)
     expect(reservation?.globalWindowStart).toEqual(day2Start)
 
+    // When site-wide cap is hit with split windows (user on Day 1, global on Day 2),
+    // 503 GLOBAL_BUDGET_EXCEEDED uses globalWindowStart (Day 3 midnight), not windowStart (Day 2 midnight).
+    const globalRejection = checkUnchargedReservation(
+      { ...reservation!, globalCount: reservation!.globalLimit + 1 },
+      3500,
+      beforeMidnight.getTime(),
+    )
+    expect(globalRejection).toEqual({
+      status: 503,
+      body: {
+        error: '今日全站 AI 调用已达到安全预算上限，请明日再试',
+        code: 'GLOBAL_BUDGET_EXCEEDED',
+        resetAt: new Date(day2Start.getTime() + 86_400_000),
+      },
+      retryAfterSec: 86_401,
+    })
+
     await releaseAiUnchargedCall(7, 'predict', reservation!.windowStart, reservation!.globalWindowStart)
     expect(executeRaw).toHaveBeenCalledTimes(2)
     expect(executeRaw).toHaveBeenNthCalledWith(1, expect.any(Array), userUnchargedKey('predict', 7), day1Start)

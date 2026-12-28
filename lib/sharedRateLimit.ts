@@ -32,7 +32,11 @@ export async function consumeRateLimit(key: string, opts: RateLimitOptions): Pro
   if (Math.random() < 0.01) {
     void Promise.resolve().then(() => prisma.$executeRaw`
       DELETE FROM "rate_limit_buckets"
-      WHERE "windowStart" < now() - interval '2 days'
+      WHERE "key" IN (
+        SELECT "key" FROM "rate_limit_buckets"
+        WHERE "windowStart" < now() - interval '2 days'
+        FOR UPDATE SKIP LOCKED
+      )
     `).catch(() => {})
   }
 

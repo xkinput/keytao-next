@@ -94,7 +94,9 @@ describe('shared rate limit', () => {
     executeRaw.mockReturnValue(new Promise((_, reject) => { rejectCleanup = reject }))
 
     await expect(consumeRateLimit(key, opts)).resolves.toEqual({ allowed: true, count: 1, retryAfterMs: 0 })
-    expect(executeRaw.mock.calls[0][0].join('')).toContain('now() - interval \'2 days\'')
+    const cleanupSql = executeRaw.mock.calls[0][0].join('').replace(/\s+/g, ' ').trim()
+    expect(cleanupSql).toContain('now() - interval \'2 days\'')
+    expect(cleanupSql).toContain('FOR UPDATE SKIP LOCKED')
     rejectCleanup(new Error('cleanup failed'))
     executeRaw.mockImplementationOnce(() => { throw new Error('cleanup failed synchronously') })
     await expect(consumeRateLimit(key, opts)).resolves.toMatchObject({ allowed: true })
