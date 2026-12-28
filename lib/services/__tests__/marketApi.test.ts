@@ -742,6 +742,7 @@ describe('Market API integration (DB-backed)', () => {
     const { item } = await createRes.json()
 
     // Unauthenticated report with no client IP returns 204 and writes nothing.
+    const bucketsBefore = await prisma.rateLimitBucket.count()
     const noIpReport = await reportItem(
       makeRequest(`http://localhost/api/market/items/${item.id}/report`, {
         method: 'POST',
@@ -751,7 +752,7 @@ describe('Market API integration (DB-backed)', () => {
     )
     expect(noIpReport.status).toBe(204)
     expect(await prisma.marketReport.count({ where: { itemId: item.id } })).toBe(0)
-    expect(await prisma.rateLimitBucket.count()).toBe(0)
+    expect(await prisma.rateLimitBucket.count()).toBe(bucketsBefore)
 
     // Same anonymous IP reporting twice writes only 1 row.
     for (let i = 0; i < 2; i++) {
