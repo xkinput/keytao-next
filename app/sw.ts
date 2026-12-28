@@ -68,6 +68,7 @@ const securityBypassRules: RuntimeCaching[] = [
       || url.pathname.startsWith('/api/ai/')
       || url.pathname.startsWith('/api/admin/')
       || url.pathname.startsWith('/api/market/')
+      || url.pathname.startsWith('/api/install/')
     ),
     handler: new NetworkOnly(),
   },

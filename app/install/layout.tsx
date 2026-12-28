@@ -3,11 +3,11 @@ import type { Metadata } from 'next'
 export const metadata: Metadata = {
   title: '下载与安装 KeyTao 输入法',
   description:
-    '下载 KeyTao 原生全平台输入法（macOS / Windows / Linux / Android / iOS），浏览界面截图与特性，并获取最新版 KeyTao Rime 方案包。',
+    '下载开源输入法 KeyTao，支持 macOS、Windows、Linux、Android 和 iOS。内置全拼、双拼和键道等输入方案，可边改边看调主题与键盘布局，并附带 KeyTao Rime 方案包。',
   openGraph: {
     title: '下载与安装 KeyTao 输入法',
     description:
-      '全平台开源输入法 KeyTao 客户端下载、真实桌面与移动端界面展示，以及 KeyTao Rime 通用方案包直链下载。',
+      '支持五个系统的开源输入法 KeyTao，内置多种拼音与音形方案、四十多套可改主题与按键特效，同时提供 KeyTao Rime 方案包下载。',
   },
 }
 

@@ -1,13 +1,13 @@
 'use client'
 
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
+import useSWR from 'swr'
 import {
   IconArrowDown,
-  IconBolt,
   IconBrandAndroid,
   IconBrandApple,
-  IconBrandGithub,
+  IconBrandGithubFilled,
   IconBrandWindows,
   IconCheck,
   IconCopy,
@@ -18,17 +18,19 @@ import {
   IconSparkles,
   IconTerminal2,
 } from '@tabler/icons-react'
-import type {
-  AppArchId,
-  AppInstallerVariant,
-  AppPlatformId,
-  AppReleaseChannel,
-  AppReleasesSummary,
+import {
+  shouldShowV4DirectUpgradeNote,
+  type AppArchId,
+  type AppInstallerVariant,
+  type AppPlatformId,
+  type AppReleaseChannel,
+  type AppReleasesSummary,
 } from '@/lib/appReleases'
 import LinuxGuide from './LinuxGuide'
 import { InstallShowcase } from './InstallShowcase'
 
-const APP_RELEASES_URL = 'https://github.com/xkinput/keytao-app/releases'
+const APP_GITHUB_URL = 'https://github.com/xkinput/keytao-app'
+const APP_RELEASES_URL = `${APP_GITHUB_URL}/releases`
 const IOS_INSTALL_DOC_URL = 'https://github.com/xkinput/keytao-app/blob/main/docs/ios-install.md'
 const SCHEME_GITHUB_RELEASES_URL = 'https://github.com/xkinput/KeyTao/releases/latest'
 const SCHEME_GITEE_RELEASES_URL = 'https://gitee.com/xkinput/KeyTao/releases'
@@ -38,6 +40,7 @@ type OSType = PlatformId | 'unknown'
 
 interface PlatformRelease {
   version: string
+  publishedAt?: string | null
   downloadUrl?: string | null
   downloadUrls: Record<string, string>
   size?: number | null
@@ -148,6 +151,21 @@ function formatPublishDate(iso?: string | null): string | null {
   return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' }).format(parsed)
 }
 
+function formatPublishDateTime(iso?: string | null): string | null {
+  if (!iso) return null
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return null
+  return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(parsed)
+}
+
+async function fetchInstallJson<T>(url: string): Promise<T> {
+  const res = await fetch(url)
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`)
+  }
+  return (await res.json()) as T
+}
+
 function pickPrimaryVariant(
   variants: readonly AppInstallerVariant[],
   archHint: AppArchId | null
@@ -177,11 +195,21 @@ export default function InstallPage() {
   const detectedArch = highEntropyArch ?? syncArch
   const [manualPlatform, setManualPlatform] = useState<PlatformId | null>(null)
   const [manualChannel, setManualChannel] = useState<AppReleaseChannel | null>(null)
-  const [appReleases, setAppReleases] = useState<AppReleasesSummary | null>(null)
-  const [loadingAppReleases, setLoadingAppReleases] = useState(true)
-  const [releaseInfo, setReleaseInfo] = useState<ReleaseInfo | null>(null)
-  const [loadingRelease, setLoadingRelease] = useState(true)
+  const [linuxGuideOpen, setLinuxGuideOpen] = useState<boolean | null>(null)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const channelRefs = useRef<Record<string, HTMLButtonElement | null>>({})
+  const platformRefs = useRef<Record<string, HTMLButtonElement | null>>({})
+
+  const { data: appReleasesData, isLoading: loadingAppReleases } = useSWR<AppReleasesSummary>(
+    '/api/install/app-release',
+    fetchInstallJson
+  )
+  const { data: releaseInfoData, isLoading: loadingRelease } = useSWR<ReleaseInfo>(
+    '/api/install/latest-release',
+    fetchInstallJson
+  )
+  const appReleases = appReleasesData ?? null
+  const releaseInfo = releaseInfoData ?? null
 
   const selectedPlatformId: PlatformId =
     manualPlatform ?? (detectedOS === 'unknown' ? 'macos' : detectedOS)
@@ -216,35 +244,30 @@ export default function InstallPage() {
     }
   }, [])
 
-  useEffect(() => {
-    let active = true
-    fetch('/api/install/app-release')
-      .then(res => (res.ok ? res.json() : null))
-      .then((data: AppReleasesSummary | null) => {
-        if (active && data) setAppReleases(data)
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoadingAppReleases(false)
-      })
-
-    fetch('/api/install/latest-release')
-      .then(res => (res.ok ? res.json() : null))
-      .then((data: ReleaseInfo | null) => {
-        if (active && data) setReleaseInfo(data)
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoadingRelease(false)
-      })
-
-    return () => {
-      active = false
-    }
-  }, [])
-
   const hasStableApp = Boolean(appReleases?.stable)
   const hasAlphaApp = Boolean(appReleases?.alpha)
+  const showV4DirectUpgradeNote = shouldShowV4DirectUpgradeNote(appReleases)
+  const isLinuxGuideOpen = linuxGuideOpen ?? (detectedOS === 'linux' || selectedPlatformId === 'linux')
+
+  function handleRadioArrow<T extends string>(
+    e: React.KeyboardEvent,
+    items: readonly T[],
+    currentIndex: number,
+    select: (next: T) => void,
+    refs: React.MutableRefObject<Record<string, HTMLButtonElement | null>>
+  ) {
+    let nextIdx: number | null = null
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (currentIndex + 1) % items.length
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (currentIndex - 1 + items.length) % items.length
+    else if (e.key === 'Home') nextIdx = 0
+    else if (e.key === 'End') nextIdx = items.length - 1
+    if (nextIdx !== null) {
+      e.preventDefault()
+      const next = items[nextIdx]
+      select(next)
+      refs.current[next]?.focus()
+    }
+  }
   const showChannelToggle =
     hasStableApp &&
     hasAlphaApp &&
@@ -263,6 +286,9 @@ export default function InstallPage() {
   const platformVariants = activeAppRelease?.platforms[selectedPlatform.id] ?? []
   const archForPlatform = selectedPlatform.id === detectedOS ? detectedArch : null
   const primaryVariant = pickPrimaryVariant(platformVariants, archForPlatform)
+  const otherVariants = primaryVariant
+    ? platformVariants.filter(v => v.id !== primaryVariant.id)
+    : platformVariants
   const appPublishedText = formatPublishDate(activeAppRelease?.publishedAt)
 
   const cdnSchemeUrl = releaseInfo?.cdn?.downloadUrl || null
@@ -278,19 +304,37 @@ export default function InstallPage() {
     ? `/api/install/download?url=${encodeURIComponent(githubDirectUrl)}`
     : SCHEME_GITHUB_RELEASES_URL
 
-  const latestVersion =
-    releaseInfo?.cdn?.version ||
-    releaseInfo?.github?.version ||
-    releaseInfo?.gitee?.version ||
-    releaseInfo?.version ||
-    ''
-  const publishedText = releaseInfo?.publishedAt
-    ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(
-        new Date(releaseInfo.publishedAt)
-      )
-    : null
+  const primaryScheme =
+    cdnSchemeUrl && releaseInfo?.cdn
+      ? {
+          href: cdnSchemeUrl,
+          copyUrl: cdnSchemeUrl,
+          version: releaseInfo.cdn.version,
+          publishedAt: releaseInfo.cdn.publishedAt ?? null,
+          size: releaseInfo.cdn.size ?? null,
+        }
+      : giteeDirectUrl && releaseInfo?.gitee
+        ? {
+            href: giteeDownloadHref,
+            copyUrl: giteeDirectUrl,
+            version: releaseInfo.gitee.version,
+            publishedAt: releaseInfo.gitee.publishedAt ?? null,
+            size: releaseInfo.gitee.size ?? null,
+          }
+        : githubDirectUrl && releaseInfo?.github
+          ? {
+              href: githubDownloadHref,
+              copyUrl: githubDirectUrl,
+              version: releaseInfo.github.version,
+              publishedAt: releaseInfo.github.publishedAt ?? null,
+              size: releaseInfo.github.size ?? null,
+            }
+          : null
 
-  const preferredSchemeCopyUrl = cdnSchemeUrl || giteeDirectUrl || githubDirectUrl
+  const primarySchemeVersion = primaryScheme?.version || ''
+  const primarySchemeSize = formatBytes(primaryScheme?.size)
+  const publishedText = formatPublishDateTime(primaryScheme?.publishedAt)
+  const preferredSchemeCopyUrl = primaryScheme?.copyUrl ?? null
 
   async function copyLink(key: string, value: string) {
     try {
@@ -310,12 +354,12 @@ export default function InstallPage() {
         {/* Compact Header */}
         <header className="flex flex-col gap-4 border-b border-default-200/70 pb-5 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-2xl space-y-2">
-            <div className="page-kicker">KEYTAO 输入法 · 开源全平台客户端</div>
+            <div className="page-kicker">KEYTAO 输入法 · 开源跨平台客户端</div>
             <h1 className="text-balance text-2xl font-bold tracking-tight text-foreground sm:text-3xl lg:text-[2.1rem]">
               下载 KeyTao 输入法
             </h1>
             <p className="text-sm leading-relaxed text-default-600">
-              原生支持 macOS、Windows、Linux、Android 与 iOS。内置 Rime + ime-jd 双引擎、34 款日夜主题、可定制键盘系统与 AI 助手。
+              支持 macOS、Windows、Linux、Android 和 iOS，五个系统用同一个 App。拼音、双拼、键道6 等方案可以直接下载，主题和键位都能自己改。
             </p>
           </div>
 
@@ -339,8 +383,17 @@ export default function InstallPage() {
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-primary/30 bg-primary/10 px-3.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/16 active:scale-[0.98]"
             >
               <IconSparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              探索 KeyTao AI
+              了解 KeyTao AI
             </Link>
+            <a
+              href={APP_GITHUB_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-default-200 bg-content1 px-3.5 text-xs font-medium text-foreground transition-colors hover:border-default-400 hover:bg-content2 active:scale-[0.98]"
+            >
+              <IconBrandGithubFilled className="h-3.5 w-3.5" aria-hidden="true" />
+              App GitHub
+            </a>
           </div>
         </header>
 
@@ -353,7 +406,8 @@ export default function InstallPage() {
             {/* Linux Enablement Guide (Collapsible; auto-open on Linux) */}
             <section id="linux-guide" aria-labelledby="linux-guide-heading">
               <details
-                open={detectedOS === 'linux' || selectedPlatformId === 'linux'}
+                open={isLinuxGuideOpen}
+                onToggle={e => setLinuxGuideOpen(e.currentTarget.open)}
                 className="surface-panel group rounded-2xl p-5"
               >
                 <summary
@@ -387,9 +441,7 @@ export default function InstallPage() {
                   <div>
                     <h2 className="text-base font-bold text-foreground">选择您的系统平台</h2>
                     <p className="mt-0.5 text-[11px] text-default-500">
-                      {appReleases?.source === 'cdn'
-                        ? 'Cloudflare CDN 全球直连加速 · SHA-256 完整性校验'
-                        : '原生客户端开箱即用 · 支持 CDN 直连与 GitHub 备用'}
+                      原生客户端开箱即用 · 按系统自动匹配安装包
                     </p>
                   </div>
 
@@ -408,37 +460,43 @@ export default function InstallPage() {
                     className="grid grid-cols-2 gap-1 rounded-xl border border-default-200/80 bg-background/70 p-1"
                   >
                     <button
+                      ref={el => { channelRefs.current.stable = el }}
                       type="button"
                       role="radio"
                       aria-checked={activeChannel === 'stable'}
+                      tabIndex={activeChannel === 'stable' ? 0 : -1}
+                      onKeyDown={e => handleRadioArrow(e, ['stable', 'alpha'], 0, setManualChannel, channelRefs)}
                       onClick={() => setManualChannel('stable')}
-                      className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all ${
+                      className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-all ${
                         activeChannel === 'stable'
                           ? 'bg-primary text-primary-foreground shadow-xs'
                           : 'text-default-600 hover:text-foreground'
                       }`}
                     >
-                      <span>正式版</span>
+                      <span className="shrink-0">正式版</span>
                       {appReleases?.stable && (
-                        <span className="font-mono text-[10px] opacity-85">
+                        <span className="truncate font-mono text-[10px] opacity-85">
                           {appReleases.stable.tag}
                         </span>
                       )}
                     </button>
                     <button
+                      ref={el => { channelRefs.current.alpha = el }}
                       type="button"
                       role="radio"
                       aria-checked={activeChannel === 'alpha'}
+                      tabIndex={activeChannel === 'alpha' ? 0 : -1}
+                      onKeyDown={e => handleRadioArrow(e, ['stable', 'alpha'], 1, setManualChannel, channelRefs)}
                       onClick={() => setManualChannel('alpha')}
-                      className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all ${
+                      className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-all ${
                         activeChannel === 'alpha'
                           ? 'bg-primary text-primary-foreground shadow-xs'
                           : 'text-default-600 hover:text-foreground'
                       }`}
                     >
-                      <span>预览版 Alpha</span>
+                      <span className="shrink-0">测试版</span>
                       {appReleases?.alpha && (
-                        <span className="font-mono text-[10px] opacity-85">
+                        <span className="truncate font-mono text-[10px] opacity-85">
                           {appReleases.alpha.tag}
                         </span>
                       )}
@@ -452,16 +510,27 @@ export default function InstallPage() {
                   aria-label="系统平台列表"
                   className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-2"
                 >
-                  {PLATFORMS.map(item => {
+                  {PLATFORMS.map((item, idx) => {
                     const Icon = item.icon
                     const isSelected = item.id === selectedPlatformId
                     const isDetected = item.id === detectedOS
                     return (
                       <button
                         key={item.id}
+                        ref={el => { platformRefs.current[item.id] = el }}
                         type="button"
                         role="radio"
                         aria-checked={isSelected}
+                        tabIndex={isSelected ? 0 : -1}
+                        onKeyDown={e =>
+                          handleRadioArrow(
+                            e,
+                            PLATFORMS.map(p => p.id),
+                            idx,
+                            setManualPlatform,
+                            platformRefs
+                          )
+                        }
                         onClick={() => setManualPlatform(item.id)}
                         className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition-all ${
                           isSelected
@@ -504,7 +573,7 @@ export default function InstallPage() {
                           )}
                           {activeAppRelease?.prerelease && (
                             <span className="rounded-md bg-warning/15 px-1.5 py-0.5 text-[10px] font-semibold text-warning-700 dark:text-warning">
-                              预览版
+                              测试版
                             </span>
                           )}
                         </div>
@@ -524,19 +593,20 @@ export default function InstallPage() {
                     {selectedPlatform.tip}
                   </p>
 
+                  {showV4DirectUpgradeNote && (
+                    <p className="text-[11px] leading-relaxed text-default-500">
+                      4.0 可以直接覆盖安装，不用先卸载旧版本。
+                    </p>
+                  )}
+
                   {primaryVariant ? (
                     <a
                       href={primaryVariant.url}
-                      className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-primary px-3.5 py-2 text-center text-xs font-semibold text-primary-foreground shadow-sm transition-all hover:opacity-95 active:scale-[0.98] sm:text-sm"
+                      className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-primary px-3.5 text-center text-xs font-semibold text-primary-foreground shadow-sm transition-all hover:opacity-95 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm"
                     >
-                      {primaryVariant.source === 'cdn' ? (
-                        <IconBolt className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      ) : (
-                        <IconDownload className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      )}
+                      <IconDownload className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span className="truncate">
-                        {primaryVariant.source === 'cdn' ? 'CDN 直连下载' : '直接下载'} ·{' '}
-                        {primaryVariant.shortLabel}
+                        下载 · {primaryVariant.shortLabel}
                       </span>
                       {formatBytes(primaryVariant.size) && (
                         <span className="shrink-0 rounded-md bg-primary-foreground/18 px-1.5 py-0.5 font-mono text-[10.5px] font-medium">
@@ -549,36 +619,35 @@ export default function InstallPage() {
                       href={activeAppRelease?.releaseUrl || APP_RELEASES_URL}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm transition-all hover:opacity-95 active:scale-[0.98]"
+                      className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-primary px-3.5 text-center text-xs font-semibold text-primary-foreground shadow-sm transition-all hover:opacity-95 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm"
                     >
-                      <IconDownload className="h-4 w-4" aria-hidden="true" />
-                      {loadingAppReleases
-                        ? `正在获取 ${selectedPlatform.name} 安装包…`
-                        : `前往下载 ${selectedPlatform.name} 客户端`}
-                      <IconExternalLink className="h-3.5 w-3.5 opacity-80" aria-hidden="true" />
+                      <IconDownload className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        {loadingAppReleases
+                          ? `正在获取 ${selectedPlatform.name} 安装包…`
+                          : `前往下载 ${selectedPlatform.name} 客户端`}
+                      </span>
+                      {!loadingAppReleases && (
+                        <IconExternalLink className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                      )}
                     </a>
                   )}
 
-                  {/* Architecture / Package Format Direct Links when multiple variants exist */}
-                  {platformVariants.length > 1 && (
+                  {/* Other installer variants not on the main button */}
+                  {otherVariants.length > 0 && (
                     <div className="space-y-1.5 pt-0.5">
                       <div className="text-[11px] font-medium text-default-500">
-                        全部架构与安装包格式（直连下载）：
+                        其他安装包
                       </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {platformVariants.map(variant => {
-                          const isPrimary = primaryVariant?.id === variant.id
+                      <div className={otherVariants.length === 1 ? 'grid grid-cols-1 gap-1.5' : 'grid grid-cols-2 gap-1.5'}>
+                        {otherVariants.map(variant => {
                           const sizeLabel = formatBytes(variant.size)
                           return (
                             <a
                               key={variant.id}
                               href={variant.url}
-                              aria-label={`下载 ${selectedPlatform.name} ${variant.label} (${activeAppRelease?.tag ?? ''})`}
-                              className={`flex items-center justify-between gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
-                                isPrimary
-                                  ? 'border-primary/45 bg-primary/10 text-primary'
-                                  : 'border-default-200 bg-background text-default-700 hover:border-default-400 hover:bg-content2 hover:text-foreground'
-                              }`}
+                              aria-label={`下载 ${selectedPlatform.name} ${variant.label}${activeAppRelease?.tag ? ` (${activeAppRelease.tag})` : ''}`}
+                              className="flex min-h-8 items-center justify-between gap-1.5 rounded-lg border border-default-200 bg-background px-2.5 py-1.5 text-[11px] font-medium text-default-700 transition-colors hover:border-default-400 hover:bg-content2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                             >
                               <span className="truncate font-semibold">{variant.shortLabel}</span>
                               {sizeLabel && (
@@ -593,9 +662,10 @@ export default function InstallPage() {
                     </div>
                   )}
 
-                  {/* Fallback GitHub Releases + Copy Direct URL */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-default-200/70 pt-2.5 text-[11px] text-default-500">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {/* Alternatives + Copy Link */}
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-default-200/70 pt-2 text-[11px] text-default-500">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      <span className="text-default-400">备选</span>
                       <a
                         href={
                           primaryVariant?.fallbackUrl ||
@@ -604,19 +674,17 @@ export default function InstallPage() {
                         }
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-medium text-default-600 hover:text-primary hover:underline"
+                        className="inline-flex min-h-8 items-center rounded px-0.5 font-medium text-default-600 transition-colors hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-6"
                       >
-                        <IconBrandGithub className="h-3.5 w-3.5" aria-hidden="true" />
-                        GitHub 备用下载
+                        GitHub
                       </a>
                       <a
                         href={APP_RELEASES_URL}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-0.5 text-default-500 hover:text-primary hover:underline"
+                        className="inline-flex min-h-8 items-center rounded px-0.5 text-default-500 transition-colors hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-6"
                       >
                         历史版本
-                        <IconExternalLink className="h-3 w-3" aria-hidden="true" />
                       </a>
                     </div>
 
@@ -624,7 +692,7 @@ export default function InstallPage() {
                       <button
                         type="button"
                         onClick={() => copyLink('app-url', primaryVariant.url)}
-                        className="inline-flex items-center gap-1 rounded-md border border-default-200 bg-background px-2 py-0.5 text-[11px] font-medium text-default-700 hover:border-default-400 hover:text-foreground"
+                        className="inline-flex min-h-8 items-center gap-1 rounded-md border border-default-200 bg-background px-2 text-[11px] font-medium text-default-700 transition-colors hover:border-default-400 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-6"
                       >
                         {copiedKey === 'app-url' ? (
                           <>
@@ -634,7 +702,7 @@ export default function InstallPage() {
                         ) : (
                           <>
                             <IconCopy className="h-3 w-3" aria-hidden="true" />
-                            复制直链
+                            复制链接
                           </>
                         )}
                       </button>
@@ -648,7 +716,7 @@ export default function InstallPage() {
                           href={selectedPlatform.extraLink.href}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                          className="inline-flex min-h-8 items-center gap-1 rounded px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-6"
                         >
                           {selectedPlatform.extraLink.label}
                           <IconExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -656,7 +724,12 @@ export default function InstallPage() {
                       ) : (
                         <a
                           href={selectedPlatform.extraLink.href}
-                          className="text-xs font-medium text-primary hover:underline"
+                          onClick={() => {
+                            if (selectedPlatform.extraLink?.href === '#linux-guide') {
+                              setLinuxGuideOpen(true)
+                            }
+                          }}
+                          className="inline-flex min-h-8 items-center rounded px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-6"
                         >
                           {selectedPlatform.extraLink.label}
                         </a>
@@ -674,16 +747,16 @@ export default function InstallPage() {
               className="surface-panel shrink-0 space-y-3.5 rounded-2xl p-4 sm:p-5"
             >
               <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-h-6 flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <IconPackage className="h-4 w-4 text-primary" aria-hidden="true" />
                     <h2 id="rime-package-heading" className="text-sm font-bold text-foreground">
                       KeyTao Rime 方案包
                     </h2>
                   </div>
-                  {latestVersion && (
+                  {primarySchemeVersion && (
                     <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-primary">
-                      {latestVersion}
+                      {primarySchemeVersion}
                     </span>
                   )}
                 </div>
@@ -691,75 +764,68 @@ export default function InstallPage() {
                   需离线导入 KeyTao App 或在其他 Rime 引擎使用键道6词库时，可直接下载通用压缩包（
                   <code className="font-mono text-[11px] text-foreground">keytao-v*.zip</code>）。
                 </p>
-                {publishedText && (
-                  <p className="text-[11px] text-default-400">最近更新：{publishedText}</p>
-                )}
+                {publishedText ? (
+                  <p className="min-h-4 text-[11px] text-default-400">最近更新：{publishedText}</p>
+                ) : loadingRelease ? (
+                  <p className="min-h-4 text-[11px] text-default-400" aria-hidden="true">
+                    {'\u00A0'}
+                  </p>
+                ) : null}
               </div>
 
-              <div className="flex flex-col gap-2">
-                {cdnSchemeUrl && (
-                  <a
-                    href={cdnSchemeUrl}
-                    className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-primary px-3 text-xs font-semibold text-primary-foreground shadow-xs transition-opacity hover:opacity-95 active:scale-[0.98]"
-                  >
-                    <IconBolt className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      CDN 高速直连下载
-                      {releaseInfo?.cdn?.version ? ` (${releaseInfo.cdn.version})` : ''}
-                    </span>
-                    {formatBytes(releaseInfo?.cdn?.size) && (
-                      <span className="rounded bg-primary-foreground/18 px-1.5 py-0.5 font-mono text-[10px]">
-                        {formatBytes(releaseInfo?.cdn?.size)}
-                      </span>
-                    )}
-                  </a>
+              <a
+                href={loadingRelease ? SCHEME_GITHUB_RELEASES_URL : (primaryScheme?.href ?? SCHEME_GITHUB_RELEASES_URL)}
+                target={loadingRelease || !primaryScheme ? '_blank' : undefined}
+                rel={
+                  loadingRelease || !primaryScheme
+                    ? 'noopener noreferrer'
+                    : undefined
+                }
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-primary px-3.5 text-center text-xs font-semibold text-primary-foreground shadow-sm transition-all hover:opacity-95 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm"
+              >
+                <IconDownload className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {loadingRelease
+                    ? '正在获取方案包…'
+                    : !primaryScheme
+                      ? '前往下载方案包'
+                      : primarySchemeVersion
+                        ? `下载 ${primarySchemeVersion}`
+                        : '下载方案包'}
+                </span>
+                {!loadingRelease && primarySchemeSize && (
+                  <span className="shrink-0 rounded-md bg-primary-foreground/18 px-1.5 py-0.5 font-mono text-[10.5px] font-medium">
+                    {primarySchemeSize}
+                  </span>
                 )}
+                {!loadingRelease && !primaryScheme && (
+                  <IconExternalLink className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                )}
+              </a>
 
-                <a
-                  href={giteeDownloadHref}
-                  target={giteeDirectUrl ? undefined : '_blank'}
-                  rel={giteeDirectUrl ? undefined : 'noopener noreferrer'}
-                  className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-primary/12 px-3 text-xs font-semibold text-primary transition-colors hover:bg-primary/18 active:scale-[0.98]"
-                >
-                  <IconDownload className="h-3.5 w-3.5" aria-hidden="true" />
-                  {loadingRelease
-                    ? '获取 Gitee 镜像…'
-                    : `Gitee 镜像下载${releaseInfo?.gitee?.version ? ` (${releaseInfo.gitee.version})` : ''}`}
-                </a>
-                <a
-                  href={githubDownloadHref}
-                  target={githubDirectUrl ? undefined : '_blank'}
-                  rel={githubDirectUrl ? undefined : 'noopener noreferrer'}
-                  className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-default-200 bg-background px-3 text-xs font-semibold text-foreground transition-colors hover:border-default-400 hover:bg-content2 active:scale-[0.98]"
-                >
-                  <IconBrandGithub className="h-3.5 w-3.5" aria-hidden="true" />
-                  {loadingRelease
-                    ? '获取 GitHub 链接…'
-                    : `GitHub 下载${releaseInfo?.github?.version ? ` (${releaseInfo.github.version})` : ''}`}
-                </a>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-default-200/70 pt-3 text-[11px] text-default-600">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-default-200/70 pt-2 text-[11px] text-default-500">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                  <span className="text-default-400">备选</span>
                   <a
-                    href={SCHEME_GITHUB_RELEASES_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-0.5 text-primary hover:underline"
-                  >
-                    GitHub
-                    <IconExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
-                  <a
-                    href={SCHEME_GITEE_RELEASES_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                    href={giteeDownloadHref}
+                    target={giteeDirectUrl ? undefined : '_blank'}
+                    rel={giteeDirectUrl ? undefined : 'noopener noreferrer'}
+                    className="inline-flex min-h-8 items-center rounded px-0.5 font-medium text-default-600 transition-colors hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-6"
                   >
                     Gitee
-                    <IconExternalLink className="h-3 w-3" aria-hidden="true" />
                   </a>
-                  <a href="/api/install/ios-latest" className="text-primary hover:underline">
+                  <a
+                    href={githubDownloadHref}
+                    target={githubDirectUrl ? undefined : '_blank'}
+                    rel={githubDirectUrl ? undefined : 'noopener noreferrer'}
+                    className="inline-flex min-h-8 items-center rounded px-0.5 font-medium text-default-600 transition-colors hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-6"
+                  >
+                    GitHub
+                  </a>
+                  <a
+                    href="/api/install/ios-latest"
+                    className="inline-flex min-h-8 items-center rounded px-0.5 text-default-500 transition-colors hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-6"
+                  >
                     最新版直链
                   </a>
                 </div>
@@ -768,7 +834,7 @@ export default function InstallPage() {
                   <button
                     type="button"
                     onClick={() => copyLink('scheme-url', preferredSchemeCopyUrl)}
-                    className="inline-flex items-center gap-1 rounded-md border border-default-200 bg-background px-2 py-0.5 text-[11px] font-medium text-default-700 hover:border-default-400 hover:text-foreground"
+                    className="inline-flex min-h-8 items-center gap-1 rounded-md border border-default-200 bg-background px-2 text-[11px] font-medium text-default-700 transition-colors hover:border-default-400 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-6"
                   >
                     {copiedKey === 'scheme-url' ? (
                       <>
@@ -778,7 +844,7 @@ export default function InstallPage() {
                     ) : (
                       <>
                         <IconCopy className="h-3 w-3" aria-hidden="true" />
-                        复制直链
+                        复制链接
                       </>
                     )}
                   </button>

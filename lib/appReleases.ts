@@ -50,11 +50,49 @@ export interface CdnSchemeReleaseInfo {
 }
 
 export const DEFAULT_PUBLIC_CDN_BASE_URL = 'https://dl.keytao.rea.ink'
+const DEFAULT_PUBLIC_CDN_HOST = new URL(DEFAULT_PUBLIC_CDN_BASE_URL).hostname.toLowerCase()
+const TRUSTED_RELEASE_HOSTS = new Set(['github.com', 'gitee.com', DEFAULT_PUBLIC_CDN_HOST])
 const APP_GITHUB_REPO = 'xkinput/keytao-app'
 
 export function resolvePublicCdnBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   const raw = (env.CDN_PUBLIC_BASE_URL || env.NEXT_PUBLIC_CDN_BASE_URL || DEFAULT_PUBLIC_CDN_BASE_URL).trim()
   return raw.replace(/\/+$/, '') || DEFAULT_PUBLIC_CDN_BASE_URL
+}
+
+/**
+ * Allows only https URLs without credentials/ports on the configured CDN host,
+ * the default CDN host, github.com, or gitee.com. Anything else is treated as missing.
+ */
+export function sanitizeTrustedReleaseUrl(
+  raw: unknown,
+  cdnBaseUrl: string = resolvePublicCdnBaseUrl()
+): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    return null
+  }
+  let configuredCdnHost: string | null = null
+  try {
+    const cdnParsed = new URL(cdnBaseUrl)
+    if (cdnParsed.protocol === 'https:') {
+      configuredCdnHost = cdnParsed.hostname.toLowerCase()
+    }
+  } catch {
+    configuredCdnHost = null
+  }
+  const host = parsed.hostname.toLowerCase()
+  if (host === configuredCdnHost || TRUSTED_RELEASE_HOSTS.has(host)) {
+    return parsed.toString()
+  }
+  return null
 }
 
 interface ParsedSemver {
@@ -81,6 +119,16 @@ export function parseFlutterTag(tag: string): { version: string; prerelease: boo
       prerelease,
     },
   }
+}
+
+export function shouldShowV4DirectUpgradeNote(
+  summary: AppReleasesSummary | null | undefined
+): boolean {
+  const stable = summary?.stable
+  if (!stable || stable.prerelease) return false
+  const parsed = parseFlutterTag(stable.tag)
+  if (!parsed || parsed.prerelease) return false
+  return parsed.semver.major >= 4
 }
 
 export function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
@@ -330,6 +378,7 @@ function hasAnyPlatformAsset(platforms: Record<AppPlatformId, AppInstallerVarian
 
 interface CandidateRelease {
   parsed: NonNullable<ReturnType<typeof parseFlutterTag>>
+  prerelease: boolean
   release: AppChannelRelease
 }
 
@@ -341,19 +390,22 @@ function pickSummaryFromCandidates(
   if (candidates.length === 0) return null
 
   const sortedAll = [...candidates].sort((a, b) => compareSemver(b.parsed.semver, a.parsed.semver))
-  const bestStable = sortedAll.find(item => !item.parsed.prerelease)?.release ?? null
-  const bestOverall = sortedAll[0]
-  const bestPrerelease = sortedAll.find(item => item.parsed.prerelease)?.release ?? null
+  const bestStable = sortedAll.find(item => !item.prerelease) ?? null
+  const bestPrerelease = sortedAll.find(item => item.prerelease) ?? null
 
-  // Expose alpha whenever an alpha prerelease exists (preferring highest overall if it is a prerelease, else highest prerelease)
-  const alpha = bestOverall.parsed.prerelease ? bestOverall.release : bestPrerelease
-  const defaultChannel: AppReleaseChannel = bestStable ? 'stable' : 'alpha'
+  const alpha =
+    bestPrerelease &&
+    (!bestStable || compareSemver(bestPrerelease.parsed.semver, bestStable.parsed.semver) > 0)
+      ? bestPrerelease.release
+      : null
+  const stable = bestStable?.release ?? null
+  const defaultChannel: AppReleaseChannel = stable ? 'stable' : 'alpha'
 
   return {
     source,
     cdnBaseUrl,
     defaultChannel,
-    stable: bestStable,
+    stable,
     alpha,
   }
 }
@@ -371,50 +423,63 @@ export function buildSummaryFromCdnIndex(indexJson: unknown, cdnBaseUrl: string)
     if (typeof rel.runtime === 'string' && rel.runtime !== 'flutter') continue
     const parsed = parseFlutterTag(tag)
     if (!parsed) continue
+    const isPrerelease = parsed.prerelease || rel.prerelease === true
 
     const rawAssets: RawAssetInput[] = Array.isArray(rel.assets)
       ? rel.assets
           .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
-          .map(a => {
+          .flatMap(a => {
             const name = typeof a.name === 'string' ? a.name : ''
-            const fallbackUrl =
-              typeof a.fallbackUrl === 'string' && a.fallbackUrl
-                ? a.fallbackUrl
-                : `https://github.com/${APP_GITHUB_REPO}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`
-            const url =
-              typeof a.url === 'string' && a.url.startsWith('https://')
-                ? a.url
-                : `${cdnBaseUrl}/releases/app/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`
+            const explicitUrl = typeof a.url === 'string' && a.url.trim() ? a.url : null
+            const safeUrl = explicitUrl
+              ? sanitizeTrustedReleaseUrl(explicitUrl, cdnBaseUrl)
+              : sanitizeTrustedReleaseUrl(
+                  `${cdnBaseUrl}/releases/app/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`,
+                  cdnBaseUrl
+                )
+            if (!safeUrl) return []
+
+            const explicitFallback =
+              typeof a.fallbackUrl === 'string' && a.fallbackUrl.trim() ? a.fallbackUrl : null
+            const fallbackUrl = explicitFallback
+              ? (sanitizeTrustedReleaseUrl(explicitFallback, cdnBaseUrl) ?? '')
+              : `https://github.com/${APP_GITHUB_REPO}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`
             const sha =
               typeof a.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(a.sha256)
                 ? a.sha256.toLowerCase()
                 : null
-            return {
-              name,
-              size: typeof a.size === 'number' && a.size > 0 ? a.size : 0,
-              sha256: sha,
-              url,
-              fallbackUrl,
-              source: 'cdn' as const,
-            }
+            return [
+              {
+                name,
+                size: typeof a.size === 'number' && a.size > 0 ? a.size : 0,
+                sha256: sha,
+                url: safeUrl,
+                fallbackUrl,
+                source: 'cdn' as const,
+              },
+            ]
           })
       : []
 
     const platforms = classifyAppAssets(parsed.version, rawAssets)
     if (!hasAnyPlatformAsset(platforms)) continue
 
+    const explicitReleaseUrl =
+      typeof rel.releaseUrl === 'string' && rel.releaseUrl.trim() ? rel.releaseUrl : null
+    const releaseUrl = explicitReleaseUrl
+      ? (sanitizeTrustedReleaseUrl(explicitReleaseUrl, cdnBaseUrl) ?? '')
+      : `https://github.com/${APP_GITHUB_REPO}/releases/tag/${tag}`
+
     candidates.push({
       parsed,
+      prerelease: isPrerelease,
       release: {
         tag,
         version: parsed.version,
-        prerelease: parsed.prerelease,
+        prerelease: isPrerelease,
         name: typeof rel.name === 'string' && rel.name ? rel.name : `KeyTao ${tag}`,
         publishedAt: typeof rel.publishedAt === 'string' ? rel.publishedAt : '',
-        releaseUrl:
-          typeof rel.releaseUrl === 'string' && rel.releaseUrl
-            ? rel.releaseUrl
-            : `https://github.com/${APP_GITHUB_REPO}/releases/tag/${tag}`,
+        releaseUrl,
         platforms,
       },
     })
@@ -434,37 +499,46 @@ export function buildSummaryFromGithubReleases(releasesJson: unknown, cdnBaseUrl
     const tag = typeof rel.tag_name === 'string' ? rel.tag_name : ''
     const parsed = parseFlutterTag(tag)
     if (!parsed) continue
+    const isPrerelease = parsed.prerelease || rel.prerelease === true
 
     const rawAssets: RawAssetInput[] = Array.isArray(rel.assets)
       ? rel.assets
           .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
-          .map(a => {
+          .flatMap(a => {
             const name = typeof a.name === 'string' ? a.name : ''
-            const browserUrl =
-              typeof a.browser_download_url === 'string' ? a.browser_download_url : ''
+            const browserUrl = sanitizeTrustedReleaseUrl(a.browser_download_url, cdnBaseUrl)
+            if (!browserUrl) return []
             const digestRaw = typeof a.digest === 'string' ? a.digest : ''
             const shaMatch = /^sha256:([0-9a-f]{64})$/i.exec(digestRaw)
-            return {
-              name,
-              size: typeof a.size === 'number' && a.size > 0 ? a.size : 0,
-              sha256: shaMatch ? shaMatch[1].toLowerCase() : null,
-              url: browserUrl,
-              fallbackUrl: browserUrl,
-              source: 'github' as const,
-            }
+            return [
+              {
+                name,
+                size: typeof a.size === 'number' && a.size > 0 ? a.size : 0,
+                sha256: shaMatch ? shaMatch[1].toLowerCase() : null,
+                url: browserUrl,
+                fallbackUrl: browserUrl,
+                source: 'github' as const,
+              },
+            ]
           })
-          .filter(a => Boolean(a.url))
       : []
 
     const platforms = classifyAppAssets(parsed.version, rawAssets)
     if (!hasAnyPlatformAsset(platforms)) continue
 
+    const explicitHtmlUrl =
+      typeof rel.html_url === 'string' && rel.html_url.trim() ? rel.html_url : null
+    const releaseUrl = explicitHtmlUrl
+      ? (sanitizeTrustedReleaseUrl(explicitHtmlUrl, cdnBaseUrl) ?? '')
+      : `https://github.com/${APP_GITHUB_REPO}/releases/tag/${tag}`
+
     candidates.push({
       parsed,
+      prerelease: isPrerelease,
       release: {
         tag,
         version: parsed.version,
-        prerelease: parsed.prerelease,
+        prerelease: isPrerelease,
         name: typeof rel.name === 'string' && rel.name ? rel.name : `KeyTao ${tag}`,
         publishedAt:
           typeof rel.published_at === 'string'
@@ -472,10 +546,7 @@ export function buildSummaryFromGithubReleases(releasesJson: unknown, cdnBaseUrl
             : typeof rel.created_at === 'string'
               ? rel.created_at
               : '',
-        releaseUrl:
-          typeof rel.html_url === 'string' && rel.html_url
-            ? rel.html_url
-            : `https://github.com/${APP_GITHUB_REPO}/releases/tag/${tag}`,
+        releaseUrl,
         platforms,
       },
     })
@@ -484,82 +555,229 @@ export function buildSummaryFromGithubReleases(releasesJson: unknown, cdnBaseUrl
   return pickSummaryFromCandidates(candidates, 'github', cdnBaseUrl)
 }
 
+const CDN_CACHE_TTL_MS = 60_000
+const CDN_STALE_WAIT_MS = 500
+const CDN_OUTAGE_RETRY_MS = 30_000
+
+interface CdnCacheEntry<T> {
+  value?: T
+  expiresAt: number
+  degraded?: boolean
+  nextRetryAt?: number
+  inflight?: Promise<T | null>
+}
+
+const cdnCache = new Map<string, CdnCacheEntry<unknown>>()
+
+function startCdnRefresh<T>(
+  url: string,
+  entry: CdnCacheEntry<T>,
+  parse: (data: unknown) => T | null,
+  fetchImpl: typeof fetch,
+  timeoutMs: number
+): Promise<T | null> {
+  if (entry.inflight) return entry.inflight
+
+  const inflight = (async (): Promise<T | null> => {
+    const controller = new AbortController()
+    const abortTimer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const res = await fetchImpl(url, {
+        headers: { Accept: 'application/json', 'User-Agent': 'KeyTao-Next' },
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (res.ok) {
+        const parsed = parse(await res.json())
+        if (parsed !== null) {
+          entry.value = parsed
+          entry.expiresAt = Date.now() + CDN_CACHE_TTL_MS
+          entry.degraded = false
+          entry.nextRetryAt = undefined
+          return parsed
+        }
+      }
+    } catch {
+      // Fall through to last good CDN answer or caller fallback
+    } finally {
+      clearTimeout(abortTimer)
+    }
+    entry.degraded = true
+    entry.nextRetryAt = Date.now() + CDN_OUTAGE_RETRY_MS
+    return entry.value !== undefined ? entry.value : null
+  })().finally(() => {
+    entry.inflight = undefined
+    if (entry.value === undefined && !entry.degraded) {
+      cdnCache.delete(url)
+    }
+  })
+
+  entry.inflight = inflight
+  return inflight
+}
+
+async function fetchCdnCached<T>(
+  url: string,
+  parse: (data: unknown) => T | null,
+  fetchImpl: typeof fetch,
+  timeoutMs: number
+): Promise<T | null> {
+  const now = Date.now()
+  const existing = cdnCache.get(url) as CdnCacheEntry<T> | undefined
+  if (existing && existing.value !== undefined) {
+    if (now < existing.expiresAt) {
+      return existing.value
+    }
+    if (existing.degraded) {
+      if (!existing.inflight && now >= (existing.nextRetryAt ?? 0)) {
+        void startCdnRefresh(url, existing, parse, fetchImpl, timeoutMs)
+      }
+      return existing.value
+    }
+    const inflight = startCdnRefresh(url, existing, parse, fetchImpl, timeoutMs)
+    const waitMs = Math.min(CDN_STALE_WAIT_MS, timeoutMs)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const softTimeout = new Promise<T>(resolve => {
+      timer = setTimeout(() => {
+        existing.degraded = true
+        resolve(existing.value as T)
+      }, waitMs)
+    })
+    try {
+      return await Promise.race([inflight, softTimeout])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
+  if (existing?.inflight) {
+    return existing.inflight
+  }
+
+  if (existing?.degraded && now < (existing.nextRetryAt ?? 0)) {
+    return null
+  }
+
+  const entry: CdnCacheEntry<T> = existing ?? { expiresAt: 0 }
+  cdnCache.set(url, entry as CdnCacheEntry<unknown>)
+  return startCdnRefresh(url, entry, parse, fetchImpl, timeoutMs)
+}
+
+function parseCdnKeytaoSchemeRelease(
+  data: unknown,
+  cdnBaseUrl: string
+): CdnSchemeReleaseInfo | null {
+  if (!data || typeof data !== 'object') return null
+  const keytao = (data as { schemes?: { keytao?: Record<string, unknown> } }).schemes?.keytao
+  if (!keytao || typeof keytao.version !== 'string') {
+    return null
+  }
+  const safeUrl = sanitizeTrustedReleaseUrl(keytao.url, cdnBaseUrl)
+  if (!keytao.version.trim() || !safeUrl) {
+    return null
+  }
+  return {
+    version: keytao.version,
+    name: typeof keytao.name === 'string' ? keytao.name : `KeyTao ${keytao.version}`,
+    publishedAt: typeof keytao.publishedAt === 'string' ? keytao.publishedAt : '',
+    body: typeof keytao.body === 'string' ? keytao.body : '',
+    url: safeUrl,
+    fallbackUrl: sanitizeTrustedReleaseUrl(keytao.fallbackUrl, cdnBaseUrl),
+    giteeFallbackUrl: sanitizeTrustedReleaseUrl(keytao.giteeFallbackUrl, cdnBaseUrl),
+    size: typeof keytao.size === 'number' && keytao.size > 0 ? keytao.size : null,
+    sha256:
+      typeof keytao.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(keytao.sha256)
+        ? keytao.sha256.toLowerCase()
+        : null,
+  }
+}
+
+interface GithubFallbackCacheEntry {
+  value?: AppReleasesSummary
+  expiresAt: number
+  inflight?: Promise<AppReleasesSummary | null>
+}
+
+const githubFallbackCache = new Map<string, GithubFallbackCacheEntry>()
+
+async function fetchGithubAppReleasesFallback(
+  fetchImpl: typeof fetch,
+  cdnBaseUrl: string
+): Promise<AppReleasesSummary | null> {
+  const now = Date.now()
+  const existing = githubFallbackCache.get(cdnBaseUrl)
+  if (existing?.value && now < existing.expiresAt) {
+    return existing.value
+  }
+  if (existing?.inflight) {
+    return existing.inflight
+  }
+
+  const entry: GithubFallbackCacheEntry = existing ?? { expiresAt: 0 }
+  githubFallbackCache.set(cdnBaseUrl, entry)
+
+  const inflight = (async (): Promise<AppReleasesSummary | null> => {
+    const controller = new AbortController()
+    const abortTimer = setTimeout(() => controller.abort(), 6000)
+    try {
+      const ghRes = await fetchImpl(
+        `https://api.github.com/repos/${APP_GITHUB_REPO}/releases?per_page=30`,
+        {
+          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'KeyTao-Next' },
+          next: { revalidate: 300 },
+          signal: controller.signal,
+        }
+      )
+      if (ghRes.ok) {
+        const parsed = buildSummaryFromGithubReleases(await ghRes.json(), cdnBaseUrl)
+        if (parsed) {
+          entry.value = parsed
+          entry.expiresAt = Date.now() + CDN_OUTAGE_RETRY_MS
+          return parsed
+        }
+      }
+    } catch {
+      // Fall through to cached GitHub answer or null
+    } finally {
+      clearTimeout(abortTimer)
+    }
+    return entry.value ?? null
+  })().finally(() => {
+    entry.inflight = undefined
+    if (!entry.value) {
+      githubFallbackCache.delete(cdnBaseUrl)
+    }
+  })
+
+  entry.inflight = inflight
+  return inflight
+}
+
 export async function fetchAppReleasesSummary(
   fetchImpl: typeof fetch = fetch,
   cdnBaseUrl: string = resolvePublicCdnBaseUrl()
 ): Promise<AppReleasesSummary | null> {
-  // 1. Primary: Cloudflare R2 Public CDN index
-  try {
-    const cdnRes = await fetchImpl(`${cdnBaseUrl}/releases/app/index.json`, {
-      headers: { Accept: 'application/json', 'User-Agent': 'KeyTao-Next' },
-      next: { revalidate: 300 },
-      signal: AbortSignal.timeout(4000),
-    })
-    if (cdnRes.ok) {
-      const summary = buildSummaryFromCdnIndex(await cdnRes.json(), cdnBaseUrl)
-      if (summary) return summary
-    }
-  } catch {
-    // Fall through to GitHub Releases API
-  }
+  // 1. Primary: Cloudflare R2 Public CDN index (1-min in-process cache, coalesced, 30s outage cooldown)
+  const cdnSummary = await fetchCdnCached(
+    `${cdnBaseUrl}/releases/app/index.json`,
+    data => buildSummaryFromCdnIndex(data, cdnBaseUrl),
+    fetchImpl,
+    4000
+  )
+  if (cdnSummary) return cdnSummary
 
-  // 2. Fallback: GitHub Releases API
-  try {
-    const ghRes = await fetchImpl(
-      `https://api.github.com/repos/${APP_GITHUB_REPO}/releases?per_page=30`,
-      {
-        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'KeyTao-Next' },
-        next: { revalidate: 300 },
-        signal: AbortSignal.timeout(6000),
-      }
-    )
-    if (ghRes.ok) {
-      return buildSummaryFromGithubReleases(await ghRes.json(), cdnBaseUrl)
-    }
-  } catch {
-    // Return null if both fail
-  }
-
-  return null
+  // 2. Fallback: GitHub Releases API (coalesced and cached in-process during CDN outage)
+  return fetchGithubAppReleasesFallback(fetchImpl, cdnBaseUrl)
 }
 
 export async function fetchCdnKeytaoSchemeRelease(
   fetchImpl: typeof fetch = fetch,
   cdnBaseUrl: string = resolvePublicCdnBaseUrl()
 ): Promise<CdnSchemeReleaseInfo | null> {
-  try {
-    const res = await fetchImpl(`${cdnBaseUrl}/schemes/manifest.json`, {
-      headers: { Accept: 'application/json', 'User-Agent': 'KeyTao-Next' },
-      next: { revalidate: 300 },
-      signal: AbortSignal.timeout(3500),
-    })
-    if (!res.ok) return null
-    const data = (await res.json()) as {
-      schemes?: { keytao?: Record<string, unknown> }
-    }
-    const keytao = data?.schemes?.keytao
-    if (!keytao || typeof keytao.version !== 'string' || typeof keytao.url !== 'string') {
-      return null
-    }
-    if (!keytao.version.trim() || !keytao.url.startsWith('https://')) {
-      return null
-    }
-    return {
-      version: keytao.version,
-      name: typeof keytao.name === 'string' ? keytao.name : `KeyTao ${keytao.version}`,
-      publishedAt: typeof keytao.publishedAt === 'string' ? keytao.publishedAt : '',
-      body: typeof keytao.body === 'string' ? keytao.body : '',
-      url: keytao.url,
-      fallbackUrl: typeof keytao.fallbackUrl === 'string' ? keytao.fallbackUrl : null,
-      giteeFallbackUrl:
-        typeof keytao.giteeFallbackUrl === 'string' ? keytao.giteeFallbackUrl : null,
-      size: typeof keytao.size === 'number' && keytao.size > 0 ? keytao.size : null,
-      sha256:
-        typeof keytao.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(keytao.sha256)
-          ? keytao.sha256.toLowerCase()
-          : null,
-    }
-  } catch {
-    return null
-  }
+  return fetchCdnCached(
+    `${cdnBaseUrl}/schemes/manifest.json`,
+    data => parseCdnKeytaoSchemeRelease(data, cdnBaseUrl),
+    fetchImpl,
+    3500
+  )
 }

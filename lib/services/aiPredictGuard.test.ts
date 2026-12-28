@@ -54,7 +54,6 @@ describe('extractClientIp', () => {
     vi.stubEnv('TRUST_CLOUDFLARE_IP', '1')
     expect(extractClientIp(req)).toBe('198.51.100.9')
   })
-
   it('enforces per-namespace in-memory IP sliding window limits', () => {
     const t0 = 1_700_000_000_000
     expect(checkIpSlidingWindowLimit('ns', '203.0.113.1', { max: 2, windowMs: 60_000, now: t0 }).allowed).toBe(true)
