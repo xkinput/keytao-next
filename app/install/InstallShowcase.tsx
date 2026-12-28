@@ -106,7 +106,7 @@ const OVERVIEW_DESKTOP = stillShot(
   1280,
   800,
   '桌面端输入工作台，包含当前方案、试打区和下方方案库',
-  '电脑和手机用的是同一个 App，只按屏幕大小调整排布，方案和主题都能带到另一台设备接着用。',
+  '电脑和手机用的是同一个 App，只按屏幕大小调整排布，设置项和主题样式都可以直接按名称搜索跳转。',
 )
 
 const OVERVIEW_PHONE = stillShot(
@@ -135,7 +135,7 @@ const TAB_SHOTS: Record<Exclude<MainTab, 'overview'>, readonly ShowcaseShot[]> =
       1280,
       800,
       '桌面端主题编辑器，同时预览手机键盘和电脑候选框',
-      '在电脑上就能改手机键盘和电脑候选框，圆角、阴影、字号都可细调，字体从系统已安装的字体里选。',
+      '在电脑上就能改手机键盘和电脑候选框，圆角、阴影、字号都可细调；字体可以从系统已安装的字体里选，也可以在五个系统上导入 TTF、OTF、TTC、OTC、WOFF 或 WOFF2 字体文件（单个不超过 100 MB）。',
     ),
     stillShot(
       'editor-phone',
@@ -181,7 +181,7 @@ const TAB_SHOTS: Record<Exclude<MainTab, 'overview'>, readonly ShowcaseShot[]> =
       1881,
       417,
       '桌面端横排候选框',
-      '电脑候选框跟随主题配色和字号，横排竖排都清晰好认。',
+      '横排竖排都可以选',
       'candidate',
     ),
     stillShot(
@@ -226,7 +226,7 @@ const TAB_SHOTS: Record<Exclude<MainTab, 'overview'>, readonly ShowcaseShot[]> =
       720,
       428,
       'AI 联想、纠错、边输边译与润色演示',
-      '支持联想、纠错、边输边译和润色四项辅助，默认关闭，需要登录并有可用额度。',
+      '支持联想、纠错、边输边译和润色，默认关闭，需要登录并有可用额度。macOS、Android 和 iOS 可以直接替换原文，Windows 和 Linux 会打开 App 的 AI 页面。',
     ),
     stillShot(
       'ai',
@@ -234,16 +234,16 @@ const TAB_SHOTS: Record<Exclude<MainTab, 'overview'>, readonly ShowcaseShot[]> =
       1280,
       800,
       '桌面端 AI 设置页面',
-      '在 AI 页面按需开启各项功能，查看登录状态和剩余额度。',
+      '桌面端都有快捷键（macOS 默认 ⌃⌥A/T/P，Windows 默认 Ctrl+Alt+A/T/P，Linux 默认 Ctrl+Alt+A/Y/P），都可以在设置里修改或关闭。',
     ),
   ],
 }
 
 const QUICK_HIGHLIGHTS = [
-  { icon: IconDeviceDesktop, label: '五个系统同一个 App，配置可导出带走' },
-  { icon: IconPalette, label: '四十多套主题边改边看，字体从系统已安装的字体里选' },
-  { icon: IconCpu, label: '内置全拼、双拼与键道方案，手机键盘支持 11/8/4 组合特效' },
-  { icon: IconSparkles, label: 'AI 联想、纠错、边输边译与润色，默认关闭需登录' },
+  { icon: IconDeviceDesktop, label: '五个系统用同一个 App，设置可以导出带走' },
+  { icon: IconPalette, label: '四十多套主题，边改边看' },
+  { icon: IconCpu, label: '拼音、双拼、键道6 等方案，点一下就能下载' },
+  { icon: IconSparkles, label: 'AI 联想、纠错、翻译和润色，默认关闭' },
 ]
 
 function useIsSiteDark(): boolean | null {

@@ -17,12 +17,13 @@ import {
   IconSparkles,
   IconTerminal2,
 } from '@tabler/icons-react'
-import type {
-  AppArchId,
-  AppInstallerVariant,
-  AppPlatformId,
-  AppReleaseChannel,
-  AppReleasesSummary,
+import {
+  shouldShowV4DirectUpgradeNote,
+  type AppArchId,
+  type AppInstallerVariant,
+  type AppPlatformId,
+  type AppReleaseChannel,
+  type AppReleasesSummary,
 } from '@/lib/appReleases'
 import LinuxGuide from './LinuxGuide'
 import { InstallShowcase } from './InstallShowcase'
@@ -240,6 +241,7 @@ export default function InstallPage() {
 
   const hasStableApp = Boolean(appReleases?.stable)
   const hasAlphaApp = Boolean(appReleases?.alpha)
+  const showV4DirectUpgradeNote = shouldShowV4DirectUpgradeNote(appReleases)
   const showChannelToggle =
     hasStableApp &&
     hasAlphaApp &&
@@ -331,7 +333,7 @@ export default function InstallPage() {
               下载 KeyTao 输入法
             </h1>
             <p className="text-sm leading-relaxed text-default-600">
-              支持 macOS、Windows、Linux、Android 和 iOS，五个系统用的是同一个 App。内置拼音、双拼和键道等多种输入方案，自带四十多套可改主题、手机按键特效，以及默认关闭的 AI 辅助。
+              支持 macOS、Windows、Linux、Android 和 iOS，五个系统用同一个 App。拼音、双拼、键道6 等方案可以直接下载，主题和键位都能自己改。
             </p>
           </div>
 
@@ -537,6 +539,12 @@ export default function InstallPage() {
                   <p className="text-xs leading-relaxed text-default-600">
                     {selectedPlatform.tip}
                   </p>
+
+                  {showV4DirectUpgradeNote && (
+                    <p className="text-[11px] leading-relaxed text-default-500">
+                      4.0 可以直接覆盖安装，不用先卸载旧版本。
+                    </p>
+                  )}
 
                   {primaryVariant ? (
                     <a
