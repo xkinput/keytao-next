@@ -27,7 +27,19 @@ export const MARKET_ADMIN_ACTION_MAX_REQUEST_BYTES = 8 * 1024
 export const MARKET_THEME_MAX_CONTENT_BYTES = 64 * 1024
 export const MARKET_KEYBOARD_MAX_CONTENT_BYTES = 256 * 1024
 export const MARKET_KEYBOARD_MAX_KEYS = 2000
-export const MARKET_MAX_JSON_DEPTH = 8
+export const MARKET_KEYBOARD_MAX_ROWS = 200
+export const MARKET_KEYBOARD_MAX_VARIANTS = 8
+export const MARKET_VARIANT_ID_MAX_CHARS = 32
+export const MARKET_VARIANT_NAME_MIN_CHARS = 1
+export const MARKET_VARIANT_NAME_MAX_CHARS = 20
+export const MARKET_RECOMMENDED_SCHEMAS_MAX_ITEMS = 128
+export const MARKET_RECOMMENDED_SCHEMA_MAX_BYTES = 64
+export const MARKET_THEME_MAX_JSON_DEPTH = 8
+export const MARKET_KEYBOARD_MAX_JSON_DEPTH = 12
+export const MARKET_MAX_JSON_DEPTH: Readonly<Record<MarketItemKind, number>> = {
+  theme: MARKET_THEME_MAX_JSON_DEPTH,
+  keyboard: MARKET_KEYBOARD_MAX_JSON_DEPTH,
+}
 export const MARKET_NAME_MIN_CHARS = 1
 export const MARKET_NAME_MAX_CHARS = 64
 export const MARKET_DESCRIPTION_MAX_CHARS = 200
@@ -58,9 +70,14 @@ const ALLOWED_ADMIN_ACTION_KEYS = new Set<string>(['action', 'note'])
 const KEYBOARD_ONLY_TOP_KEYS = new Set<string>([
   'rows',
   'asciiRows',
+  'ascii_rows',
   'numberRows',
+  'number_rows',
   'symbolRows',
+  'symbol_rows',
   'layers',
+  'pages',
+  'keyboards',
   'keyboard',
   'keyGroups',
   'numberRow',
@@ -71,6 +88,9 @@ const KEYBOARD_ONLY_TOP_KEYS = new Set<string>([
   'keyboardId',
   'keyboardHash',
   'keyboardName',
+  'keyboardVariant',
+  'keyboardLastVariants',
+  'variants',
 ])
 
 const THEME_ONLY_TOP_KEYS = new Set<string>([
@@ -95,6 +115,8 @@ const CONTROL_AND_DIRECTION_PATTERN =
 const RESERVED_WINDOWS_SEGMENT_PATTERN = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9])$/i
 const THEME_ID_SEGMENT_PATTERN = /^[a-z0-9_-]+$/
 const KEYBOARD_ID_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/
+const VARIANT_ID_PATTERN = /^[a-z0-9_-]{1,32}$/
+const MAIN_VARIANT_ID = 'main'
 
 const BUILTIN_BACKGROUND_ID_PATTERN = /^[a-z0-9-]{1,40}$/
 const CUSTOM_BACKGROUND_ID_PATTERN = /^custom-[a-f0-9]{64}$/
@@ -311,12 +333,12 @@ function assertOnlyAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySe
   }
 }
 
-function assertJsonDepthWithinLimit(root: unknown): void {
+function assertJsonDepthWithinLimit(root: unknown, maxDepth: number): void {
   const stack: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 1 }]
 
   while (stack.length > 0) {
     const current = stack.pop()!
-    if (current.depth > MARKET_MAX_JSON_DEPTH) {
+    if (current.depth > maxDepth) {
       throw new MarketError('JSON 嵌套层数超过限制', 400, 'invalid')
     }
     const { value, depth } = current
@@ -437,26 +459,195 @@ function validateMetaId(kind: MarketItemKind, id: unknown): void {
   }
 }
 
-function validateKeyboardRowsMatrix(matrix: unknown, requireNonEmptyRows: boolean): number {
+interface KeyboardLayoutCounters {
+  rows: number
+  keys: number
+}
+
+const OPTIONAL_ROW_MATRIX_KEYS = [
+  'asciiRows',
+  'ascii_rows',
+  'numberRows',
+  'number_rows',
+  'symbolRows',
+  'symbol_rows',
+] as const
+
+const LAYER_MAP_KEYS = ['layers', 'pages', 'keyboards'] as const
+
+function validateVariantName(raw: unknown, label: string): void {
+  if (typeof raw !== 'string') {
+    throw new MarketError(`${label}必须是字符串`, 400, 'invalid')
+  }
+  const cleaned = cleanMarketText(raw)
+  const len = charLength(cleaned)
+  if (len < MARKET_VARIANT_NAME_MIN_CHARS || len > MARKET_VARIANT_NAME_MAX_CHARS) {
+    throw new MarketError(
+      `${label}长度须为 ${MARKET_VARIANT_NAME_MIN_CHARS}–${MARKET_VARIANT_NAME_MAX_CHARS} 个字符`,
+      400,
+      'invalid',
+    )
+  }
+}
+
+function validateVariantId(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw new MarketError('键盘变体缺少字符串 id', 400, 'invalid')
+  }
+  if (raw === MAIN_VARIANT_ID || !VARIANT_ID_PATTERN.test(raw)) {
+    throw new MarketError('键盘变体 id 格式无效', 400, 'invalid')
+  }
+  return raw
+}
+
+function validateRecommendedSchemas(raw: unknown, label: string): void {
+  if (!Array.isArray(raw)) {
+    throw new MarketError(`${label}必须是数组`, 400, 'invalid')
+  }
+  if (raw.length > MARKET_RECOMMENDED_SCHEMAS_MAX_ITEMS) {
+    throw new MarketError(
+      `${label}数量不能超过 ${MARKET_RECOMMENDED_SCHEMAS_MAX_ITEMS} 个`,
+      400,
+      'invalid',
+    )
+  }
+  for (const entry of raw) {
+    if (typeof entry !== 'string') {
+      throw new MarketError(`${label}仅支持字符串`, 400, 'invalid')
+    }
+    const trimmed = entry.trim()
+    if (
+      trimmed.length === 0 ||
+      Buffer.byteLength(trimmed, 'utf8') > MARKET_RECOMMENDED_SCHEMA_MAX_BYTES
+    ) {
+      throw new MarketError(`${label}包含无效的方案 ID`, 400, 'invalid')
+    }
+  }
+}
+
+function validateKeyboardKeyGroups(
+  raw: unknown,
+  allowNullRemoval: boolean,
+  label: string,
+): void {
+  if (!isPlainObject(raw)) {
+    throw new MarketError(`${label}必须是对象`, 400, 'invalid')
+  }
+  for (const groupVal of Object.values(raw)) {
+    if (allowNullRemoval && groupVal === null) {
+      continue
+    }
+    if (!isPlainObject(groupVal)) {
+      throw new MarketError(`${label}条目必须是对象`, 400, 'invalid')
+    }
+  }
+}
+
+function validateKeyboardRowsMatrix(
+  matrix: unknown,
+  requireNonEmptyMatrix: boolean,
+  counters: KeyboardLayoutCounters,
+): void {
   if (!Array.isArray(matrix)) {
     throw new MarketError('键盘按键行格式无效', 400, 'invalid')
   }
-  if (requireNonEmptyRows && matrix.length === 0) {
+  if (requireNonEmptyMatrix && matrix.length === 0) {
     throw new MarketError('键盘配置缺少有效的按键行', 400, 'invalid')
   }
-  let keyCount = 0
   for (const row of matrix) {
-    if (!Array.isArray(row) || (requireNonEmptyRows && row.length === 0)) {
-      throw new MarketError('键盘按键行必须是按键列表', 400, 'invalid')
+    counters.rows += 1
+    if (counters.rows > MARKET_KEYBOARD_MAX_ROWS) {
+      throw new MarketError(`键盘按键总行数不能超过 ${MARKET_KEYBOARD_MAX_ROWS} 行`, 400, 'invalid')
+    }
+    if (!Array.isArray(row) || row.length === 0) {
+      throw new MarketError('键盘按键行必须是非空按键列表', 400, 'invalid')
     }
     for (const key of row) {
       if (!isPlainObject(key) || typeof key.label !== 'string') {
         throw new MarketError('键盘按键必须是包含 label 的对象', 400, 'invalid')
       }
-      keyCount += 1
+      counters.keys += 1
+      if (counters.keys > MARKET_KEYBOARD_MAX_KEYS) {
+        throw new MarketError(`键盘按键总数不能超过 ${MARKET_KEYBOARD_MAX_KEYS} 个`, 400, 'invalid')
+      }
     }
   }
-  return keyCount
+}
+
+function validateKeyboardLayersMap(
+  raw: unknown,
+  counters: KeyboardLayoutCounters,
+): void {
+  if (!isPlainObject(raw)) {
+    throw new MarketError('键盘 layers 必须是对象', 400, 'invalid')
+  }
+  for (const [layerName, layerVal] of Object.entries(raw)) {
+    if (layerName.trim().length === 0) {
+      throw new MarketError('键盘 layers 名称不能为空', 400, 'invalid')
+    }
+    const layerRows = isPlainObject(layerVal) ? layerVal.rows : layerVal
+    validateKeyboardRowsMatrix(layerRows, false, counters)
+  }
+}
+
+function validateKeyboardRowsAndLayers(
+  obj: Record<string, unknown>,
+  requireRows: boolean,
+  counters: KeyboardLayoutCounters,
+): void {
+  if (obj.rows !== undefined && obj.rows !== null) {
+    validateKeyboardRowsMatrix(obj.rows, true, counters)
+  } else if (requireRows) {
+    throw new MarketError('键盘配置缺少有效的按键行', 400, 'invalid')
+  }
+
+  for (const optionalKey of OPTIONAL_ROW_MATRIX_KEYS) {
+    const fieldVal = obj[optionalKey]
+    if (fieldVal !== undefined && fieldVal !== null) {
+      validateKeyboardRowsMatrix(fieldVal, false, counters)
+    }
+  }
+
+  for (const layerKey of LAYER_MAP_KEYS) {
+    const layersVal = obj[layerKey]
+    if (layersVal !== undefined && layersVal !== null) {
+      validateKeyboardLayersMap(layersVal, counters)
+    }
+  }
+}
+
+function validateKeyboardVariants(
+  rawVariants: unknown,
+  counters: KeyboardLayoutCounters,
+): void {
+  if (!Array.isArray(rawVariants)) {
+    throw new MarketError('键盘 variants 必须是数组', 400, 'invalid')
+  }
+  if (rawVariants.length > MARKET_KEYBOARD_MAX_VARIANTS) {
+    throw new MarketError(`键盘变体数量不能超过 ${MARKET_KEYBOARD_MAX_VARIANTS} 个`, 400, 'invalid')
+  }
+
+  const seenIds = new Set<string>()
+  for (const variant of rawVariants) {
+    if (!isPlainObject(variant)) {
+      throw new MarketError('键盘变体必须是对象', 400, 'invalid')
+    }
+    const variantId = validateVariantId(variant.id)
+    if (seenIds.has(variantId)) {
+      throw new MarketError('键盘变体 id 重复', 400, 'invalid')
+    }
+    seenIds.add(variantId)
+
+    validateVariantName(variant.name, '变体名称')
+
+    if (variant.recommendedSchemas !== undefined && variant.recommendedSchemas !== null) {
+      validateRecommendedSchemas(variant.recommendedSchemas, '变体 recommendedSchemas')
+    }
+    if (variant.keyGroups !== undefined && variant.keyGroups !== null) {
+      validateKeyboardKeyGroups(variant.keyGroups, true, '变体 keyGroups')
+    }
+    validateKeyboardRowsAndLayers(variant, false, counters)
+  }
 }
 
 function validateKindSpecificTopLevel(kind: MarketItemKind, parsed: Record<string, unknown>): void {
@@ -482,22 +673,24 @@ function validateKindSpecificTopLevel(kind: MarketItemKind, parsed: Record<strin
   }
 
   if (kind === 'keyboard') {
-    let totalKeys = validateKeyboardRowsMatrix(parsed.rows, true)
-    for (const optionalKey of ['asciiRows', 'numberRows', 'symbolRows'] as const) {
-      if (parsed[optionalKey] !== undefined) {
-        totalKeys += validateKeyboardRowsMatrix(parsed[optionalKey], false)
-      }
+    if (parsed.meta.variantName !== undefined && parsed.meta.variantName !== null) {
+      validateVariantName(parsed.meta.variantName, '主变体名称')
     }
-    if (parsed.layers !== undefined) {
-      if (!isPlainObject(parsed.layers)) {
-        throw new MarketError('键盘 layers 必须是对象', 400, 'invalid')
-      }
-      for (const layerRows of Object.values(parsed.layers)) {
-        totalKeys += validateKeyboardRowsMatrix(layerRows, false)
-      }
+    if (parsed.meta.recommendedSchemas !== undefined && parsed.meta.recommendedSchemas !== null) {
+      validateRecommendedSchemas(parsed.meta.recommendedSchemas, 'meta.recommendedSchemas')
     }
-    if (totalKeys > MARKET_KEYBOARD_MAX_KEYS) {
-      throw new MarketError(`键盘按键总数不能超过 ${MARKET_KEYBOARD_MAX_KEYS} 个`, 400, 'invalid')
+    if (parsed.recommendedSchemas !== undefined && parsed.recommendedSchemas !== null) {
+      validateRecommendedSchemas(parsed.recommendedSchemas, 'recommendedSchemas')
+    }
+    if (parsed.keyGroups !== undefined && parsed.keyGroups !== null) {
+      validateKeyboardKeyGroups(parsed.keyGroups, false, 'keyGroups')
+    }
+
+    const counters: KeyboardLayoutCounters = { rows: 0, keys: 0 }
+    validateKeyboardRowsAndLayers(parsed, true, counters)
+
+    if (parsed.variants !== undefined && parsed.variants !== null) {
+      validateKeyboardVariants(parsed.variants, counters)
     }
   }
 }
@@ -566,6 +759,8 @@ function writeMetadataIntoContent(
     delete next.keyboardId
     delete next.keyboardHash
     delete next.keyboardName
+    delete next.keyboardVariant
+    delete next.keyboardLastVariants
   }
 
   const content = JSON.stringify(next)
@@ -621,8 +816,8 @@ export function validateAndNormalizeMarketUpload(rawBody: unknown): ValidatedMar
     throw new MarketError('内容不是有效的 JSON', 400, 'invalid')
   }
 
-  // 4. JSON depth (<= 32)
-  assertJsonDepthWithinLimit(parsedUnknown)
+  // 4. JSON depth (<= 8 for themes, <= 12 for keyboards)
+  assertJsonDepthWithinLimit(parsedUnknown, MARKET_MAX_JSON_DEPTH[kind])
 
   // 5 & 6. Plain object with known version for its kind, no other top-level kind
   if (!isPlainObject(parsedUnknown)) {

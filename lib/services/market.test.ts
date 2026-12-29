@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   cleanMarketText,
@@ -169,25 +171,27 @@ describe('market validation & helpers', () => {
     )
   })
 
-  it('enforces JSON nesting depth <= 8 (matching App source.rs)', () => {
-    const buildNestedTheme = (levels: number) => {
+  it('enforces JSON nesting depth <= 8 for themes and <= 12 for keyboards', () => {
+    const buildNestedObject = (levels: number) => {
       let node: Record<string, unknown> = { leaf: 'ok' }
       // Root is level 1; wrapping (levels - 2) times plus root gives exact container depth.
       for (let i = 0; i < levels - 2; i++) {
         node = { n: node }
       }
-      return JSON.stringify({ version: 3, meta: { id: 'my.depth' }, deep: node })
+      return node
     }
 
-    // Depth 8 passes.
-    const ok = validateAndNormalizeMarketUpload({
+    const buildNestedTheme = (levels: number) =>
+      JSON.stringify({ version: 3, meta: { id: 'my.depth' }, deep: buildNestedObject(levels) })
+
+    // Theme depth 8 passes; depth 9 fails.
+    const okTheme = validateAndNormalizeMarketUpload({
       kind: 'theme',
       name: 'Depth 8',
       content: buildNestedTheme(8),
     })
-    expect(ok.name).toBe('Depth 8')
+    expect(okTheme.name).toBe('Depth 8')
 
-    // Depth 9 fails.
     expectMarketError(
       () =>
         validateAndNormalizeMarketUpload({
@@ -199,15 +203,41 @@ describe('market validation & helpers', () => {
       'invalid',
     )
 
-    // Keyboard depth 9 also fails.
-    let deepKb: Record<string, unknown> = { leaf: 'ok' }
-    for (let i = 0; i < 7; i++) deepKb = { n: deepKb }
+    // Keyboard depth 9 and depth 12 pass; depth 13 fails.
+    const okKb9 = validateAndNormalizeMarketUpload({
+      kind: 'keyboard',
+      name: 'Depth 9 KB',
+      content: validKeyboardJson({ deep: buildNestedObject(9) }),
+    })
+    expect(okKb9.name).toBe('Depth 9 KB')
+
+    const okKb12 = validateAndNormalizeMarketUpload({
+      kind: 'keyboard',
+      name: 'Depth 12 KB',
+      content: validKeyboardJson({ deep: buildNestedObject(12) }),
+    })
+    expect(okKb12.name).toBe('Depth 12 KB')
+
     expectMarketError(
       () =>
         validateAndNormalizeMarketUpload({
           kind: 'keyboard',
-          name: 'Deep KB',
-          content: validKeyboardJson({ deep: deepKb }),
+          name: 'Depth 13 KB',
+          content: validKeyboardJson({ deep: buildNestedObject(13) }),
+        }),
+      400,
+      'invalid',
+    )
+
+    // Depth 13 inside a variant is also rejected (root=1, variants=2, variant=3, deep=4..13).
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: 'Depth 13 Variant KB',
+          content: validKeyboardJson({
+            variants: [{ id: 'v1', name: '变体', deep: buildNestedObject(11) }],
+          }),
         }),
       400,
       'invalid',
@@ -674,5 +704,521 @@ describe('market validation & helpers', () => {
     expect(a1).toBe(a2)
     expect(a1).not.toBe(b)
     expect(a1).not.toContain('42')
+  })
+})
+
+describe('keyboard variants & App parity', () => {
+  const fixturesDir = path.join(__dirname, '__fixtures__', 'builtin-keyboards')
+  const fixtureFiles = readdirSync(fixturesDir)
+    .filter((file) => file.endsWith('.json'))
+    .sort()
+
+  it('accepts all real built-in keyboards exported from feat/keyboard-variants', () => {
+    expect(fixtureFiles).toEqual([
+      'keytao.bopomofo.json',
+      'keytao.japanese.json',
+      'keytao.keydo30.json',
+      'keytao.keytao26.json',
+      'keytao.lssp_3x5.json',
+      'keytao.pinyin9.json',
+      'keytao.qwerty26.json',
+      'keytao.stroke.json',
+    ])
+
+    for (const file of fixtureFiles) {
+      const raw = readFileSync(path.join(fixturesDir, file), 'utf8').trim()
+      const parsed = JSON.parse(raw) as {
+        meta: { id: string; name: string; variantName?: string; recommendedSchemas?: string[] }
+        variants?: Array<{ id: string; name: string }>
+      }
+
+      const uploaded = validateAndNormalizeMarketUpload({
+        kind: 'keyboard',
+        name: parsed.meta.name,
+        description: `内置键盘 ${parsed.meta.id}`,
+        content: raw,
+      })
+
+      expect(uploaded.kind).toBe('keyboard')
+      expect(uploaded.formatVersion).toBe(2)
+      const stored = JSON.parse(uploaded.content) as typeof parsed
+      expect(stored.meta.id).toBe(parsed.meta.id)
+      expect(stored.meta.variantName).toBe(parsed.meta.variantName)
+      expect(stored.meta.recommendedSchemas).toEqual(parsed.meta.recommendedSchemas)
+      expect(stored.variants).toEqual(parsed.variants)
+    }
+
+    // PATCH preserves variants and meta.variantName on a multi-variant built-in keyboard.
+    const keytao26Raw = readFileSync(path.join(fixturesDir, 'keytao.keytao26.json'), 'utf8').trim()
+    const uploaded = validateAndNormalizeMarketUpload({
+      kind: 'keyboard',
+      name: '键道6',
+      content: keytao26Raw,
+    })
+    const patched = validateAndApplyMarketPatch(uploaded, {
+      name: '键道6 改名',
+      description: '含双变体',
+    })
+    const patchedParsed = JSON.parse(patched.content) as {
+      meta: { name: string; variantName?: string }
+      variants?: Array<{ id: string }>
+    }
+    expect(patchedParsed.meta.name).toBe('键道6 改名')
+    expect(patchedParsed.meta.variantName).toBe('26 键')
+    expect(patchedParsed.variants?.map((v) => v.id)).toEqual(['semicolon'])
+  })
+
+  it('rejects themes carrying variants or keyboard-only metadata fields', () => {
+    for (const extra of [
+      { variants: [] },
+      { variants: [{ id: 'alt', name: '变体' }] },
+      { keyboardVariant: 'semicolon' },
+      { keyboardLastVariants: { 'keytao.keytao26': 'semicolon' } },
+      { ascii_rows: [[{ label: 'a' }]] },
+    ]) {
+      expectMarketError(
+        () =>
+          validateAndNormalizeMarketUpload({
+            kind: 'theme',
+            name: 'Theme With KB Field',
+            content: validThemeJson(extra),
+          }),
+        400,
+        'invalid',
+      )
+    }
+  })
+
+  it('strips keyboardVariant and keyboardLastVariants compile metadata on upload', () => {
+    const uploaded = validateAndNormalizeMarketUpload({
+      kind: 'keyboard',
+      name: 'Compiled KB',
+      content: validKeyboardJson({
+        keyboardId: 'keytao.keytao26',
+        keyboardHash: 'abc',
+        keyboardName: 'old',
+        keyboardVariant: 'semicolon',
+        keyboardLastVariants: { 'keytao.keytao26': 'semicolon' },
+      }),
+    })
+    const stored = JSON.parse(uploaded.content) as Record<string, unknown>
+    expect(stored.keyboardId).toBeUndefined()
+    expect(stored.keyboardHash).toBeUndefined()
+    expect(stored.keyboardName).toBeUndefined()
+    expect(stored.keyboardVariant).toBeUndefined()
+    expect(stored.keyboardLastVariants).toBeUndefined()
+  })
+
+  it('validates optional meta.variantName length (1–20 Unicode chars)', () => {
+    // Omitted, null, 1 char, and 20 emoji all pass.
+    for (const variantName of [undefined, null, '主', '26 键', '😀'.repeat(20)]) {
+      const meta: Record<string, unknown> = { id: 'my.vname', name: 'KB' }
+      if (variantName !== undefined) meta.variantName = variantName
+      const res = validateAndNormalizeMarketUpload({
+        kind: 'keyboard',
+        name: 'Variant Name OK',
+        content: validKeyboardJson({ meta }),
+      })
+      expect(res.kind).toBe('keyboard')
+    }
+
+    // Non-string, empty, blank/invisible-only, and >20 chars are rejected.
+    for (const bad of [123, true, [], {}, '', '   ', '\u200B\u202E', '一'.repeat(21), '😀'.repeat(21)]) {
+      expectMarketError(
+        () =>
+          validateAndNormalizeMarketUpload({
+            kind: 'keyboard',
+            name: 'Bad Variant Name',
+            content: validKeyboardJson({
+              meta: { id: 'my.vname', name: 'KB', variantName: bad },
+            }),
+          }),
+        400,
+        'invalid',
+      )
+    }
+  })
+
+  it('accepts valid variants including 8 variants, object layers, null keyGroup removals, and recommendedSchemas', () => {
+    const eightVariants = Array.from({ length: 8 }, (_, idx) => ({
+      id: idx === 0 ? 'a' : idx === 1 ? 'a'.repeat(32) : `var_${idx}-ok`,
+      name: idx === 0 ? '主' : idx === 1 ? '😀'.repeat(20) : `变体${idx}`,
+      ...(idx === 0
+        ? {
+            recommendedSchemas: ['kagiroi', 'jaroomaji'],
+            rows: [[{ label: 'v1', value: 'v1' }]],
+            asciiRows: [[{ label: 'a', value: 'a' }]],
+            numberRows: [],
+            symbolRows: null,
+            layers: {
+              arrLayer: [[{ label: 'x' }]],
+              objLayer: { rows: [[{ label: 'y' }]] },
+              emptyObjLayer: { rows: [] },
+            },
+            keyGroups: {
+              stroke: null,
+              accent: { light: { background: '#ffffff' }, dark: { background: '#000000' } },
+            },
+          }
+        : {}),
+      ...(idx === 2
+        ? {
+            recommendedSchemas: Array.from({ length: 128 }, (_, s) => `schema_${s}`),
+            rows: null,
+            layers: null,
+            keyGroups: null,
+          }
+        : {}),
+    }))
+
+    const res = validateAndNormalizeMarketUpload({
+      kind: 'keyboard',
+      name: 'Multi Variant KB',
+      content: validKeyboardJson({
+        meta: {
+          id: 'my.multi',
+          name: 'Multi',
+          variantName: '26 键',
+          recommendedSchemas: ['rime_ice', 'a'.repeat(64)],
+        },
+        keyGroups: { stroke: { light: { foreground: '#111111' } } },
+        layers: {
+          mainObj: { rows: [[{ label: 'm' }]] },
+          mainArr: [[{ label: 'n' }]],
+        },
+        variants: eightVariants,
+      }),
+    })
+    expect(res.kind).toBe('keyboard')
+
+    // Also accepts null and empty variants list, and snake_case row fields on keyboards.
+    for (const extra of [
+      { variants: null },
+      { variants: [] },
+      { ascii_rows: [[{ label: 'a' }]], number_rows: [[{ label: '1' }]], symbol_rows: [[{ label: '!' }]] },
+      { layers: { extra: { rows: [[{ label: 'k' }]] } } },
+    ]) {
+      expect(
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: 'Parity KB',
+          content: validKeyboardJson(extra),
+        }).kind,
+      ).toBe('keyboard')
+    }
+  })
+
+  it('rejects every invalid variants field shape (count, id, name, recommendedSchemas, rows, layers, keyGroups)', () => {
+    const expectInvalidKb = (overrides: Record<string, unknown>) =>
+      expectMarketError(
+        () =>
+          validateAndNormalizeMarketUpload({
+            kind: 'keyboard',
+            name: 'Invalid Variant KB',
+            content: validKeyboardJson(overrides),
+          }),
+        400,
+        'invalid',
+      )
+
+    // variants not an array
+    expectInvalidKb({ variants: {} })
+    expectInvalidKb({ variants: 'semicolon' })
+
+    // > 8 variants
+    expectInvalidKb({
+      variants: Array.from({ length: 9 }, (_, i) => ({ id: `v${i}`, name: `变体${i}` })),
+    })
+
+    // variant entry not plain object
+    expectInvalidKb({ variants: [null] })
+    expectInvalidKb({ variants: [['v1']] })
+    expectInvalidKb({ variants: ['v1'] })
+
+    // variant id missing / non-string / empty / >32 chars / bad chars / "main" / duplicate
+    expectInvalidKb({ variants: [{ name: '缺少ID' }] })
+    expectInvalidKb({ variants: [{ id: 123, name: '数字ID' }] })
+    expectInvalidKb({ variants: [{ id: '', name: '空ID' }] })
+    expectInvalidKb({ variants: [{ id: 'a'.repeat(33), name: '超长ID' }] })
+    expectInvalidKb({ variants: [{ id: 'Romaji', name: '大写ID' }] })
+    expectInvalidKb({ variants: [{ id: 'a.b', name: '带点ID' }] })
+    expectInvalidKb({ variants: [{ id: 'a#b', name: '带井号ID' }] })
+    expectInvalidKb({ variants: [{ id: 'a b', name: '带空格ID' }] })
+    expectInvalidKb({ variants: [{ id: 'main', name: '保留main' }] })
+    expectInvalidKb({
+      variants: [
+        { id: 'dup', name: '变体1' },
+        { id: 'dup', name: '变体2' },
+      ],
+    })
+
+    // variant name missing / non-string / empty / invisible-only / >20 chars
+    expectInvalidKb({ variants: [{ id: 'v1' }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: null }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 123 }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: '' }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: '  \u200B\u202E ' }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: '一'.repeat(21) }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: '😀'.repeat(21) }] })
+
+    // variant recommendedSchemas invalid
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', recommendedSchemas: 'kagiroi' }] })
+    expectInvalidKb({
+      variants: [
+        {
+          id: 'v1',
+          name: 'V',
+          recommendedSchemas: Array.from({ length: 129 }, (_, i) => `s${i}`),
+        },
+      ],
+    })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', recommendedSchemas: [123] }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', recommendedSchemas: [''] }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', recommendedSchemas: ['   '] }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', recommendedSchemas: ['a'.repeat(65)] }] })
+
+    // main meta.recommendedSchemas and top-level recommendedSchemas invalid
+    expectInvalidKb({
+      meta: { id: 'my.kb', name: 'KB', recommendedSchemas: 'rime_ice' },
+    })
+    expectInvalidKb({
+      meta: { id: 'my.kb', name: 'KB', recommendedSchemas: [''] },
+    })
+    expectInvalidKb({
+      recommendedSchemas: Array.from({ length: 129 }, (_, i) => `s${i}`),
+    })
+
+    // variant rows / optional row matrices / layers invalid
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', rows: [] }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', rows: [[]] }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', rows: [[{ value: 'no-label' }]] }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', asciiRows: 'bad' }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', asciiRows: [[]] }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', numberRows: [[{}]] }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', symbolRows: [123] }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', layers: [] }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', layers: { '  ': [[{ label: 'a' }]] } }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', layers: { sym: {} } }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', layers: { sym: null } }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', layers: { sym: { rows: [[{}]] } } }] })
+
+    // main layers invalid (object without rows, empty name, empty inner row)
+    expectInvalidKb({ layers: { sym: {} } })
+    expectInvalidKb({ layers: { '': [[{ label: 'a' }]] } })
+    expectInvalidKb({ layers: { sym: [[]] } })
+
+    // keyGroups invalid on variant and on main
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', keyGroups: 'oops' }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', keyGroups: [] }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', keyGroups: { stroke: 'bad' } }] })
+    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', keyGroups: { stroke: [] } }] })
+    expectInvalidKb({ keyGroups: 'oops' })
+    expectInvalidKb({ keyGroups: { stroke: null } })
+    expectInvalidKb({ keyGroups: { stroke: 'bad' } })
+  })
+
+  it('caps combined rows at 200 and combined keys at 2000 across main layout and variants', () => {
+    const makeRows = (rowCount: number, keysPerRow = 1) =>
+      Array.from({ length: rowCount }, (_, r) =>
+        Array.from({ length: keysPerRow }, (_, k) => ({ label: `k${r}_${k}` })),
+      )
+
+    // Exactly 200 rows across main (100) + variant (100) passes.
+    const ok200Rows = validateAndNormalizeMarketUpload({
+      kind: 'keyboard',
+      name: '200 Rows OK',
+      content: validKeyboardJson({
+        rows: makeRows(100, 1),
+        variants: [{ id: 'v1', name: '多行', rows: makeRows(100, 1) }],
+      }),
+    })
+    expect(ok200Rows.name).toBe('200 Rows OK')
+
+    // 201 rows across main (100) + variant (101) fails.
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: '201 Rows Variant',
+          content: validKeyboardJson({
+            rows: makeRows(100, 1),
+            variants: [{ id: 'v1', name: '超行', rows: makeRows(101, 1) }],
+          }),
+        }),
+      400,
+      'invalid',
+    )
+
+    // 201 rows on main alone (via object-form layers) also fails.
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: '201 Rows Main',
+          content: validKeyboardJson({
+            rows: makeRows(100, 1),
+            layers: { extra: { rows: makeRows(101, 1) } },
+          }),
+        }),
+      400,
+      'invalid',
+    )
+
+    // Exactly 2000 keys across main (1000) + variant rows & object layer (1000) passes.
+    const ok2000Keys = validateAndNormalizeMarketUpload({
+      kind: 'keyboard',
+      name: '2000 Combined Keys',
+      content: validKeyboardJson({
+        rows: makeRows(10, 100),
+        variants: [
+          {
+            id: 'v1',
+            name: '千键',
+            rows: makeRows(5, 100),
+            layers: { extra: { rows: makeRows(5, 100) } },
+          },
+        ],
+      }),
+    })
+    expect(ok2000Keys.name).toBe('2000 Combined Keys')
+
+    // 2001 keys across main (1000) + variant (1001) fails.
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: '2001 Combined Keys',
+          content: validKeyboardJson({
+            rows: makeRows(10, 100),
+            variants: [
+              {
+                id: 'v1',
+                name: '超键',
+                rows: makeRows(10, 100),
+                asciiRows: [[{ label: 'overflow' }]],
+              },
+            ],
+          }),
+        }),
+      400,
+      'invalid',
+    )
+
+    // Snake-case rows also count toward the 2000-key limit.
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: '2001 Snake Keys',
+          content: validKeyboardJson({
+            rows: makeRows(10, 100),
+            variants: [{ id: 'v1', name: '蛇形', ascii_rows: makeRows(10, 100), number_rows: [[{ label: 'x' }]] }],
+          }),
+        }),
+      400,
+      'invalid',
+    )
+  })
+
+  it('enforces forbidden names, NFC collisions, data:image, backgroundImage, blocked words, and size inside variants', () => {
+    // Forbidden object keys inside variants (raw JSON so __proto__ is an own key).
+    for (const key of ['__proto__', 'constructor', 'prototype']) {
+      const rawJson = `{"version":2,"meta":{"id":"my.proto","name":"KB"},"rows":[[{"label":"a"}]],"variants":[{"id":"v1","name":"V","${key}":{}}]}`
+      expectMarketError(
+        () =>
+          validateAndNormalizeMarketUpload({
+            kind: 'keyboard',
+            name: 'Forbidden Key In Variant',
+            content: rawJson,
+          }),
+        400,
+        'invalid',
+      )
+    }
+
+    // NFC key collision inside variant keyGroups.
+    const nfcRaw =
+      '{"version":2,"meta":{"id":"my.nfcvar","name":"KB"},"rows":[[{"label":"a"}]],"variants":[{"id":"v1","name":"V","keyGroups":{"\u00e9":{},"e\u0301":{}}}]}'
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: 'NFC Variant',
+          content: nfcRaw,
+        }),
+      400,
+      'invalid',
+    )
+
+    // data:image and bad backgroundImage inside variants.
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: 'Image In Variant Row',
+          content: validKeyboardJson({
+            variants: [
+              {
+                id: 'v1',
+                name: 'V',
+                rows: [[{ label: 'a', value: 'data:image/png;base64,iVBORw0KGgo=' }]],
+              },
+            ],
+          }),
+        }),
+      400,
+      'invalid',
+    )
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: 'Bad BG In Variant',
+          content: validKeyboardJson({
+            variants: [{ id: 'v1', name: 'V', backgroundImage: '../secret' }],
+          }),
+        }),
+      400,
+      'invalid',
+    )
+
+    // Blocked words inside meta.variantName, variant name, variant key value, and variant recommendedSchemas.
+    for (const overrides of [
+      { meta: { id: 'my.bw1', name: 'KB', variantName: '傻逼主变体' } },
+      { variants: [{ id: 'v1', name: '傻逼变体' }] },
+      { variants: [{ id: 'v1', name: 'V', rows: [[{ label: 'a', value: '法轮功' }]] }] },
+      { variants: [{ id: 'v1', name: 'V', recommendedSchemas: ['fuck_schema'] }] },
+    ]) {
+      expectMarketError(
+        () =>
+          validateAndNormalizeMarketUpload({
+            kind: 'keyboard',
+            name: '正常键盘名',
+            content: validKeyboardJson(overrides),
+          }),
+        422,
+        'text_rejected',
+      )
+    }
+
+    // Oversized content caused by variants (> 256 KiB).
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: 'Huge Variant KB',
+          content: validKeyboardJson({
+            variants: [
+              {
+                id: 'v1',
+                name: '大变体',
+                rows: [[{ label: 'a', value: 'x'.repeat(MARKET_KEYBOARD_MAX_CONTENT_BYTES) }]],
+              },
+            ],
+          }),
+        }),
+      413,
+      'too_large',
+    )
   })
 })
