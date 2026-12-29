@@ -854,6 +854,7 @@ describe('keyboard variants & App parity', () => {
               arrLayer: [[{ label: 'x' }]],
               objLayer: { rows: [[{ label: 'y' }]] },
               emptyObjLayer: { rows: [] },
+              removedLayer: null,
             },
             keyGroups: {
               stroke: null,
@@ -999,7 +1000,8 @@ describe('keyboard variants & App parity', () => {
     expectInvalidKb({ variants: [{ id: 'v1', name: 'V', layers: [] }] })
     expectInvalidKb({ variants: [{ id: 'v1', name: 'V', layers: { '  ': [[{ label: 'a' }]] } }] })
     expectInvalidKb({ variants: [{ id: 'v1', name: 'V', layers: { sym: {} } }] })
-    expectInvalidKb({ variants: [{ id: 'v1', name: 'V', layers: { sym: null } }] })
+    // Only a variant can remove an inherited layer.
+    expectInvalidKb({ layers: { sym: null } })
     expectInvalidKb({ variants: [{ id: 'v1', name: 'V', layers: { sym: { rows: [[{}]] } } }] })
 
     // main layers invalid (object without rows, empty name, empty inner row)

@@ -576,6 +576,7 @@ function validateKeyboardRowsMatrix(
 
 function validateKeyboardLayersMap(
   raw: unknown,
+  allowNullRemoval: boolean,
   counters: KeyboardLayoutCounters,
 ): void {
   if (!isPlainObject(raw)) {
@@ -584,6 +585,9 @@ function validateKeyboardLayersMap(
   for (const [layerName, layerVal] of Object.entries(raw)) {
     if (layerName.trim().length === 0) {
       throw new MarketError('键盘 layers 名称不能为空', 400, 'invalid')
+    }
+    if (allowNullRemoval && layerVal === null) {
+      continue
     }
     const layerRows = isPlainObject(layerVal) ? layerVal.rows : layerVal
     validateKeyboardRowsMatrix(layerRows, false, counters)
@@ -611,7 +615,8 @@ function validateKeyboardRowsAndLayers(
   for (const layerKey of LAYER_MAP_KEYS) {
     const layersVal = obj[layerKey]
     if (layersVal !== undefined && layersVal !== null) {
-      validateKeyboardLayersMap(layersVal, counters)
+      // Only a variant (which has no required rows) may remove an inherited layer.
+      validateKeyboardLayersMap(layersVal, !requireRows, counters)
     }
   }
 }
