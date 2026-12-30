@@ -4,9 +4,19 @@ import { prisma } from '@/lib/prisma'
 import { billingChannels } from './billingChannels'
 import { storeAccountTokens } from './storeBilling'
 import { getUserAdoptionSummary } from './aiAdoptionMetrics'
+import {
+  aiCalendar,
+  computeAiQuota,
+  DAY_MS,
+  getTrialWindowKey,
+  isActiveSubscription,
+  type AiQuotaRemainingView,
+  type AiQuotaUsageCounts,
+} from './aiQuota'
 
-const DAY = 86_400_000
-const SHANGHAI_OFFSET = 8 * 3_600_000
+export { aiCalendar, computeAiQuota, getTrialWindowKey, isActiveSubscription, type AiQuotaRemainingView }
+
+const DAY = DAY_MS
 const TRIAL = { durationDays: 3, dailyPredictLimit: 150, monthlyPredictLimit: 300, dailyTransformLimit: 10, monthlyTransformLimit: 20 }
 const TIERS = [
   { tier: 'lite', name: 'Lite', monthly: 600, yearly: 4900, dailyPredictLimit: 300, monthlyPredictLimit: 6000, dailyTransformLimit: 35, monthlyTransformLimit: 500 },
@@ -39,37 +49,12 @@ export async function lockAiAccount(tx: Tx, userId: number) {
   await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`
 }
 
-export function aiCalendar(now: Date) {
-  const local = new Date(now.getTime() + SHANGHAI_OFFSET)
-  return {
-    dateKey: local.toISOString().slice(0, 10),
-    monthKey: local.toISOString().slice(0, 7),
-    resetAt: new Date(Math.floor(local.getTime() / DAY) * DAY + DAY - SHANGHAI_OFFSET),
-    monthResetAt: new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 1) - SHANGHAI_OFFSET),
-  }
-}
-
-export function isActiveSubscription(subscription: { status: string; startsAt: Date; expiresAt: Date | null } | null, now: Date) {
-  return subscription && ['TRIAL', 'ACTIVE'].includes(subscription.status)
-    && subscription.startsAt <= now && (!subscription.expiresAt || subscription.expiresAt > now)
-}
-
-interface UsageRollupRow {
-  todayPredict: number
-  todayTransform: number
-  trialTodayPredict: number
-  trialTodayTransform: number
-  monthPredict: number
-  monthTransform: number
-  trialMonthPredict: number
-  trialMonthTransform: number
-  trialTotalPredict: number
-  trialTotalTransform: number
+interface UsageRollupRow extends AiQuotaUsageCounts {
   globalPredict: number
   globalTransform: number
 }
 
-async function fetchUsageRollup(
+export async function fetchUserUsageRollup(
   db: Tx,
   userId: number,
   dateKey: string,
@@ -115,32 +100,16 @@ async function snapshotWithGlobal(db: Tx, userId: number, now: Date) {
   const subscription = await db.userSubscription.findUnique({ where: { userId }, include: { plan: true } })
   const current = isActiveSubscription(subscription, now) ? subscription : null
   const plan = current?.plan
-  const trialWindowStart = current?.tier === 'trial' ? current.startsAt : subscription?.trialClaimedAt ?? null
-  const trialKey = trialWindowStart ? aiCalendar(trialWindowStart).dateKey : null
-  const rollup = await fetchUsageRollup(db, userId, period.dateKey, period.monthKey, trialKey)
+  const trialKey = getTrialWindowKey(subscription, now)
+  const rollup = await fetchUserUsageRollup(db, userId, period.dateKey, period.monthKey, trialKey)
+  const computed = computeAiQuota(subscription, rollup, now)
   const today = { predict: rollup.todayPredict, transform: rollup.todayTransform }
-  const trialToday = { predict: rollup.trialTodayPredict, transform: rollup.trialTodayTransform }
   const monthUsage = { predict: rollup.monthPredict, transform: rollup.monthTransform }
-  const trialMonth = { predict: rollup.trialMonthPredict, transform: rollup.trialMonthTransform }
   const trialTotal = { predict: rollup.trialTotalPredict, transform: rollup.trialTotalTransform }
-  const quotaToday = current?.tier === 'trial'
-    ? trialToday
-    : { predict: Math.max(0, today.predict - trialToday.predict), transform: Math.max(0, today.transform - trialToday.transform) }
-  const quotaTotal = current?.tier === 'trial'
-    ? trialTotal
-    : { predict: Math.max(0, monthUsage.predict - trialMonth.predict), transform: Math.max(0, monthUsage.transform - trialMonth.transform) }
-  const limits = {
-    dailyPredict: plan?.dailyPredictLimit ?? 0, monthlyPredict: plan?.monthlyPredictLimit ?? 0,
-    dailyTransform: plan?.dailyTransformLimit ?? 0, monthlyTransform: plan?.monthlyTransformLimit ?? 0,
-  }
   const hasPaidPlan = Boolean(subscription && ['lite', 'pro', 'max'].includes(subscription.tier))
   const trialExpired = !current && subscription?.status === 'TRIAL' && Boolean(subscription.trialClaimedAt)
   const paidExpired = !current && hasPaidPlan && subscription?.status !== 'REVOKED'
     && Boolean(subscription?.expiresAt && subscription.expiresAt <= now)
-  const bonusPredict = subscription?.bonusPredictBalance ?? 0
-  const bonusTransform = subscription?.bonusTransformBalance ?? 0
-  const bonusPredictUsed = subscription?.bonusPredictUsed ?? 0
-  const bonusTransformUsed = subscription?.bonusTransformUsed ?? 0
   return {
     globalToday: { predict: rollup.globalPredict, transform: rollup.globalTransform },
     state: {
@@ -158,21 +127,12 @@ async function snapshotWithGlobal(db: Tx, userId: number, now: Date) {
       trialExpired,
       trialDays: TRIAL.durationDays, trialPredictTotal: TRIAL.monthlyPredictLimit, trialTransformTotal: TRIAL.monthlyTransformLimit,
       usage: {
-        today, month: monthUsage, trialTotal, limits,
-        remaining: {
-          dailyPredict: Math.max(0, limits.dailyPredict - quotaToday.predict),
-          dailyTransform: Math.max(0, limits.dailyTransform - quotaToday.transform),
-          monthlyPredict: Math.max(0, limits.monthlyPredict - quotaTotal.predict),
-          monthlyTransform: Math.max(0, limits.monthlyTransform - quotaTotal.transform),
-        },
-        bonus: {
-          predict: bonusPredict,
-          transform: bonusTransform,
-          predictUsed: bonusPredictUsed,
-          transformUsed: bonusTransformUsed,
-          predictTotal: bonusPredict + bonusPredictUsed,
-          transformTotal: bonusTransform + bonusTransformUsed,
-        },
+        today,
+        month: monthUsage,
+        trialTotal,
+        limits: computed.limits,
+        remaining: computed.remaining,
+        bonus: computed.bonus,
         resetAt: period.resetAt,
       },
     },
