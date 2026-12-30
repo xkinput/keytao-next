@@ -1351,6 +1351,14 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     // Malformed / negative / overflow / extra-field cursors -> 400 invalid
     const encodeRaw = (payload: unknown) =>
       Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
+    // PostgreSQL refuses these values, so they must not reach it.
+    for (const forged of [
+      { s: 'newest', p: '-271821-04-20T00:00:00.000Z', i: 'abc' },
+      { s: 'newest', p: '+010000-01-01T00:00:00.000Z', i: 'abc' },
+      { s: 'newest', p: '2026-12-30T00:00:00.000Z', i: 'abc\u0000def' },
+    ]) {
+      expectMarketError(() => decodeMarketCursor(encodeRaw(forged), 'newest'), 400, 'invalid')
+    }
     for (const [bad, sort] of [
       [{ s: 'downloads', v: -1, p: now.toISOString(), i: 'a' }, 'downloads'],
       [{ s: 'downloads', v: 1.5, p: now.toISOString(), i: 'a' }, 'downloads'],
@@ -1517,6 +1525,7 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     // 4. Author's own download -> returns counts without writing a row
     mockAuth.getSession.mockResolvedValueOnce({ id: 7, name: 'author' })
     const fakeTx = {
+      $executeRaw: vi.fn(async () => 0),
       $queryRaw: vi.fn().mockResolvedValueOnce([
         { id: 'item_own', userId: 7, status: 'PUBLISHED', downloadCount: 5, likeCount: 2 },
       ]),
@@ -1588,6 +1597,7 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     mockAuth.getSession.mockResolvedValueOnce({ id: 2, name: 'u2' })
     txSpy.mockImplementationOnce(async (fn: unknown) =>
       (fn as (tx: unknown) => Promise<unknown>)({
+        $executeRaw: vi.fn(async () => 0),
         $queryRaw: vi.fn().mockResolvedValueOnce([
           { id: 'item_h', userId: 1, status: 'HIDDEN', downloadCount: 1, likeCount: 0 },
         ]),
@@ -1604,6 +1614,7 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     mockAuth.getSession.mockResolvedValueOnce({ id: 1, name: 'owner' })
     txSpy.mockImplementationOnce(async (fn: unknown) =>
       (fn as (tx: unknown) => Promise<unknown>)({
+        $executeRaw: vi.fn(async () => 0),
         $queryRaw: vi.fn().mockResolvedValueOnce([
           { id: 'item_own', userId: 1, status: 'PUBLISHED', downloadCount: 1, likeCount: 0 },
         ]),
@@ -1620,6 +1631,7 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     mockAuth.getSession.mockResolvedValueOnce({ id: 2, name: 'u2' })
     txSpy.mockImplementationOnce(async (fn: unknown) =>
       (fn as (tx: unknown) => Promise<unknown>)({
+        $executeRaw: vi.fn(async () => 0),
         $queryRaw: vi.fn().mockResolvedValueOnce([
           { id: 'item_1', userId: 1, status: 'PUBLISHED', downloadCount: 1, likeCount: 0 },
         ]),
@@ -1644,6 +1656,7 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     const updateDownload = vi.fn().mockResolvedValueOnce({})
     txSpy.mockImplementationOnce(async (fn: unknown) =>
       (fn as (tx: unknown) => Promise<unknown>)({
+        $executeRaw: vi.fn(async () => 0),
         $queryRaw: queryRaw,
         marketDownload: {
           findUnique: vi.fn().mockResolvedValueOnce({ likedAt: null }),

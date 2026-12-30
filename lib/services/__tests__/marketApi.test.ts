@@ -1382,6 +1382,31 @@ describe('Market API integration (DB-backed)', () => {
     expect((await deletedLike.json()).code).toBe('unauthorized')
 
     // Rate limit enforcement for downloads (60/h) and likes (120/h) with fresh user.
+    // A login that no longer works must not count as one more, anonymous person.
+    const beforeStale = await prisma.marketItem.findUniqueOrThrow({ where: { id: item2.id } })
+    const stale = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${item2.id}/download`, {
+        method: 'POST',
+        token: 'not-a-valid-token',
+        headers: { 'x-real-ip': '203.0.113.77' },
+      }),
+      { params: Promise.resolve({ id: item2.id }) },
+    )
+    expect(stale.status).toBe(401)
+    const afterStale = await prisma.marketItem.findUniqueOrThrow({ where: { id: item2.id } })
+    expect(afterStale.downloadCount).toBe(beforeStale.downloadCount)
+
+    // The times are UTC like every other time in the database, whatever its own time zone is.
+    for (const row of await prisma.marketDownload.findMany({ where: { itemId: item2.id } })) {
+      expect(Math.abs(Date.now() - row.createAt.getTime())).toBeLessThan(5 * 60 * 1000)
+    }
+
+    const badId = await downloadItem(
+      makeRequest('http://localhost/api/market/items/x/download', { method: 'POST' }),
+      { params: Promise.resolve({ id: 'a\u0000b' }) },
+    )
+    expect(badId.status).toBe(404)
+
     const rateUser = await createTestUser({
       name: 'secret_login_rate',
       email: 'test_market_rate@example.com',

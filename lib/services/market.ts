@@ -987,6 +987,14 @@ export function encodeMarketCursor(
   ).toString('base64url')
 }
 
+const ITEM_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+
+function assertItemId(id: string): void {
+  if (!ITEM_ID_PATTERN.test(id)) {
+    throw new MarketError('条目不存在', 404, 'not_found')
+  }
+}
+
 export function decodeMarketCursor(
   cursor: string,
   expectedSort: MarketSort = 'newest',
@@ -1000,11 +1008,12 @@ export function decodeMarketCursor(
     const keys = Object.keys(parsed)
     const p = parsed.p
     const i = parsed.i
-    if (typeof p !== 'string' || typeof i !== 'string' || i.length === 0 || i.length > 64) {
+    if (typeof p !== 'string' || typeof i !== 'string' || !ITEM_ID_PATTERN.test(i)) {
       throw new Error('invalid')
     }
     const date = new Date(p)
-    if (Number.isNaN(date.getTime()) || date.toISOString() !== p) {
+    // Years before 1970 or beyond four digits are never ours; PostgreSQL refuses some of them.
+    if (!/^\d{4}-/.test(p) || !(date.getTime() >= 0) || date.toISOString() !== p) {
       throw new Error('invalid')
     }
 
@@ -1348,6 +1357,7 @@ export async function getMarketItem(
   id: string,
   request: Request,
 ): Promise<{ item: PublicMarketItem | OwnMarketItem; isPrivate: boolean }> {
+  assertItemId(id)
   enforcePublicMarketReadRateLimit(request)
 
   const row = await prisma.marketItem.findUnique({
@@ -1385,6 +1395,7 @@ export async function getMarketItemContentResponse(
   id: string,
   request: Request,
 ): Promise<Response> {
+  assertItemId(id)
   enforcePublicMarketReadRateLimit(request)
 
   const row = await prisma.marketItem.findUnique({
@@ -1445,6 +1456,7 @@ export async function updateOwnMarketItem(
   id: string,
   request: Request,
 ): Promise<{ item: OwnMarketItem }> {
+  assertItemId(id)
   const session = await requireMarketSession()
   const rawBody = await readLimitedJson(request, MARKET_PATCH_MAX_REQUEST_BYTES)
 
@@ -1495,6 +1507,7 @@ export async function updateOwnMarketItem(
 }
 
 export async function deleteOwnMarketItem(id: string): Promise<void> {
+  assertItemId(id)
   const session = await requireMarketSession()
 
   const existing = await prisma.marketItem.findUnique({
@@ -1524,7 +1537,12 @@ export async function recordMarketDownload(
   id: string,
   request: Request,
 ): Promise<MarketStatsResult> {
+  assertItemId(id)
   const userId = await getOptionalSessionId(request)
+  // A login that no longer works is not an anonymous person: it would count the same one twice.
+  if (userId === null && request.headers.has('authorization')) {
+    throw new MarketError('请先登录', 401, 'unauthorized')
+  }
   const ip = extractClientIp(request)
 
   if (userId === null && !ip) {
@@ -1554,6 +1572,8 @@ export async function recordMarketDownload(
   }
 
   return await prisma.$transaction(async (tx) => {
+    // Without this a waiting request keeps its pool connection until the other one is done.
+    await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
     const [item] = await tx.$queryRaw<
       Array<{
         id: string
@@ -1615,7 +1635,7 @@ export async function recordMarketDownload(
 
       const inserted = await tx.$queryRaw<Array<{ actorKey: string }>>`
         INSERT INTO "market_downloads" ("itemId", "actorKey", "userId", "createAt")
-        VALUES (${item.id}, ${userKey}, ${userId}, NOW())
+        VALUES (${item.id}, ${userKey}, ${userId}, ${new Date()})
         ON CONFLICT ("itemId", "actorKey") DO NOTHING
         RETURNING "actorKey"
       `
@@ -1645,7 +1665,7 @@ export async function recordMarketDownload(
     const anonKey = deriveAnonymousDownloadActorKey(item.id, ip)
     const inserted = await tx.$queryRaw<Array<{ actorKey: string }>>`
       INSERT INTO "market_downloads" ("itemId", "actorKey", "userId", "createAt")
-      VALUES (${item.id}, ${anonKey}, NULL, NOW())
+      VALUES (${item.id}, ${anonKey}, NULL, ${new Date()})
       ON CONFLICT ("itemId", "actorKey") DO NOTHING
       RETURNING "actorKey"
     `
@@ -1675,6 +1695,7 @@ export async function setMarketItemLike(
   id: string,
   request: Request,
 ): Promise<MarketStatsResult> {
+  assertItemId(id)
   const session = await requireMarketSession()
 
   const rate = await consumeRateLimit(`market:like:user:${session.id}`, {
@@ -1697,6 +1718,8 @@ export async function setMarketItemLike(
   const desiredLiked = rawBody.liked
 
   return await prisma.$transaction(async (tx) => {
+    // Without this a waiting request keeps its pool connection until the other one is done.
+    await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
     const [item] = await tx.$queryRaw<
       Array<{
         id: string
@@ -1795,6 +1818,7 @@ export async function listMarketMarks(): Promise<{ items: MarketMarkItem[] }> {
 }
 
 export async function reportMarketItem(id: string, request: Request): Promise<void> {
+  assertItemId(id)
   const reporterId = await getOptionalSessionId(request)
   const ip = extractClientIp(request)
   if (reporterId === null && !ip) {
@@ -1908,6 +1932,7 @@ export async function moderateAdminMarketItem(
   id: string,
   request: Request,
 ): Promise<{ item: AdminMarketItem }> {
+  assertItemId(id)
   const rawBody = await readLimitedJson(request, MARKET_ADMIN_ACTION_MAX_REQUEST_BYTES)
   if (!isPlainObject(rawBody)) {
     throw new MarketError('请求格式错误', 400, 'invalid')
