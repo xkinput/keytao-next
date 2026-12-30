@@ -61,16 +61,22 @@ object length and attachment filename. Missing downloads or head objects return
 404. Head returns JSON `{size, sha256}` from `BUCKET` (falling back to `CDN`
 for `market/` keys), using the stored R2 checksum; a missing checksum fails closed.
 
-For `market/` keys, `publish` streams the object from `BUCKET` to `CDN` with its
-verified SHA-256 and content type and removes it from `BUCKET` only after `CDN`
-accepts the write; `unpublish` does the reverse. Both are idempotent (already in
-destination → cleans up any leftover in source and returns 204; absent from both
-→ 404) and never leave the object in neither bucket. `delete` returns 204
-idempotently and removes `market/` keys from both `BUCKET` and `CDN` (legacy
-keys delete from `BUCKET` only). No key outside the `market/` patterns can touch
-`CDN`. Invalid authorization returns 403; unsupported paths or methods return
-404. Responses use `Cache-Control: private, no-store` and
-`X-Content-Type-Options: nosniff`.
+For `market/` keys, the private `BUCKET` keeps the master copy until the row is
+really deleted (`delete` / garbage collection):
+- `publish` copies the object from `BUCKET` to `CDN` (`onlyIf: {etagDoesNotMatch: "*"}`)
+  with its verified SHA-256 and content type without deleting it from `BUCKET`.
+  Idempotent: if already present in `CDN`, returns 204 without touching `BUCKET`;
+  if absent from both, returns 404.
+- `unpublish` deletes the public copy from `CDN` and returns 204 while keeping
+  the master copy in `BUCKET` (if the object is missing from `BUCKET` for any
+  legacy reason, it recovers `CDN -> BUCKET` before deleting from `CDN`; if
+  absent from both, returns 404).
+- `delete` returns 204 idempotently and removes `market/` keys from both
+  `BUCKET` and `CDN` (legacy keys delete from `BUCKET` only).
+
+No key outside the `market/` patterns can touch `CDN`. Invalid authorization
+returns 403; unsupported paths or methods return 404. Responses use
+`Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`.
 
 ## Deployment
 
@@ -95,6 +101,10 @@ The Worker returns 503 between the initial deployment and setting the secret.
 Keep `keytao.rea.ink` DNS-only (Grey Cloud) pointing at ECS; the custom-domain
 route in `wrangler.toml` configures only `files.keytao.rea.ink`. Neither the
 R2 public endpoint nor S3 credentials are needed.
+
+For market deployments, follow the rollout order in [`deploy/README.md`](../../deploy/README.md):
+deploy `workers/public-cdn` first, then `workers/scheme-files` (with the `CDN`
+binding), and finally `keytao-next` on ECS.
 
 ## Local checks and remaining verification
 

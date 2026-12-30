@@ -3,8 +3,15 @@
 Read-only Cloudflare Worker + R2 public distribution layer for:
 - `keytao-app` cross-platform release installers & auto-update index (`/releases/app/index.json`, `/releases/app/<tag>/<filename>`)
 - In-app Rime schemes, addons, grammar/reranker language models, and recommended Git templates (`/schemes/manifest.json`, `/schemes/packages/...`)
+- Online market public files (`/market/themes/<uuid>.json`, `/market/keyboards/<uuid>.json`, `/market/schemes/<uuid>.zip`)
 
-This bucket (`keytao-public-cdn`) is isolated from private user cloud backups (`keytao-scheme-packages` on `files.keytao.rea.ink`). All writes occur out-of-band via authenticated R2 S3 credentials in `keytao-app` GitHub Actions (`release.yml` and `sync-cdn.yml`); the Worker strictly allows `GET`, `HEAD`, and `OPTIONS` only.
+This bucket (`keytao-public-cdn`) is isolated from private user cloud backups (`keytao-scheme-packages` on `files.keytao.rea.ink`). This Worker strictly allows `GET`, `HEAD`, and `OPTIONS` only:
+- `/releases/app/*` and `/schemes/*` are written out-of-band via authenticated R2 S3 credentials in `keytao-app` GitHub Actions (`release.yml` and `sync-cdn.yml`), cached as mutable manifests (`max-age=300`) or immutable assets (`max-age=31536000, immutable`).
+- `/market/*` keys are published, unpublished, and deleted exclusively by the `keytao-scheme-files` Worker through its `CDN` binding (guarded strictly to the three market key patterns). They are always served with `Cache-Control: public, max-age=3600, s-maxage=3600` (so hidden or deleted items expire within an hour at most) and `X-Content-Type-Options: nosniff`: `.json` as `application/json; charset=utf-8` without `Content-Disposition`, and `.zip` as `application/zip` with `Content-Disposition: attachment; filename="<uuid>.zip"`.
+
+## Rollout Order (Market Files)
+
+Deploy this Worker **before** `workers/scheme-files` and `keytao-next` so `/market/*` URLs are served as soon as new market items are published. See [`deploy/README.md`](../../deploy/README.md) for the full rollout order, pre-cutover DB count check, and rollback steps.
 
 ## One-Time Provisioning
 

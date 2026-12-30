@@ -37,3 +37,53 @@ Keep `rea.ink` on Cloudflare:
 ```bash
 cd /opt/keytao/deploy && ./update.sh
 ```
+
+## Market Schemes & Public Files: Going Online and Rollback
+
+### Pre-cutover Checks
+
+1. **Verify `FILES_SIGNING_SECRET` matches identically in both places:**
+   - Cloudflare Worker `keytao-scheme-files` (`wrangler secret put FILES_SIGNING_SECRET`).
+   - ECS `/opt/keytao/deploy/.env.app` (and confirm `FILES_BASE_URL` / `CDN_PUBLIC_BASE_URL` are unset or set to `https://files.keytao.rea.ink` / `https://dl.keytao.rea.ink`).
+   - If `FILES_SIGNING_SECRET` is missing on ECS, all market uploads, content-changing `PATCH`, and file-backed moderation return `503 unavailable`.
+2. **Check pre-existing market items in PostgreSQL:**
+   ```bash
+   docker exec keytao-postgres psql -U keytao -d keytao -c 'SELECT COUNT(*) FROM market_items;'
+   ```
+   - Confirm the count is `0`. Pre-existing rows do not automatically receive a `market_files` row or public CDN `fileUrl` (released Apps continue reading `/content`, but new Apps that load themes/keyboards from `fileUrl` only will not be able to load items without `market_files` unless backfilled first).
+
+### Deploy Order (Strict)
+
+1. **Deploy `workers/public-cdn` (`dl.keytao.rea.ink`):**
+   ```bash
+   cd workers/public-cdn && wrangler deploy
+   ```
+   Enables `/market/*` serving with 1-hour cache (`public, max-age=3600, s-maxage=3600`) and `nosniff`. No impact on existing `/releases/app/*` or `/schemes/*`.
+2. **Deploy `workers/scheme-files` (`files.keytao.rea.ink`):**
+   ```bash
+   cd workers/scheme-files && wrangler deploy
+   ```
+   Adds the `CDN` (`keytao-public-cdn`) binding and `/internal/publish`, `/internal/unpublish`, and dual-bucket market `/internal/delete` (keeping the master copy in private `BUCKET` until deletion). Keeps the existing `FILES_SIGNING_SECRET`. No impact on legacy `scheme-packages/*`.
+3. **Deploy `keytao-next` on ECS:**
+   Merge to `main` (runs `.github/workflows/docker-deploy.yml` -> GHCR -> `/opt/keytao/deploy/update.sh`), or run `/opt/keytao/deploy/update.sh` directly.
+   - `update.sh` stops the old `keytao-next` container before starting the new one.
+   - `scripts/docker-entrypoint.sh` runs `prisma migrate deploy` before `node server.js` opens port 3000.
+   - **Migration note:** `origin/main` (`d5d46c9`) already has `20261230150000_raise_transform_limits` applied, without `20261230130000_add_market_downloads_and_likes` or `20261230140000_add_market_schemes_and_files`. Deploying this release cleanly applies both earlier-timestamped additive migrations (`20261230130000` and `20261230140000`) in one pass.
+
+### Rollback (Way Back)
+
+1. **Before rolling `keytao-next` back to an earlier image (`d5d46c9` / `51355d8`), check for `'scheme'` rows:**
+   ```bash
+   docker exec keytao-postgres psql -U keytao -d keytao -c "SELECT id, name, status FROM market_items WHERE kind = 'scheme';"
+   ```
+   Older server images do not know the `'scheme'` enum value and query all rows (including `HIDDEN`) in `/mine` and admin.
+2. **If any `'scheme'` rows exist, delete them and clean up their R2 objects first** (hiding is not enough):
+   - Collect their `storageKey`s from `market_files`, delete those objects from both `keytao-public-cdn` and `keytao-scheme-packages`, then delete the `'scheme'` rows from `market_items` (and their detached `market_files` rows).
+3. **Roll back the `keytao-next` container on ECS:**
+   Pin `KEYTAO_NEXT_IMAGE` in `/opt/keytao/deploy/.env` to the previous image digest/tag and recreate only `keytao-next`:
+   ```bash
+   cd /opt/keytao/deploy && docker compose up -d --no-deps --force-recreate keytao-next
+   ```
+   Themes and keyboards created on the new server still have their full JSON in `market_items.content`, so the previous server continues serving `/content`.
+4. **Do not revert database migrations:** PostgreSQL enum values cannot be dropped in place, and once no `'scheme'` rows exist, the added nullable columns, `market_downloads`, and `market_files` tables are harmless to the older server.
+5. **Workers:** Both `public-cdn` and `scheme-files` remain backward compatible with legacy traffic and can stay deployed or be rolled back independently via `wrangler rollback`.
