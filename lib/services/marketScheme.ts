@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import type { Prisma } from '@prisma/client'
+import type { MarketItemStatus, Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { readLimitedJson } from '@/lib/limitedJsonBody'
 import {
   deleteObject,
   headObject,
+  isObjectNotFoundError,
   isObjectStorageConfigured,
   PRESIGN_EXPIRY_SECONDS,
   presignPut,
   publishObject,
+  unpublishObject,
 } from '@/lib/objectStorage'
 import { PACKAGE_UPLOAD_RETENTION_MS } from '@/lib/schemeSync'
 import { containsBlockedSafetyTerm } from '@/lib/services/aiPredictSafety'
@@ -292,6 +294,9 @@ export function validateAndNormalizeSchemeInfo(rawContent: unknown): {
     if (typeof rawSchema.id !== 'string' || !SCHEME_ID_PATTERN.test(rawSchema.id)) {
       throw new MarketError('schema.id 格式无效', 400, 'invalid')
     }
+    if (rawSchema.id.length > 1) {
+      contentStrings.push(rawSchema.id)
+    }
     const entry: MarketSchemeSchemaEntry = { id: rawSchema.id }
 
     if (rawSchema.name !== undefined) {
@@ -361,6 +366,10 @@ export function validateAndNormalizeSchemeInfo(rawContent: unknown): {
             ),
           )
         }
+        const joinedStates = states.join('')
+        if (charLength(joinedStates) > 1) {
+          contentStrings.push(joinedStates)
+        }
         switches.push(states)
       }
       if (switches.length > 0) {
@@ -413,6 +422,9 @@ export function validateAndNormalizeSchemeInfo(rawContent: unknown): {
         if (typeof dep !== 'string' || !SCHEME_ID_PATTERN.test(dep)) {
           throw new MarketError('schema.dependencies 包含无效的方案 ID', 400, 'invalid')
         }
+        if (dep.length > 1) {
+          contentStrings.push(dep)
+        }
         dependencies.push(dep)
       }
       if (dependencies.length > 0) {
@@ -451,6 +463,18 @@ export function validateAndNormalizeSchemeInfo(rawContent: unknown): {
       SCHEME_FILE_NAME_MAX_CHARS,
       contentStrings,
     )
+    const pathParts = fileName.split(/[/\\]+/).filter((part) => part.length > 0)
+    for (const part of pathParts) {
+      if (charLength(part) > 1) {
+        contentStrings.push(part)
+      }
+    }
+    if (pathParts.length > 1) {
+      const collapsedPath = pathParts.join('')
+      if (charLength(collapsedPath) > 1) {
+        contentStrings.push(collapsedPath)
+      }
+    }
     const fileSize = assertBoundedInt(rawFile.size, 'files.size', 0, SCHEME_MAX_TOTAL_BYTES)
     normalizedFiles.push({ name: fileName, size: fileSize })
   }
@@ -542,22 +566,285 @@ export function validateAndNormalizeSchemeUpload(rawBody: unknown): ValidatedMar
   }
 }
 
+const MAX_FILE_SYNC_ATTEMPTS = 5
+const storageKeyLocks = new Map<string, Promise<unknown>>()
+
+export async function withStorageKeyLock<T>(
+  storageKey: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = storageKeyLocks.get(storageKey) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const tail = prev.then(() => gate)
+  storageKeyLocks.set(storageKey, tail)
+  await prev
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (storageKeyLocks.get(storageKey) === tail) {
+      storageKeyLocks.delete(storageKey)
+    }
+  }
+}
+
+async function unpublishObjectIgnoreNotFound(storageKey: string): Promise<void> {
+  try {
+    await unpublishObject(storageKey)
+  } catch (error) {
+    if (isObjectNotFoundError(error)) {
+      return
+    }
+    throw error
+  }
+}
+
+interface ItemFileTarget {
+  status: MarketItemStatus
+  fileId: string | null
+  storageKey: string | null
+}
+
+async function readItemFileTarget(itemId: string): Promise<ItemFileTarget | null> {
+  return await prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
+      const [item] = await tx.$queryRaw<Array<{ id: string; status: MarketItemStatus }>>`
+        SELECT id, status
+        FROM "market_items"
+        WHERE id = ${itemId}
+        FOR UPDATE
+      `
+      if (!item) return null
+      const file = await tx.marketFile.findUnique({
+        where: { itemId },
+        select: { id: true, storageKey: true },
+      })
+      return {
+        status: item.status,
+        fileId: file?.id ?? null,
+        storageKey: file?.storageKey ?? null,
+      }
+    },
+    { timeout: 10_000 },
+  )
+}
+
+/**
+ * Ensures an unlinked market_files row is not left in the public CDN bucket.
+ * Never holds a DB lock across the store call; if the row was concurrently linked
+ * to an item while unpublishing, re-syncs that item afterwards.
+ */
+export async function demoteUnlinkedMarketFile(
+  fileId: string,
+  storageKey: string,
+  options: { detachUser: boolean },
+): Promise<boolean> {
+  if (!isObjectStorageConfigured()) {
+    await prisma.marketFile.updateMany({
+      where: { id: fileId, itemId: null },
+      data: { inPublic: true, ...(options.detachUser ? { userId: null } : {}) },
+    })
+    return false
+  }
+
+  let linkedItemId: string | null = null
+  let demoted = false
+  try {
+    await withStorageKeyLock(storageKey, async () => {
+      const current = await prisma.marketFile.findUnique({
+        where: { id: fileId },
+        select: { itemId: true },
+      })
+      if (!current || current.itemId !== null) {
+        return
+      }
+      if (options.detachUser) {
+        await prisma.marketFile.updateMany({
+          where: { id: fileId, itemId: null },
+          data: { userId: null },
+        })
+      }
+      await unpublishObjectIgnoreNotFound(storageKey)
+      const after = await prisma.marketFile.findUnique({
+        where: { id: fileId },
+        select: { itemId: true },
+      })
+      if (after?.itemId) {
+        linkedItemId = after.itemId
+      } else {
+        await prisma.marketFile.updateMany({
+          where: { id: fileId, itemId: null },
+          data: { inPublic: false },
+        })
+        demoted = true
+      }
+    })
+  } catch (error) {
+    console.error('[market] failed to demote unlinked file from public CDN:', fileId, error)
+    // Mark inPublic=true so prioritized GC removes it as soon as the store recovers.
+    await prisma.marketFile
+      .updateMany({
+        where: { id: fileId, itemId: null },
+        data: { inPublic: true, ...(options.detachUser ? { userId: null } : {}) },
+      })
+      .catch(() => {})
+    return false
+  }
+
+  if (linkedItemId) {
+    try {
+      await syncMarketItemFileLocation(linkedItemId)
+    } catch (error) {
+      console.error('[market] post-demote sync failed for item:', linkedItemId, error)
+    }
+  }
+  return demoted
+}
+
+/**
+ * Converges the object store location of an item's current file with what the DB says:
+ * PUBLISHED -> public CDN, HIDDEN -> private BUCKET.
+ * Reads state under a short FOR UPDATE lock, performs the store move with no DB lock held,
+ * and re-verifies under the row lock (repeating a bounded number of times on concurrent changes).
+ */
+export async function syncMarketItemFileLocation(itemId: string): Promise<void> {
+  assertObjectStorageAvailable()
+
+  for (let attempt = 0; attempt < MAX_FILE_SYNC_ATTEMPTS; attempt++) {
+    const target = await readItemFileTarget(itemId)
+    if (!target || !target.fileId || !target.storageKey) {
+      return
+    }
+
+    const { status, fileId, storageKey } = target
+    let objectMissing = false
+    let storeError: unknown = null
+
+    await withStorageKeyLock(storageKey, async () => {
+      if (status === 'PUBLISHED') {
+        await prisma.marketFile.updateMany({
+          where: { id: fileId },
+          data: { inPublic: true },
+        })
+        try {
+          await publishObject(storageKey)
+        } catch (error) {
+          if (isObjectNotFoundError(error)) {
+            objectMissing = true
+            return
+          }
+          storeError = error
+        }
+      } else {
+        try {
+          await unpublishObject(storageKey)
+        } catch (error) {
+          if (isObjectNotFoundError(error)) {
+            objectMissing = true
+            return
+          }
+          storeError = error
+        }
+      }
+    })
+
+    const after = await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
+        const [item] = await tx.$queryRaw<Array<{ id: string; status: MarketItemStatus }>>`
+          SELECT id, status
+          FROM "market_items"
+          WHERE id = ${itemId}
+          FOR UPDATE
+        `
+        if (!item) return null
+        const file = await tx.marketFile.findUnique({
+          where: { itemId },
+          select: { id: true, storageKey: true },
+        })
+        if (item.status === status && file?.id === fileId) {
+          if (status === 'HIDDEN' && !storeError) {
+            await tx.marketFile.updateMany({
+              where: { id: fileId, itemId },
+              data: { inPublic: false },
+            })
+          }
+          return { matched: true as const }
+        }
+        return { matched: false as const }
+      },
+      { timeout: 10_000 },
+    )
+
+    if (after?.matched) {
+      if (storeError) {
+        throw storeError
+      }
+      if (objectMissing) {
+        throw new MarketError('文件不存在，请稍后重试', 503, 'unavailable')
+      }
+      return
+    }
+
+    // DB changed while the store call was in flight (even if the store call timed out after working!).
+    // If we tried to publish `storageKey` and that file is now unlinked, pull it out of CDN immediately.
+    if (status === 'PUBLISHED' && !objectMissing) {
+      await demoteUnlinkedMarketFile(fileId, storageKey, { detachUser: false })
+    }
+
+    if (!after) {
+      return
+    }
+    // Otherwise status or fileId changed on the still-existing item -> loop and converge!
+  }
+
+  throw new MarketError('条目状态正在变更，请稍后重试', 503, 'unavailable')
+}
+
 export async function collectMarketFileGarbage(): Promise<void> {
   if (!isObjectStorageConfigured()) return
   try {
-    const expired = await prisma.$queryRaw<Array<{ id: string; storageKey: string }>>`
-      SELECT id, "storageKey"
+    const candidates = await prisma.$queryRaw<
+      Array<{
+        id: string
+        userId: number | null
+        storageKey: string
+        inPublic: boolean
+        ageMs: number
+      }>
+    >`
+      SELECT id, "userId", "storageKey", "inPublic",
+             (EXTRACT(EPOCH FROM ((clock_timestamp() AT TIME ZONE 'UTC') - "createAt")) * 1000)::double precision AS "ageMs"
       FROM "market_files"
       WHERE "itemId" IS NULL
-        AND "createAt" <= (clock_timestamp() AT TIME ZONE 'UTC') - (${PACKAGE_UPLOAD_RETENTION_MS} * INTERVAL '1 millisecond')
-      ORDER BY "createAt" ASC, id ASC
+        AND (
+          "inPublic" = true
+          OR "createAt" <= (clock_timestamp() AT TIME ZONE 'UTC') - (${PACKAGE_UPLOAD_RETENTION_MS} * INTERVAL '1 millisecond')
+        )
+      ORDER BY "inPublic" DESC, "createAt" ASC, id ASC
       LIMIT ${MARKET_GARBAGE_BATCH_LIMIT}
     `
-    for (const row of expired) {
+    for (const row of candidates) {
       try {
-        await deleteObject(row.storageKey)
-        await prisma.marketFile.deleteMany({
-          where: { id: row.id, itemId: null },
+        const isOpenSchemeUpload =
+          row.inPublic &&
+          row.userId !== null &&
+          row.storageKey.startsWith('market/schemes/') &&
+          row.ageMs < PACKAGE_UPLOAD_RETENTION_MS
+        if (isOpenSchemeUpload) {
+          // Move a timed-out open scheme package back out of public CDN while keeping it in BUCKET for retry.
+          await demoteUnlinkedMarketFile(row.id, row.storageKey, { detachUser: false })
+          continue
+        }
+        await withStorageKeyLock(row.storageKey, async () => {
+          await deleteObject(row.storageKey)
+          await prisma.marketFile.deleteMany({
+            where: { id: row.id, itemId: null },
+          })
         })
       } catch (error) {
         console.error('[market] garbage collection failed for file:', row.id, error)
@@ -609,22 +896,20 @@ export async function createMarketPackage(request: Request): Promise<{
       await tx.$executeRaw`SET LOCAL statement_timeout = '10s'`
       await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${session.id} FOR UPDATE`
 
-      const [totalCount, schemeCount, openUploadRows] = await Promise.all([
-        tx.marketItem.count({
-          where: { userId: session.id, status: 'PUBLISHED' },
-        }),
-        tx.marketItem.count({
-          where: { userId: session.id, kind: 'scheme', status: 'PUBLISHED' },
-        }),
-        tx.$queryRaw<Array<{ count: bigint }>>`
-          SELECT COUNT(*)::bigint AS count
-          FROM "market_files"
-          WHERE "userId" = ${session.id}
-            AND "itemId" IS NULL
-            AND "storageKey" LIKE 'market/schemes/%'
-            AND "createAt" > (clock_timestamp() AT TIME ZONE 'UTC') - (${MARKET_PACKAGE_LINK_MAX_AGE_MS} * INTERVAL '1 millisecond')
-        `,
-      ])
+      const totalCount = await tx.marketItem.count({
+        where: { userId: session.id, status: 'PUBLISHED' },
+      })
+      const schemeCount = await tx.marketItem.count({
+        where: { userId: session.id, kind: 'scheme', status: 'PUBLISHED' },
+      })
+      const openUploadRows = await tx.$queryRaw<Array<{ count: bigint }>>`
+        SELECT COUNT(*)::bigint AS count
+        FROM "market_files"
+        WHERE "userId" = ${session.id}
+          AND "itemId" IS NULL
+          AND "storageKey" LIKE 'market/schemes/%'
+          AND "createAt" > (clock_timestamp() AT TIME ZONE 'UTC') - (${MARKET_PACKAGE_LINK_MAX_AGE_MS} * INTERVAL '1 millisecond')
+      `
 
       if (totalCount >= MARKET_ITEM_LIMIT) {
         throw new MarketError(`每位用户最多分享 ${MARKET_ITEM_LIMIT} 个条目`, 409, 'limit_reached')
@@ -677,6 +962,7 @@ interface PackageFileRow {
   size: number
   sha256: string
   storageKey: string
+  inPublic: boolean
   ageMs: number
 }
 
@@ -687,7 +973,7 @@ export async function createMarketSchemeItem(
   const validated = validateAndNormalizeSchemeUpload(rawBody)
 
   const [fileRow] = await prisma.$queryRaw<PackageFileRow[]>`
-    SELECT id, "userId", "itemId", size, sha256, "storageKey",
+    SELECT id, "userId", "itemId", size, sha256, "storageKey", "inPublic",
            (EXTRACT(EPOCH FROM ((clock_timestamp() AT TIME ZONE 'UTC') - "createAt")) * 1000)::double precision AS "ageMs"
     FROM "market_files"
     WHERE id = ${validated.packageId}
@@ -725,7 +1011,21 @@ export async function createMarketSchemeItem(
     throw new MarketError('上传凭证已过期，请重新上传', 400, 'invalid')
   }
 
-  // Verify the uploaded ZIP in the private bucket before publishing (no DB lock held).
+  // Pre-check item/scheme limits before touching object storage (M5).
+  const preTotalCount = await prisma.marketItem.count({
+    where: { userId, status: 'PUBLISHED' },
+  })
+  if (preTotalCount >= MARKET_ITEM_LIMIT) {
+    throw new MarketError(`每位用户最多分享 ${MARKET_ITEM_LIMIT} 个条目`, 409, 'limit_reached')
+  }
+  const preSchemeCount = await prisma.marketItem.count({
+    where: { userId, kind: 'scheme', status: 'PUBLISHED' },
+  })
+  if (preSchemeCount >= MARKET_SCHEME_LIMIT) {
+    throw new MarketError(`每位用户最多分享 ${MARKET_SCHEME_LIMIT} 个方案`, 409, 'limit_reached')
+  }
+
+  // Verify the uploaded ZIP in storage (BUCKET or CDN fallback) before publishing (no DB lock held).
   let head: { size: number; sha256: string } | null
   try {
     head = await headObject(fileRow.storageKey)
@@ -765,101 +1065,122 @@ export async function createMarketSchemeItem(
   }
 
   // Move from private bucket to public CDN before entering the DB transaction (30s timeout).
+  // Keep inPublic=false while this request is in flight so concurrent GC never touches it;
+  // commit sets inPublic=true (with itemId), and any failure marks inPublic=true only if demote fails.
   try {
-    await publishObject(fileRow.storageKey)
+    await withStorageKeyLock(fileRow.storageKey, async () => {
+      await publishObject(fileRow.storageKey)
+    })
   } catch (error) {
     console.error('[market] publishObject failed for scheme package:', fileRow.id, error)
+    // Even if publish timed out after moving the file to CDN, pull it back to BUCKET if still unlinked.
+    await demoteUnlinkedMarketFile(fileRow.id, fileRow.storageKey, { detachUser: false })
     throw new MarketError('文件发布失败，请稍后重试', 503, 'unavailable')
   }
 
-  const result = await prisma.$transaction(
-    async (tx) => {
-      await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
-      await tx.$executeRaw`SET LOCAL statement_timeout = '10s'`
-      await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${userId} FOR UPDATE`
+  let result: { item: OwnMarketItem; created: boolean }
+  try {
+    result = await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
+        await tx.$executeRaw`SET LOCAL statement_timeout = '10s'`
+        await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${userId} FOR UPDATE`
 
-      const [lockedFile] = await tx.$queryRaw<PackageFileRow[]>`
-        SELECT id, "userId", "itemId", size, sha256, "storageKey",
-               (EXTRACT(EPOCH FROM ((clock_timestamp() AT TIME ZONE 'UTC') - "createAt")) * 1000)::double precision AS "ageMs"
-        FROM "market_files"
-        WHERE id = ${validated.packageId}
-        FOR UPDATE
-      `
+        const [lockedFile] = await tx.$queryRaw<PackageFileRow[]>`
+          SELECT id, "userId", "itemId", size, sha256, "storageKey", "inPublic",
+                 (EXTRACT(EPOCH FROM ((clock_timestamp() AT TIME ZONE 'UTC') - "createAt")) * 1000)::double precision AS "ageMs"
+          FROM "market_files"
+          WHERE id = ${validated.packageId}
+          FOR UPDATE
+        `
 
-      const existing = await tx.marketItem.findUnique({
-        where: {
-          userId_kind_contentHash: {
+        const existing = await tx.marketItem.findUnique({
+          where: {
+            userId_kind_contentHash: {
+              userId,
+              kind: 'scheme',
+              contentHash: fileRow.sha256,
+            },
+          },
+          select: MARKET_ITEM_META_SELECT,
+        })
+        if (existing) {
+          return { item: toOwnItem(existing), created: false }
+        }
+
+        if (!lockedFile || lockedFile.userId !== userId || lockedFile.itemId !== null) {
+          throw new MarketError('方案包已被使用或不存在', 400, 'invalid')
+        }
+
+        // Re-check age inside the committing transaction against DB clock_timestamp().
+        // Combined with statement_timeout=10s, commit completes strictly before 610s,
+        // leaving a 50s disjoint gap before garbage collection becomes eligible at 660s.
+        if (lockedFile.ageMs >= MARKET_PACKAGE_LINK_MAX_AGE_MS) {
+          throw new MarketError('上传凭证已过期，请重新上传', 400, 'invalid')
+        }
+
+        const totalCount = await tx.marketItem.count({
+          where: { userId, status: 'PUBLISHED' },
+        })
+        if (totalCount >= MARKET_ITEM_LIMIT) {
+          throw new MarketError(`每位用户最多分享 ${MARKET_ITEM_LIMIT} 个条目`, 409, 'limit_reached')
+        }
+        const schemeCount = await tx.marketItem.count({
+          where: { userId, kind: 'scheme', status: 'PUBLISHED' },
+        })
+        if (schemeCount >= MARKET_SCHEME_LIMIT) {
+          throw new MarketError(`每位用户最多分享 ${MARKET_SCHEME_LIMIT} 个方案`, 409, 'limit_reached')
+        }
+
+        const now = new Date()
+        const itemId = generateMarketItemId()
+        await tx.marketItem.create({
+          data: {
+            id: itemId,
             userId,
             kind: 'scheme',
-            contentHash: fileRow.sha256,
+            name: validated.name,
+            description: validated.description,
+            source: validated.source,
+            schemeMeta: validated.schemeSummary as unknown as Prisma.InputJsonValue,
+            formatVersion: validated.formatVersion,
+            content: validated.content,
+            contentHash: lockedFile.sha256,
+            contentBytes: lockedFile.size,
+            status: 'PUBLISHED',
+            createAt: now,
+            publishedAt: now,
           },
-        },
-        select: MARKET_ITEM_META_SELECT,
-      })
-      if (existing) {
-        return { item: toOwnItem(existing), created: false }
-      }
+        })
+        await tx.marketFile.update({
+          where: { id: lockedFile.id },
+          data: { itemId, inPublic: true },
+        })
 
-      if (!lockedFile || lockedFile.userId !== userId || lockedFile.itemId !== null) {
-        throw new MarketError('方案包已被使用或不存在', 400, 'invalid')
-      }
+        const created = await tx.marketItem.findUniqueOrThrow({
+          where: { id: itemId },
+          select: MARKET_ITEM_META_SELECT,
+        })
+        return { item: toOwnItem(created), created: true }
+      },
+      { timeout: 10_000 },
+    )
+  } catch (error) {
+    // Transaction rolled back (limit reached, expired, P2002, etc.): pull unlinked file out of CDN.
+    await demoteUnlinkedMarketFile(fileRow.id, fileRow.storageKey, { detachUser: false })
+    throw error
+  }
 
-      // Re-check age inside the committing transaction against DB clock_timestamp().
-      // Combined with statement_timeout=10s, commit completes strictly before 610s,
-      // leaving a 50s disjoint gap before garbage collection becomes eligible at 660s.
-      if (lockedFile.ageMs >= MARKET_PACKAGE_LINK_MAX_AGE_MS) {
-        throw new MarketError('上传凭证已过期，请重新上传', 400, 'invalid')
-      }
-
-      const [totalCount, schemeCount] = await Promise.all([
-        tx.marketItem.count({
-          where: { userId, status: 'PUBLISHED' },
-        }),
-        tx.marketItem.count({
-          where: { userId, kind: 'scheme', status: 'PUBLISHED' },
-        }),
-      ])
-      if (totalCount >= MARKET_ITEM_LIMIT) {
-        throw new MarketError(`每位用户最多分享 ${MARKET_ITEM_LIMIT} 个条目`, 409, 'limit_reached')
-      }
-      if (schemeCount >= MARKET_SCHEME_LIMIT) {
-        throw new MarketError(`每位用户最多分享 ${MARKET_SCHEME_LIMIT} 个方案`, 409, 'limit_reached')
-      }
-
-      const now = new Date()
-      const itemId = generateMarketItemId()
-      await tx.marketItem.create({
-        data: {
-          id: itemId,
-          userId,
-          kind: 'scheme',
-          name: validated.name,
-          description: validated.description,
-          source: validated.source,
-          schemeMeta: validated.schemeSummary as unknown as Prisma.InputJsonValue,
-          formatVersion: validated.formatVersion,
-          content: validated.content,
-          contentHash: lockedFile.sha256,
-          contentBytes: lockedFile.size,
-          status: 'PUBLISHED',
-          createAt: now,
-          publishedAt: now,
-        },
-      })
-      await tx.marketFile.update({
-        where: { id: lockedFile.id },
-        data: { itemId },
-      })
-
-      const created = await tx.marketItem.findUniqueOrThrow({
-        where: { id: itemId },
-        select: MARKET_ITEM_META_SELECT,
-      })
-      return { item: toOwnItem(created), created: true }
-    },
-    { timeout: 10_000 },
-  )
+  if (!result.created) {
+    // Second request with a distinct packageId sharing the same sha256 leaves fileRow unlinked: demote it.
+    await demoteUnlinkedMarketFile(fileRow.id, fileRow.storageKey, { detachUser: false })
+  } else {
+    // Ensure the committed item's file is in CDN even if a concurrent failed attempt demoted it in between.
+    await syncMarketItemFileLocation(result.item.id).catch((err) => {
+      console.error('[market] post-create scheme sync failed:', result.item.id, err)
+    })
+  }
 
   await collectMarketFileGarbage()
-  return result
+  return { item: result.item, created: result.created }
 }

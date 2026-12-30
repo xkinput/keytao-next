@@ -243,4 +243,32 @@ describe('marketScheme pure validation', () => {
       'text_rejected',
     )
   })
+
+  it('M6: rejects blocked safety terms across every text field in scheme info', () => {
+    const blockedCases: Array<[string, Record<string, unknown>]> = [
+      ['schema.id', { schemas: [{ id: 'fuck_you' }] }],
+      ['schema.dependencies', { schemas: [{ id: 'ok', dependencies: ['motherfucker'] }] }],
+      ['schema.switches single state', { schemas: [{ id: 'ok', switches: [['nigger', 'ok']] }] }],
+      ['schema.switches split states', { schemas: [{ id: 'ok', switches: [['傻', '逼']] }] }],
+      ['files.name basename', { files: [{ name: 'bitch.schema.yaml', size: 10 }] }],
+      ['files.name path part', { files: [{ name: 'lua/asshole/init.lua', size: 10 }] }],
+      ['files.name split across path', { files: [{ name: 'lua/fu/ck.lua', size: 10 }] }],
+      ['files.name chinese split across path', { files: [{ name: 'a/法/轮/功.yaml', size: 10 }] }],
+    ]
+
+    for (const [label, override] of blockedCases) {
+      expectMarketError(
+        () =>
+          validateAndNormalizeSchemeUpload({
+            kind: 'scheme',
+            name: `正常方案 ${label}`,
+            source: 'https://github.com/example/repo',
+            packageId: 'pkg_abc123',
+            content: JSON.stringify(sampleSchemeInfo(override)),
+          }),
+        422,
+        'text_rejected',
+      )
+    }
+  })
 })

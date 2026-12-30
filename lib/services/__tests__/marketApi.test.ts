@@ -1953,7 +1953,11 @@ describe('Market API integration (DB-backed)', () => {
       scheme: expect.objectContaining({ hasScripts: true }),
     })
 
-    // Storage failure during admin hide -> 503 unavailable and DB remains PUBLISHED!
+    // Storage failure during admin hide -> DB is hidden at once, returns 503 unavailable,
+    // and retrying hide on the already-hidden item moves the file out of CDN!
+    const schemeFileBeforeHide = await prisma.marketFile.findUniqueOrThrow({
+      where: { itemId: item.id },
+    })
     storageFault = (url) =>
       url.pathname.startsWith('/internal/unpublish/') ? new Response('boom', { status: 502 }) : null
     const failedHide = await adminModerate(
@@ -1967,10 +1971,11 @@ describe('Market API integration (DB-backed)', () => {
     expect(failedHide.status).toBe(503)
     expect((await failedHide.json()).code).toBe('unavailable')
     expect((await prisma.marketItem.findUniqueOrThrow({ where: { id: item.id } })).status).toBe(
-      'PUBLISHED',
+      'HIDDEN',
     )
+    expect(cdnBucket.objects.has(schemeFileBeforeHide.storageKey)).toBe(true)
 
-    // Clear fault -> retry succeeds!
+    // Clear fault -> retry hide on already-hidden item moves the file out of CDN and succeeds!
     storageFault = null
     const okHide = await adminModerate(
       makeRequest(`http://localhost/api/admin/market/${item.id}`, {
@@ -1985,6 +1990,8 @@ describe('Market API integration (DB-backed)', () => {
     expect(hiddenScheme.status).toBe('HIDDEN')
     expect(hiddenScheme.fileUrl).toBeUndefined()
     expect(hiddenScheme.downloadUrl).toMatch(/^https:\/\/files\.keytao\.rea\.ink\/d\//)
+    expect(cdnBucket.objects.has(schemeFileBeforeHide.storageKey)).toBe(false)
+    expect(privateBucket.objects.has(schemeFileBeforeHide.storageKey)).toBe(true)
     // Admin can still download the hidden scheme ZIP from private bucket via downloadUrl!
     const privateDl = await fetch(hiddenScheme.downloadUrl)
     expect(privateDl.status).toBe(200)
@@ -2109,20 +2116,22 @@ describe('Market API integration (DB-backed)', () => {
       }),
     ).toBe(MARKET_SCHEME_LIMIT)
 
-    // The rejected request published its file before the transaction rolled back -> row exists with itemId=null.
+    // The rejected request rolled back and immediately pulled its file off public CDN back to BUCKET.
     const orphanRows = await prisma.marketFile.findMany({
       where: { userId: owner.id, itemId: null },
     })
     expect(orphanRows).toHaveLength(1)
-    expect(cdnBucket.objects.has(orphanRows[0].storageKey)).toBe(true)
+    expect(cdnBucket.objects.has(orphanRows[0].storageKey)).toBe(false)
+    expect(privateBucket.objects.has(orphanRows[0].storageKey)).toBe(true)
 
-    // Once aged past PACKAGE_UPLOAD_RETENTION_MS, garbage collection removes it from CDN and DB.
+    // Once aged past PACKAGE_UPLOAD_RETENTION_MS, garbage collection removes it from storage and DB.
     await prisma.marketFile.update({
       where: { id: orphanRows[0].id },
       data: { createAt: new Date(Date.now() - PACKAGE_UPLOAD_RETENTION_MS - 5_000) },
     })
     await collectMarketFileGarbage()
     expect(cdnBucket.objects.has(orphanRows[0].storageKey)).toBe(false)
+    expect(privateBucket.objects.has(orphanRows[0].storageKey)).toBe(false)
     expect(await prisma.marketFile.findUnique({ where: { id: orphanRows[0].id } })).toBeNull()
   })
 

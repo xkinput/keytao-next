@@ -57,7 +57,13 @@ function formatBytes(bytes: number): string {
 }
 
 function isHttpUrl(value: string): boolean {
-  return /^https?:\/\//i.test(value)
+  if (!/^https?:\/\//i.test(value) || /\s/.test(value)) return false
+  try {
+    const url = new URL(value)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && Boolean(url.hostname)
+  } catch {
+    return false
+  }
 }
 
 const REASON_LABELS: Record<AdminMarketReport['reason'], string> = {
