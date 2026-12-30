@@ -122,17 +122,10 @@ describe('scheme files Worker market support', () => {
     })
   })
 
-  it('publish streams body from BUCKET to CDN with sha256 and deletes from BUCKET only after CDN accepts', async () => {
+  it('publish copies body from BUCKET to CDN with sha256 and keeps the master copy in BUCKET', async () => {
     const stream = new Response('zip-payload').body!
-    const callOrder: string[] = []
     bucket.get.mockResolvedValue({ size: 11, checksums: { sha256: checksum }, body: stream })
-    cdn.put.mockImplementation(async () => {
-      callOrder.push('cdn.put')
-      return { size: 11, checksums: { sha256: checksum } }
-    })
-    bucket.delete.mockImplementation(async () => {
-      callOrder.push('bucket.delete')
-    })
+    cdn.put.mockResolvedValue({ size: 11, checksums: { sha256: checksum } })
 
     const token = await signToken({ op: 'publish', key: schemeKey, exp }, secret)
     const res = await worker.fetch(
@@ -148,7 +141,7 @@ describe('scheme files Worker market support', () => {
       httpMetadata: { contentType: 'application/zip' },
       onlyIf: { etagDoesNotMatch: '*' },
     })
-    expect(callOrder).toEqual(['cdn.put', 'bucket.delete'])
+    expect(bucket.delete).not.toHaveBeenCalled()
   })
 
   it('publish does not delete from BUCKET when CDN write fails', async () => {
@@ -168,7 +161,7 @@ describe('scheme files Worker market support', () => {
     expect(bucket.delete).not.toHaveBeenCalled()
   })
 
-  it('publish is idempotent when already in CDN and returns 404 when absent from both', async () => {
+  it('publish is idempotent when already in CDN (keeps BUCKET master) and returns 404 when absent from both', async () => {
     const token = await signToken({ op: 'publish', key: keyboardKey, exp }, secret)
     const req = () =>
       new Request(`https://files.keytao.rea.ink/internal/publish/${token}`, { method: 'POST' })
@@ -178,15 +171,29 @@ describe('scheme files Worker market support', () => {
     cdn.head.mockResolvedValue(null)
     expect((await worker.fetch(req(), env)).status).toBe(404)
 
-    // Already in CDN -> cleans up any leftover in BUCKET and returns 204
+    // Already in CDN -> returns 204 without copying or deleting from BUCKET
     cdn.head.mockResolvedValue({ size: 2, checksums: { sha256: checksum } })
     const res = await worker.fetch(req(), env)
     expect(res.status).toBe(204)
     expect(cdn.put).not.toHaveBeenCalled()
-    expect(bucket.delete).toHaveBeenCalledWith(keyboardKey)
+    expect(bucket.delete).not.toHaveBeenCalled()
   })
 
-  it('unpublish streams from CDN to BUCKET and removes from CDN only after acceptance', async () => {
+  it('unpublish deletes only from CDN when BUCKET keeps master, recovers from CDN if missing in BUCKET, and returns 404 when absent from both', async () => {
+    const token = await signToken({ op: 'unpublish', key: schemeKey, exp }, secret)
+    const req = () =>
+      new Request(`https://files.keytao.rea.ink/internal/unpublish/${token}`, { method: 'POST' })
+
+    // Normal path: master is already in BUCKET -> instant O(1) delete from CDN, no copy.
+    bucket.head.mockResolvedValue({ size: 3, checksums: { sha256: checksum } })
+    expect((await worker.fetch(req(), env)).status).toBe(204)
+    expect(cdn.get).not.toHaveBeenCalled()
+    expect(bucket.put).not.toHaveBeenCalled()
+    expect(cdn.delete).toHaveBeenCalledWith(schemeKey)
+
+    // Recovery path: missing in BUCKET -> copies CDN -> BUCKET first, then deletes CDN.
+    vi.clearAllMocks()
+    bucket.head.mockResolvedValue(null)
     const stream = new Response('zip').body!
     const callOrder: string[] = []
     cdn.get.mockResolvedValue({ size: 3, checksums: { sha256: checksum }, body: stream })
@@ -198,12 +205,8 @@ describe('scheme files Worker market support', () => {
       callOrder.push('cdn.delete')
     })
 
-    const token = await signToken({ op: 'unpublish', key: schemeKey, exp }, secret)
-    const res = await worker.fetch(
-      new Request(`https://files.keytao.rea.ink/internal/unpublish/${token}`, { method: 'POST' }),
-      env,
-    )
-    expect(res.status).toBe(204)
+    const recoverRes = await worker.fetch(req(), env)
+    expect(recoverRes.status).toBe(204)
     expect(bucket.put).toHaveBeenCalledWith(schemeKey, stream, {
       sha256,
       httpMetadata: { contentType: 'application/zip' },
@@ -211,29 +214,10 @@ describe('scheme files Worker market support', () => {
     })
     expect(callOrder).toEqual(['bucket.put', 'cdn.delete'])
 
-    // Idempotent when already in BUCKET
-    bucket.head.mockResolvedValue({ size: 3, checksums: { sha256: checksum } })
-    expect(
-      (
-        await worker.fetch(
-          new Request(`https://files.keytao.rea.ink/internal/unpublish/${token}`, { method: 'POST' }),
-          env,
-        )
-      ).status,
-    ).toBe(204)
-    expect(cdn.delete).toHaveBeenCalledTimes(2)
-
     // Absent from both -> 404
     bucket.head.mockResolvedValue(null)
     cdn.get.mockResolvedValue(null)
-    expect(
-      (
-        await worker.fetch(
-          new Request(`https://files.keytao.rea.ink/internal/unpublish/${token}`, { method: 'POST' }),
-          env,
-        )
-      ).status,
-    ).toBe(404)
+    expect((await worker.fetch(req(), env)).status).toBe(404)
   })
 
   it('delete removes market keys from both buckets, while legacy keys only touch BUCKET', async () => {

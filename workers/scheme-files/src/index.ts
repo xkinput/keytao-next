@@ -47,28 +47,49 @@ function contentDisposition(filename: string) {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`
 }
 
-async function transferObject(key: string, from: R2BucketBinding, to: R2BucketBinding): Promise<Response> {
-  if (await to.head(key)) {
-    // Already present in destination: clean up any leftover copy in source.
-    await from.delete(key)
+async function publishObject(key: string, bucket: R2BucketBinding, cdn: R2BucketBinding): Promise<Response> {
+  if (await cdn.head(key)) {
     return new Response(null, { status: 204 })
   }
-  const source = await from.get(key)
+  const source = await bucket.get(key)
   if (!source) return new Response('Not found', { status: 404 })
   const sha256 = sha256Hex(source.checksums)
   if (!sha256) {
     await source.body.cancel().catch(() => {})
     return new Response('Missing object checksum', { status: 502 })
   }
-  const written = await to.put(key, source.body, {
+  const written = await cdn.put(key, source.body, {
     sha256,
     httpMetadata: { contentType: contentTypeForKey(key) },
     onlyIf: { etagDoesNotMatch: '*' },
   })
-  if (!written && !(await to.head(key))) {
+  if (!written && !(await cdn.head(key))) {
     return new Response('Object copy failed', { status: 502 })
   }
-  await from.delete(key)
+  // Keep the master copy in private BUCKET until delete (GC).
+  return new Response(null, { status: 204 })
+}
+
+async function unpublishObject(key: string, bucket: R2BucketBinding, cdn: R2BucketBinding): Promise<Response> {
+  if (!(await bucket.head(key))) {
+    // Recover master copy from CDN if a legacy object exists only in CDN.
+    const source = await cdn.get(key)
+    if (!source) return new Response('Not found', { status: 404 })
+    const sha256 = sha256Hex(source.checksums)
+    if (!sha256) {
+      await source.body.cancel().catch(() => {})
+      return new Response('Missing object checksum', { status: 502 })
+    }
+    const written = await bucket.put(key, source.body, {
+      sha256,
+      httpMetadata: { contentType: contentTypeForKey(key) },
+      onlyIf: { etagDoesNotMatch: '*' },
+    })
+    if (!written && !(await bucket.head(key))) {
+      return new Response('Object copy failed', { status: 502 })
+    }
+  }
+  await cdn.delete(key)
   return new Response(null, { status: 204 })
 }
 
@@ -120,11 +141,11 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     }
     case 'publish': {
       if (!env.CDN) return new Response('Storage is not configured', { status: 503 })
-      return await transferObject(token.key, env.BUCKET, env.CDN)
+      return await publishObject(token.key, env.BUCKET, env.CDN)
     }
     case 'unpublish': {
       if (!env.CDN) return new Response('Storage is not configured', { status: 503 })
-      return await transferObject(token.key, env.CDN, env.BUCKET)
+      return await unpublishObject(token.key, env.BUCKET, env.CDN)
     }
     case 'delete':
       if (isMarketKey(token.key)) {
