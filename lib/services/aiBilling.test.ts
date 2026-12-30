@@ -8,6 +8,7 @@ import {
   activateSubscriptionForUser, checkAndConsumeAiQuota, claimFreeTrial,
   ensureDefaultSubscriptionPlans, getUserAiEntitlement, recordAiUsageTokens, refundAiQuota,
 } from './aiEntitlement'
+import { listAdminUsers, updateAdminSubscription } from './adminBilling'
 import { extractClientIp } from './aiPredictGuard'
 import {
   afdianWebhook, lantuWebhook, redeemCode, signLantu, signXorpay,
@@ -160,7 +161,7 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
     })
   })
 
-  it.each([['lite', 300, 300], ['pro', 1200, 1200], ['max', 3500, 4000]] as const)(
+  it.each([['lite', 300, 500], ['pro', 1200, 2000], ['max', 3500, 6500]] as const)(
     'enforces the %s daily and monthly caps, then uses bonus credits once',
     async (tier, dailyPredict, monthlyTransform) => {
       vi.useFakeTimers({ toFake: ['Date'] })
@@ -408,5 +409,100 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
     }))).status).toBe(200)
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/purchases/subscriptionsv2/tokens/purchase-token'), expect.anything())
     expect(await getUserAiEntitlement(userId)).toMatchObject({ tier: 'lite', expiresAt })
+  })
+
+  it('computes identical remaining quotas in listAdminUsers and getUserAiEntitlement across all user states', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(date)
+
+    const [trialActiveId, trialExhaustedId, upgradedId, proPackId, packOnlyId, expiredId, revokedId] =
+      await Promise.all([user(), user(), user(), user(), user(), user(), user()])
+
+    const lite = await plan('lite_monthly')
+    const pro = await plan('pro_monthly')
+
+    // 1. Active trial partially used
+    await claimFreeTrial(trialActiveId)
+    await prisma.aiUsageDaily.create({
+      data: { userId: trialActiveId, dateKey, predictCount: 130, trialPredictCount: 130, transformCount: 1, trialTransformCount: 1 },
+    })
+
+    // 2. Trial exhausted across previous days (today = 0, total = 300)
+    await claimFreeTrial(trialExhaustedId)
+    await prisma.userSubscription.update({
+      where: { userId: trialExhaustedId },
+      data: { startsAt: new Date(date.getTime() - 2 * day), expiresAt: new Date(date.getTime() + day) },
+    })
+    await prisma.aiUsageDaily.createMany({
+      data: [
+        { userId: trialExhaustedId, dateKey: '2026-12-04', predictCount: 150, trialPredictCount: 150, transformCount: 6, trialTransformCount: 6 },
+        { userId: trialExhaustedId, dateKey: '2026-12-05', predictCount: 150, trialPredictCount: 150 },
+      ],
+    })
+
+    // 3. Trial used earlier in month + today, then upgraded to paid Lite
+    await claimFreeTrial(upgradedId)
+    await prisma.aiUsageDaily.createMany({
+      data: [
+        { userId: upgradedId, dateKey: '2026-12-05', predictCount: 150, trialPredictCount: 150 },
+        { userId: upgradedId, dateKey, predictCount: 170, trialPredictCount: 150, transformCount: 11, trialTransformCount: 10 },
+      ],
+    })
+    await activateSubscriptionForUser({ userId: upgradedId, planId: lite.id, source: 'ADMIN_GRANT' })
+
+    // 4. Pro plan nearing monthly cap + bonus pack
+    await activateSubscriptionForUser({ userId: proPackId, planId: pro.id, source: 'ADMIN_GRANT', bonusPredict: 500, bonusTransform: 80 })
+    await prisma.aiUsageDaily.create({
+      data: { userId: proPackId, dateKey: '2026-12-01', predictCount: 24950, transformCount: 1995 },
+    })
+
+    // 5. Pack-only user with partially used pack
+    await activateSubscriptionForUser({ userId: packOnlyId, source: 'ADMIN_GRANT', bonusPredict: 3000, bonusTransform: 300 })
+    await prisma.userSubscription.update({
+      where: { userId: packOnlyId },
+      data: { bonusPredictBalance: 1940, bonusPredictUsed: 1060, bonusTransformBalance: 264, bonusTransformUsed: 36 },
+    })
+
+    // 6. Expired paid plan with leftover pack
+    await activateSubscriptionForUser({ userId: expiredId, planId: lite.id, source: 'ADMIN_GRANT', bonusPredict: 100 })
+    await prisma.userSubscription.update({
+      where: { userId: expiredId },
+      data: { startsAt: new Date(date.getTime() - 40 * day), expiresAt: new Date(date.getTime() - 10 * day) },
+    })
+
+    // 7. Revoked user
+    await activateSubscriptionForUser({ userId: revokedId, planId: lite.id, source: 'ADMIN_GRANT', bonusPredict: 200 })
+    await updateAdminSubscription(revokedId, { revoke: true })
+
+    const adminUsers = await listAdminUsers(date)
+    const byId = new Map(adminUsers.map(item => [item.id, item]))
+    const seededIds = [trialActiveId, trialExhaustedId, upgradedId, proPackId, packOnlyId, expiredId, revokedId]
+
+    for (const id of seededIds) {
+      const listed = byId.get(id)
+      expect(listed).toBeDefined()
+      const ent = await getUserAiEntitlement(id)
+      expect(listed!.aiQuota).toEqual({
+        today: {
+          predict: {
+            left: Math.min(ent.usage.remaining.dailyPredict, ent.usage.remaining.monthlyPredict),
+            total: ent.usage.limits.dailyPredict,
+          },
+          transform: {
+            left: Math.min(ent.usage.remaining.dailyTransform, ent.usage.remaining.monthlyTransform),
+            total: ent.usage.limits.dailyTransform,
+          },
+        },
+        period: {
+          predict: { left: ent.usage.remaining.monthlyPredict, total: ent.usage.limits.monthlyPredict },
+          transform: { left: ent.usage.remaining.monthlyTransform, total: ent.usage.limits.monthlyTransform },
+          isTrial: ent.tier === 'trial',
+        },
+        pack: {
+          predict: { left: ent.usage.bonus.predict, total: ent.usage.bonus.predictTotal },
+          transform: { left: ent.usage.bonus.transform, total: ent.usage.bonus.transformTotal },
+        },
+      })
+    }
   })
 })

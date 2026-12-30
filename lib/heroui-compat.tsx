@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useCallback, useContext, useMemo, useState } from 'react'
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import * as Hero from '@heroui/react'
 
 const H = Hero as Record<string, any>
@@ -23,7 +23,11 @@ type SelectionKeys = 'all' | Set<React.Key>
 
 const OverlayCloseContext = React.createContext<(() => void) | null>(null)
 const ModalCompatContext = React.createContext<{ size?: string; hasWrapperSizing?: boolean }>({})
-const TableColumnCountContext = React.createContext(1)
+const TableLayoutContext = React.createContext<{ columnCount: number; pinFirst: boolean; pinLast: boolean }>({
+  columnCount: 1,
+  pinFirst: false,
+  pinLast: false,
+})
 
 function cn(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(' ')
@@ -905,46 +909,212 @@ export function PopoverContent({ children, className, classNames, showArrow, pla
   )
 }
 
-export function Table({ children, className, ...props }: AnyProps) {
-  const columnCount = getTableColumnCount(children as React.ReactNode)
+function flattenElementChildren(children: React.ReactNode): React.ReactNode[] {
+  const result: React.ReactNode[] = []
+  const visit = (node: React.ReactNode) => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item)
+      return
+    }
+    if (node == null || typeof node === 'boolean') return
+    result.push(node)
+  }
+  visit(children)
+  return result
+}
+
+function extractNodeText(node: React.ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(extractNodeText).join('')
+  if (React.isValidElement<AnyProps>(node)) return extractNodeText(node.props.children as React.ReactNode)
+  return ''
+}
+
+function inspectTableLayout(children: React.ReactNode, pinFirstProp?: boolean, pinLastProp?: boolean, removeWrapper?: boolean) {
+  let columns: React.ReactElement<AnyProps>[] = []
+  React.Children.forEach(children, (child) => {
+    if (!React.isValidElement<AnyProps>(child) || child.type !== TableHeader) return
+    columns = flattenElementChildren(child.props.children as React.ReactNode).filter(
+      (item): item is React.ReactElement<AnyProps> => React.isValidElement<AnyProps>(item),
+    )
+  })
+  const columnCount = Math.max(1, columns.length)
+  const firstCol = columns[0]
+  const lastCol = columns[columns.length - 1]
+  const lastLabel = lastCol ? extractNodeText(lastCol.props.children as React.ReactNode).trim() : ''
+  const autoPinFirst = !removeWrapper && columnCount >= 2 && firstCol?.props.pin !== false
+  const autoPinLast = !removeWrapper && columnCount >= 2 && (
+    lastCol?.props.pin === 'right'
+    || (lastCol?.props.pin !== false && (lastLabel === '操作' || lastLabel === ''))
+  )
+  return {
+    columnCount,
+    pinFirst: pinFirstProp ?? autoPinFirst,
+    pinLast: pinLastProp ?? autoPinLast,
+  }
+}
+
+export function Table({
+  children,
+  className,
+  removeWrapper,
+  pinFirst,
+  pinLast,
+  ...props
+}: AnyProps) {
+  const layout = inspectTableLayout(children as React.ReactNode, pinFirst, pinLast, Boolean(removeWrapper))
+  const shellRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const shell = shellRef.current
+    if (!shell) return
+    const scrollEl = shell.querySelector<HTMLElement>('.table__scroll-container')
+    if (!scrollEl) return
+    const tableEl = scrollEl.querySelector<HTMLElement>('table')
+
+    const sync = () => {
+      const contentWidth = tableEl ? Math.max(tableEl.scrollWidth, tableEl.offsetWidth) : scrollEl.scrollWidth
+      const clientWidth = scrollEl.clientWidth
+      const maxScroll = Math.max(0, contentWidth - clientWidth)
+      const canScrollX = maxScroll > 1
+      scrollEl.dataset.canScrollX = canScrollX ? 'true' : 'false'
+      scrollEl.dataset.scrollLeft = canScrollX && scrollEl.scrollLeft > 1 ? 'true' : 'false'
+      scrollEl.dataset.scrollRight = canScrollX && scrollEl.scrollLeft < maxScroll - 1 ? 'true' : 'false'
+
+      const leftPin = scrollEl.querySelector<HTMLElement>('th[data-pin="left"]')
+      const rightPin = scrollEl.querySelector<HTMLElement>('th[data-pin="right"]')
+      const leftWidth = leftPin ? Math.ceil(leftPin.getBoundingClientRect().width) : 0
+      const rightWidth = rightPin ? Math.ceil(rightPin.getBoundingClientRect().width) : 0
+      scrollEl.style.setProperty('--kt-pin-left', `${leftWidth}px`)
+      scrollEl.style.setProperty('--kt-pin-right', `${rightWidth}px`)
+    }
+
+    const handleFocusIn = (event: FocusEvent) => {
+      const target = event.target as HTMLElement | null
+      if (!target || !scrollEl.contains(target)) return
+      const cell = target.closest<HTMLElement>('td, th')
+      if (!cell || cell.dataset.pin === 'left' || cell.dataset.pin === 'right') return
+      const maxScroll = scrollEl.scrollWidth - scrollEl.clientWidth
+      if (maxScroll <= 1) return
+
+      const leftPin = scrollEl.querySelector<HTMLElement>('th[data-pin="left"]')
+      const rightPin = scrollEl.querySelector<HTMLElement>('th[data-pin="right"]')
+      const leftWidth = leftPin ? leftPin.getBoundingClientRect().width : 0
+      const rightWidth = rightPin ? rightPin.getBoundingClientRect().width : 0
+      const containerRect = scrollEl.getBoundingClientRect()
+      const targetRect = target.getBoundingClientRect()
+      const visibleLeft = containerRect.left + leftWidth + 8
+      const visibleRight = containerRect.right - rightWidth - 8
+
+      if (targetRect.left < visibleLeft) {
+        scrollEl.scrollLeft = Math.max(0, scrollEl.scrollLeft - (visibleLeft - targetRect.left))
+      } else if (targetRect.right > visibleRight) {
+        scrollEl.scrollLeft = Math.min(maxScroll, scrollEl.scrollLeft + (targetRect.right - visibleRight))
+      }
+      sync()
+    }
+
+    sync()
+    const rafId = window.requestAnimationFrame(sync)
+    scrollEl.addEventListener('scroll', sync, { passive: true })
+    scrollEl.addEventListener('focusin', handleFocusIn)
+    window.addEventListener('resize', sync)
+
+    let resizeObserver: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(sync)
+      resizeObserver.observe(scrollEl)
+      if (tableEl) resizeObserver.observe(tableEl)
+    }
+
+    let mutationObserver: MutationObserver | null = null
+    if (typeof MutationObserver !== 'undefined' && tableEl) {
+      mutationObserver = new MutationObserver(() => {
+        window.requestAnimationFrame(sync)
+      })
+      mutationObserver.observe(tableEl, { childList: true, subtree: true })
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      scrollEl.removeEventListener('scroll', sync)
+      scrollEl.removeEventListener('focusin', handleFocusIn)
+      window.removeEventListener('resize', sync)
+      resizeObserver?.disconnect()
+      mutationObserver?.disconnect()
+    }
+  }, [layout.columnCount, layout.pinFirst, layout.pinLast])
 
   return (
-    <TableColumnCountContext.Provider value={columnCount}>
-      <H.Table className={cn('overflow-hidden rounded-xl border border-default-200 bg-content1/94 shadow-[0_1px_1px_hsl(var(--shadow-color)/0.05),0_18px_42px_hsl(var(--shadow-color)/0.04)]', className)}>
-        <H.Table.ScrollContainer className="bg-transparent">
-          <H.Table.Content {...props}>{children}</H.Table.Content>
-        </H.Table.ScrollContainer>
-      </H.Table>
-    </TableColumnCountContext.Provider>
+    <TableLayoutContext.Provider value={layout}>
+      <div
+        ref={shellRef}
+        className={cn(
+          'kt-table-shell w-full min-w-0',
+          removeWrapper && 'kt-table--inline',
+        )}
+      >
+        <H.Table
+          className={cn(
+            'kt-table',
+            removeWrapper
+              ? 'border-0 bg-transparent shadow-none'
+              : 'overflow-clip rounded-xl border border-default-200 bg-[var(--table-bg)] shadow-[0_1px_1px_hsl(var(--shadow-color)/0.05),0_12px_30px_hsl(var(--shadow-color)/0.04)]',
+            !removeWrapper && className,
+          )}
+        >
+          <H.Table.ScrollContainer className={cn('bg-transparent', removeWrapper && className)}>
+            <H.Table.Content {...props}>{children}</H.Table.Content>
+          </H.Table.ScrollContainer>
+        </H.Table>
+      </div>
+    </TableLayoutContext.Provider>
   )
 }
 
-function getTableColumnCount(children: React.ReactNode) {
-  let count = 1
-  React.Children.forEach(children, (child) => {
-    if (!React.isValidElement<AnyProps>(child) || child.type !== TableHeader) return
-    count = Math.max(1, React.Children.count(child.props.children as React.ReactNode))
-  })
-  return count
-}
-
-export function TableHeader({ children, ...props }: AnyProps) {
-  const columns = React.Children.map(children as React.ReactNode, (child, index) => {
+export function TableHeader({ children, className, ...props }: AnyProps) {
+  const { pinFirst, pinLast } = useContext(TableLayoutContext)
+  const items = flattenElementChildren(children as React.ReactNode)
+  const elementIndices = items.reduce<number[]>((acc, item, index) => {
+    if (React.isValidElement(item)) acc.push(index)
+    return acc
+  }, [])
+  const firstIdx = elementIndices[0]
+  const lastIdx = elementIndices[elementIndices.length - 1]
+  const columns = items.map((child, index) => {
     if (!React.isValidElement<AnyProps>(child)) return child
+    const pinAttr = elementIndices.length > 1
+      ? index === firstIdx && pinFirst
+        ? 'left'
+        : index === lastIdx && pinLast
+          ? 'right'
+          : undefined
+      : undefined
     return React.cloneElement(child, {
-      isRowHeader: child.props.isRowHeader ?? index === 0,
+      key: child.key ?? `col-${index}`,
+      isRowHeader: child.props.isRowHeader ?? index === firstIdx,
+      ...(pinAttr ? { 'data-pin': pinAttr } : {}),
     })
   })
 
-  return <H.Table.Header className="bg-content2/70 text-xs font-semibold text-default-600" {...props}>{columns}</H.Table.Header>
+  return (
+    <H.Table.Header className={cn('text-xs font-medium text-default-600', className)} {...props}>
+      {columns}
+    </H.Table.Header>
+  )
 }
 
-export function TableColumn({ children, ...props }: AnyProps) {
-  return <H.Table.Column className="px-4 py-3" {...props}>{children}</H.Table.Column>
+export function TableColumn({ children, className, pin, ...props }: AnyProps) {
+  void pin
+  return (
+    <H.Table.Column className={cn('whitespace-nowrap px-2.5 py-2.5 sm:px-3.5 sm:py-3', className)} {...props}>
+      {children}
+    </H.Table.Column>
+  )
 }
 
 export function TableBody({ emptyContent, children, ...props }: AnyProps) {
-  const columnCount = useContext(TableColumnCountContext)
+  const { columnCount } = useContext(TableLayoutContext)
   const hasStaticRows =
     typeof children === 'function' || React.Children.count(children as React.ReactNode) > 0
 
@@ -960,17 +1130,40 @@ export function TableBody({ emptyContent, children, ...props }: AnyProps) {
     </H.Table.Body>
   )
 }
+
 export function TableRow({ children, className, ...props }: AnyProps) {
+  const { pinFirst, pinLast } = useContext(TableLayoutContext)
+  const items = flattenElementChildren(children as React.ReactNode)
+  const elementIndices = items.reduce<number[]>((acc, item, index) => {
+    if (React.isValidElement(item)) acc.push(index)
+    return acc
+  }, [])
+  const firstIdx = elementIndices[0]
+  const lastIdx = elementIndices[elementIndices.length - 1]
+  const cells = items.map((child, index) => {
+    if (!React.isValidElement<AnyProps>(child)) return child
+    if (child.props.colSpan || elementIndices.length <= 1) return child
+    const pinAttr = index === firstIdx && pinFirst
+      ? 'left'
+      : index === lastIdx && pinLast
+        ? 'right'
+        : undefined
+    return React.cloneElement(child, {
+      key: child.key ?? `cell-${index}`,
+      ...(pinAttr ? { 'data-pin': pinAttr } : {}),
+    })
+  })
+
   return (
-    <H.Table.Row className={cn('border-b border-default-100 transition-colors duration-200 hover:bg-content2/45 last:border-b-0', className)} {...props}>
-      {children}
+    <H.Table.Row className={cn('transition-colors duration-150', className)} {...props}>
+      {cells}
     </H.Table.Row>
   )
 }
 
 export function TableCell({ children, className, ...props }: AnyProps) {
   return (
-    <H.Table.Cell className={cn('px-4 py-3 align-middle text-sm', className)} {...props}>
+    <H.Table.Cell className={cn('px-2.5 py-2.5 align-middle text-sm sm:px-3.5 sm:py-3', className)} {...props}>
       {children}
     </H.Table.Cell>
   )

@@ -752,8 +752,8 @@ function StandardKeyTaoGraph({ visible }: { visible: boolean }) {
   if (!visible) return null
 
   return (
-    <div className="overflow-hidden rounded-small border border-default-200 bg-content1 shadow-sm">
-      <table className="w-full table-fixed border-collapse text-center">
+    <div className="overflow-x-auto rounded-small border border-default-200 bg-content1 shadow-sm">
+      <table className="w-full min-w-[640px] table-fixed border-collapse text-center">
         <tbody>
           {KEYBOARD_ROWS.map((row, rowIndex) => (
             <Fragment key={rowIndex}>
@@ -802,8 +802,8 @@ function KeydoGraph({ visible }: { visible: boolean }) {
   if (!visible) return null
 
   return (
-    <div className="overflow-hidden rounded-small border border-default-200 bg-content1 shadow-sm">
-      <table className="w-full table-fixed border-collapse text-center">
+    <div className="overflow-x-auto rounded-small border border-default-200 bg-content1 shadow-sm">
+      <table className="w-full min-w-[640px] table-fixed border-collapse text-center">
         <tbody>
           {KEYDO_GRAPH_ROWS.map((row, rowIndex) => (
             <Fragment key={`keydo-row-${rowIndex}`}>

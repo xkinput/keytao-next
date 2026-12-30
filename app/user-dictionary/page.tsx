@@ -8,6 +8,10 @@ import {
   CardBody,
   CardHeader,
   Chip,
+  Dropdown,
+  DropdownItem,
+  DropdownMenu,
+  DropdownTrigger,
   Input,
   Select,
   SelectItem,
@@ -20,7 +24,7 @@ import {
   TableRow,
   Textarea,
 } from '@/lib/heroui-compat'
-import { IconDownload, IconFileDownload, IconPencil, IconPlus, IconRefresh, IconDeviceFloppy, IconTrash, IconX } from '@tabler/icons-react'
+import { IconDotsVertical, IconDownload, IconFileDownload, IconPencil, IconPlus, IconRefresh, IconDeviceFloppy, IconTrash, IconX } from '@tabler/icons-react'
 import { apiDownload, apiRequest, useAPI } from '@/lib/hooks/useSWR'
 import { useAuthStore } from '@/lib/store/auth'
 import { detectPhraseType, getDefaultWeight, getPhraseTypeLabel, getPhraseTypeOptions, type PhraseType } from '@/lib/constants/phraseTypes'
@@ -305,47 +309,70 @@ export default function UserDictionaryPage() {
             </CardBody>
           </Card>
 
-          <Card>
-            <CardBody>
-              <Table aria-label="我的词库列表">
-                <TableHeader>
-                  <TableColumn>词</TableColumn>
-                  <TableColumn>编码</TableColumn>
-                  <TableColumn>类型</TableColumn>
-                  <TableColumn>权重</TableColumn>
-                  <TableColumn>覆盖</TableColumn>
-                  <TableColumn>备注</TableColumn>
-                  <TableColumn>操作</TableColumn>
-                </TableHeader>
-                <TableBody emptyContent={isLoading ? '加载中...' : '暂无用户词条'}>
-                  {visibleEntries.map((entry) => (
-                    <TableRow key={entry.id}>
-                      <TableCell className="font-medium">{entry.word}</TableCell>
-                      <TableCell className="font-mono text-sm">{entry.code}</TableCell>
-                      <TableCell>
-                        <Chip color={getTypeColor(entry.type)} variant="flat" size="sm">
-                          {getPhraseTypeLabel(entry.type)}
-                        </Chip>
-                      </TableCell>
-                      <TableCell>{entry.weight}</TableCell>
-                      <TableCell>{entry.remove ? <Chip color="danger" variant="flat" size="sm">移除</Chip> : entry.replacePublic ? '是' : '否'}</TableCell>
-                      <TableCell className="max-w-xs truncate">{entry.remark || '-'}</TableCell>
-                      <TableCell>
-                        <div className="flex gap-1">
-                          <Button isIconOnly size="sm" variant="light" onPress={() => handleEdit(entry)} aria-label="编辑">
-                            <IconPencil aria-hidden="true" className="w-4 h-4" />
-                          </Button>
-                          <Button isIconOnly size="sm" variant="light" color="danger" onPress={() => handleDelete(entry)} aria-label="删除">
-                            <IconTrash aria-hidden="true" className="w-4 h-4" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardBody>
-          </Card>
+          <div className="min-w-0">
+            <Table aria-label="我的词库列表">
+              <TableHeader>
+                <TableColumn>词</TableColumn>
+                <TableColumn>编码</TableColumn>
+                <TableColumn>类型</TableColumn>
+                <TableColumn className="text-right">权重</TableColumn>
+                <TableColumn>覆盖</TableColumn>
+                <TableColumn>备注</TableColumn>
+                <TableColumn pin="right">操作</TableColumn>
+              </TableHeader>
+              <TableBody emptyContent={isLoading ? '加载中...' : '暂无用户词条'}>
+                {visibleEntries.map((entry) => (
+                  <TableRow key={entry.id} data-selected={editingId === entry.id ? 'true' : undefined}>
+                    <TableCell className="font-medium">
+                      <div className="min-w-0 max-w-[132px] truncate sm:max-w-[200px]" title={entry.word}>
+                        {entry.word}
+                      </div>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap font-mono text-sm">{entry.code}</TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <Chip color={getTypeColor(entry.type)} variant="flat" size="sm">
+                        {getPhraseTypeLabel(entry.type)}
+                      </Chip>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-right tabular-nums">
+                      {entry.weight.toLocaleString('zh-CN')}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      {entry.remove ? <Chip color="danger" variant="flat" size="sm">移除</Chip> : entry.replacePublic ? '是' : '否'}
+                    </TableCell>
+                    <TableCell>
+                      <div className="min-w-[100px] max-w-xs truncate text-default-600" title={entry.remark ?? undefined}>
+                        {entry.remark || '—'}
+                      </div>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <div className="hidden items-center justify-end gap-1 sm:inline-flex">
+                        <Button isIconOnly size="sm" variant="light" onPress={() => handleEdit(entry)} aria-label="编辑">
+                          <IconPencil aria-hidden="true" className="w-4 h-4" />
+                        </Button>
+                        <Button isIconOnly size="sm" variant="light" color="danger" onPress={() => handleDelete(entry)} aria-label="删除">
+                          <IconTrash aria-hidden="true" className="w-4 h-4" />
+                        </Button>
+                      </div>
+                      <div className="inline-flex justify-end sm:hidden">
+                        <Dropdown>
+                          <DropdownTrigger>
+                            <Button isIconOnly size="sm" variant="light" aria-label="词条操作">
+                              <IconDotsVertical aria-hidden="true" className="w-4 h-4" />
+                            </Button>
+                          </DropdownTrigger>
+                          <DropdownMenu>
+                            <DropdownItem key="edit" onPress={() => handleEdit(entry)}>编辑</DropdownItem>
+                            <DropdownItem key="delete" className="text-danger" onPress={() => void handleDelete(entry)}>删除</DropdownItem>
+                          </DropdownMenu>
+                        </Dropdown>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         </div>
       </main>
     </div>

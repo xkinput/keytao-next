@@ -205,12 +205,12 @@ export default function PhrasesPage() {
             </div>
           </div>
         ) : (
-          <Table aria-label="词条列表">
+          <Table aria-label="词条列表" pinLast={false}>
             <TableHeader>
               <TableColumn>词</TableColumn>
               <TableColumn>编码</TableColumn>
               <TableColumn>类型</TableColumn>
-              <TableColumn>权重</TableColumn>
+              <TableColumn className="text-right">权重</TableColumn>
               <TableColumn>状态</TableColumn>
               <TableColumn>备注</TableColumn>
             </TableHeader>
@@ -220,27 +220,33 @@ export default function PhrasesPage() {
               {phrases.map((phrase) => (
                 <TableRow key={phrase.id}>
                   <TableCell className="font-medium">
-                    <Link
-                      href={`/phrases/history?${new URLSearchParams({ word: phrase.word, code: phrase.code })}`}
-                      className="text-primary hover:underline"
-                    >
-                      {phrase.word}
-                    </Link>
+                    <div className="min-w-0 max-w-[132px] sm:max-w-[240px]" title={phrase.word}>
+                      <Link
+                        href={`/phrases/history?${new URLSearchParams({ word: phrase.word, code: phrase.code })}`}
+                        className="block truncate text-primary hover:underline"
+                      >
+                        {phrase.word}
+                      </Link>
+                    </div>
                   </TableCell>
-                  <TableCell className="font-mono text-sm">{phrase.code}</TableCell>
-                  <TableCell>
+                  <TableCell className="whitespace-nowrap font-mono text-sm">{phrase.code}</TableCell>
+                  <TableCell className="whitespace-nowrap">
                     <Chip color={getTypeColor(phrase.type)} variant="flat" size="sm">
                       {getPhraseTypeLabel(phrase.type as PhraseType)}
                     </Chip>
                   </TableCell>
-                  <TableCell>{phrase.weight}</TableCell>
-                  <TableCell>
+                  <TableCell className="whitespace-nowrap text-right tabular-nums">
+                    {phrase.weight.toLocaleString('zh-CN')}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
                     <Chip color={PHRASE_STATUS_COLOR_MAP[phrase.status] || 'default'} variant="flat" size="sm">
                       {PHRASE_STATUS_MAP[phrase.status] || phrase.status}
                     </Chip>
                   </TableCell>
-                  <TableCell className="max-w-xs truncate">
-                    {phrase.remark || '-'}
+                  <TableCell>
+                    <div className="min-w-[100px] max-w-xs truncate text-default-600" title={phrase.remark ?? undefined}>
+                      {phrase.remark || '—'}
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}

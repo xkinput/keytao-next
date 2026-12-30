@@ -1,4 +1,7 @@
-import { Alert, Card, CardBody, Code, Link } from '@/lib/heroui-compat'
+import {
+  Alert, Card, CardBody, Code, Link,
+  Table, TableBody, TableCell, TableColumn, TableHeader, TableRow,
+} from '@/lib/heroui-compat'
 
 export default function LinuxGuide() {
   return (
@@ -11,31 +14,29 @@ export default function LinuxGuide() {
             <Link href="https://github.com/xkinput/keytao-app/releases" isExternal showAnchorIcon>KeyTao App Releases</Link> 下载对应架构的 deb/rpm，
             系统包名为 <Code>key-tao</Code>。以下指南适用于包含自启动项与 KDE 启动项的新包；旧包缺少这些文件时，请先升级。
           </p>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <caption className="text-left text-default-600 mb-2">
-                计划沿用的附件名，最终以 Release 附件为准；<Code>{'<version>'}</Code> 不含前缀 v。
-              </caption>
-              <thead>
-                <tr className="border-b border-default-200">
-                  <th scope="col" className="p-2">架构</th>
-                  <th scope="col" className="p-2">Debian / Ubuntu</th>
-                  <th scope="col" className="p-2">Fedora 等 rpm 发行版</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr className="border-b border-default-200">
-                  <th scope="row" className="p-2">x64（x86_64）</th>
-                  <td className="p-2"><Code>{'keytao-app-<version>-linux-x64.deb'}</Code></td>
-                  <td className="p-2"><Code>{'keytao-app-<version>-linux-x64.rpm'}</Code></td>
-                </tr>
-                <tr>
-                  <th scope="row" className="p-2">arm64（aarch64）</th>
-                  <td className="p-2"><Code>{'keytao-app-<version>-linux-arm64.deb'}</Code></td>
-                  <td className="p-2"><Code>{'keytao-app-<version>-linux-arm64.rpm'}</Code></td>
-                </tr>
-              </tbody>
-            </table>
+          <div className="space-y-2">
+            <p className="text-xs text-default-500">
+              计划沿用的附件名，最终以 Release 附件为准；<Code>{'<version>'}</Code> 不含前缀 v。
+            </p>
+            <Table aria-label="Linux 安装包文件名" pinLast={false}>
+              <TableHeader>
+                <TableColumn>架构</TableColumn>
+                <TableColumn>Debian / Ubuntu</TableColumn>
+                <TableColumn>Fedora 等 rpm 发行版</TableColumn>
+              </TableHeader>
+              <TableBody>
+                <TableRow key="x64">
+                  <TableCell className="whitespace-nowrap font-medium">x64（x86_64）</TableCell>
+                  <TableCell className="whitespace-nowrap"><Code>{'keytao-app-<version>-linux-x64.deb'}</Code></TableCell>
+                  <TableCell className="whitespace-nowrap"><Code>{'keytao-app-<version>-linux-x64.rpm'}</Code></TableCell>
+                </TableRow>
+                <TableRow key="arm64">
+                  <TableCell className="whitespace-nowrap font-medium">arm64（aarch64）</TableCell>
+                  <TableCell className="whitespace-nowrap"><Code>{'keytao-app-<version>-linux-arm64.deb'}</Code></TableCell>
+                  <TableCell className="whitespace-nowrap"><Code>{'keytao-app-<version>-linux-arm64.rpm'}</Code></TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
           </div>
           <p>将文件名换成实际下载的文件；arm64 用户同时替换架构。</p>
           <div className="bg-default-50 rounded-lg p-4 space-y-2 border border-default-200">
