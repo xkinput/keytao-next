@@ -597,6 +597,7 @@ function validateKeyboardLayersMap(
 function validateKeyboardRowsAndLayers(
   obj: Record<string, unknown>,
   requireRows: boolean,
+  allowNullRemoval: boolean,
   counters: KeyboardLayoutCounters,
 ): void {
   if (obj.rows !== undefined && obj.rows !== null) {
@@ -615,8 +616,7 @@ function validateKeyboardRowsAndLayers(
   for (const layerKey of LAYER_MAP_KEYS) {
     const layersVal = obj[layerKey]
     if (layersVal !== undefined && layersVal !== null) {
-      // Only a variant (which has no required rows) may remove an inherited layer.
-      validateKeyboardLayersMap(layersVal, !requireRows, counters)
+      validateKeyboardLayersMap(layersVal, allowNullRemoval, counters)
     }
   }
 }
@@ -651,7 +651,8 @@ function validateKeyboardVariants(
     if (variant.keyGroups !== undefined && variant.keyGroups !== null) {
       validateKeyboardKeyGroups(variant.keyGroups, true, '变体 keyGroups')
     }
-    validateKeyboardRowsAndLayers(variant, false, counters)
+    // Only a variant may remove an inherited layer.
+    validateKeyboardRowsAndLayers(variant, false, true, counters)
   }
 }
 
@@ -692,7 +693,8 @@ function validateKindSpecificTopLevel(kind: MarketItemKind, parsed: Record<strin
     }
 
     const counters: KeyboardLayoutCounters = { rows: 0, keys: 0 }
-    validateKeyboardRowsAndLayers(parsed, true, counters)
+    // Keyboards of App 3.0.4 can take all their rows from the default layout.
+    validateKeyboardRowsAndLayers(parsed, parsed.inheritsDefaultLayers !== true, false, counters)
 
     if (parsed.variants !== undefined && parsed.variants !== null) {
       validateKeyboardVariants(parsed.variants, counters)

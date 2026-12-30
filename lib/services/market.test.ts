@@ -768,6 +768,27 @@ describe('keyboard variants & App parity', () => {
     expect(patchedParsed.variants?.map((v) => v.id)).toEqual(['semicolon'])
   })
 
+  it('accepts keyboards without rows only when they inherit the default layout', () => {
+    const upload = (extra: Record<string, unknown>) =>
+      validateAndNormalizeMarketUpload({
+        kind: 'keyboard',
+        name: '旧版 26 键',
+        content: JSON.stringify({ version: 2, meta: { id: 'my.qwerty26', name: '旧版 26 键' }, ...extra }),
+      })
+
+    expect(JSON.parse(upload({ inheritsDefaultLayers: true }).content).inheritsDefaultLayers).toBe(true)
+    for (const extra of [
+      {},
+      { inheritsDefaultLayers: false },
+      { inheritsDefaultLayers: 'true' },
+      { inheritsDefaultLayers: true, rows: [] },
+      { inheritsDefaultLayers: true, rows: [[]] },
+      { inheritsDefaultLayers: true, layers: { custom: null } },
+    ]) {
+      expect(() => upload(extra)).toThrow(MarketError)
+    }
+  })
+
   it('rejects themes carrying variants or keyboard-only metadata fields', () => {
     for (const extra of [
       { variants: [] },
