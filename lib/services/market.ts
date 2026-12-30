@@ -1426,7 +1426,10 @@ export async function createMarketItem(request: Request): Promise<{
     })
   } catch (error) {
     console.error('[market] failed to upload/publish item file:', fileRow.id, error)
-    await demoteUnlinkedMarketFile(fileRow.id, fileRow.storageKey, { detachUser: true })
+    await demoteUnlinkedMarketFile(fileRow.id, fileRow.storageKey, {
+      detachUser: true,
+      keepInPublic: true,
+    })
     throw new MarketError('文件上传失败，请稍后重试', 503, 'unavailable')
   }
 
@@ -1815,7 +1818,10 @@ export async function updateOwnMarketItem(
     })
   } catch (error) {
     console.error('[market] failed to upload patched item file:', newFile.id, error)
-    await demoteUnlinkedMarketFile(newFile.id, newFile.storageKey, { detachUser: true })
+    await demoteUnlinkedMarketFile(newFile.id, newFile.storageKey, {
+      detachUser: true,
+      keepInPublic: existing.status === 'PUBLISHED',
+    })
     throw new MarketError('文件上传失败，请稍后重试', 503, 'unavailable')
   }
 
@@ -1847,7 +1853,7 @@ export async function updateOwnMarketItem(
 
         const oldFile = await tx.marketFile.findUnique({
           where: { itemId: existing.id },
-          select: { id: true, storageKey: true },
+          select: { id: true, storageKey: true, inPublic: true },
         })
         if (oldFile) {
           await tx.marketFile.update({
@@ -1855,7 +1861,8 @@ export async function updateOwnMarketItem(
             data: {
               itemId: null,
               userId: null,
-              inPublic: existing.status === 'PUBLISHED',
+              // R1: never clear an existing inPublic=true mark (e.g. after a failed hide).
+              inPublic: oldFile.inPublic || existing.status === 'PUBLISHED',
             },
           })
         }
@@ -1888,7 +1895,7 @@ export async function updateOwnMarketItem(
       { timeout: 10_000 },
     )
 
-    if (replacedFile && existing.status === 'PUBLISHED') {
+    if (replacedFile && (replacedFile.inPublic || existing.status === 'PUBLISHED')) {
       await demoteUnlinkedMarketFile(replacedFile.id, replacedFile.storageKey, { detachUser: true })
     }
     await collectMarketFileGarbage()
@@ -2412,8 +2419,9 @@ export async function moderateAdminMarketItem(
   }
 
   if (action === 'hide') {
-    // Database goes first (hidden at once), then sync moves the file out of public CDN.
-    // Hiding an already-hidden item still calls sync to move the file if it is still public.
+    // Database goes first (hidden at once), then sync deletes the public CDN copy.
+    // Open reports stay unhandled until sync succeeds so a failed hide remains visible in
+    // filter=reported, and GC also converges any HIDDEN item whose file is still inPublic (R1).
     const { hadFile } = await prisma.$transaction(
       async (tx) => {
         await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
@@ -2430,10 +2438,6 @@ export async function moderateAdminMarketItem(
         if (file && !isObjectStorageConfigured()) {
           throw new MarketError('文件存储服务暂不可用，请稍后重试', 503, 'unavailable')
         }
-        await tx.marketReport.updateMany({
-          where: { itemId: id, handled: false },
-          data: { handled: true },
-        })
         await tx.marketItem.update({
           where: { id },
           data: { status: 'HIDDEN', note: hideNote },
@@ -2452,6 +2456,22 @@ export async function moderateAdminMarketItem(
         throw new MarketError('文件下架失败，请稍后重试', 503, 'unavailable')
       }
     }
+
+    await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
+        const [locked] = await tx.$queryRaw<Array<{ id: string; status: MarketItemStatus }>>`
+          SELECT id, status FROM "market_items" WHERE id = ${id} FOR UPDATE
+        `
+        if (locked && locked.status === 'HIDDEN') {
+          await tx.marketReport.updateMany({
+            where: { itemId: id, handled: false },
+            data: { handled: true },
+          })
+        }
+      },
+      { timeout: 10_000 },
+    )
 
     const fresh = await prisma.marketItem.findUnique({
       where: { id },
@@ -2503,13 +2523,14 @@ export async function moderateAdminMarketItem(
           missingObject = true
         } else {
           console.error('[market] publishObject failed during admin show:', id, error)
-          // If publish timed out although it worked, restore storage to match DB (still HIDDEN)
-          // and demote expectedFile if a concurrent PATCH already detached it.
-          await syncMarketItemFileLocation(id).catch((syncErr) => {
+          // Best-effort cleanup if publish already wrote to CDN before timing out, while keeping
+          // inPublic=true so the next GC pass sweeps any late-finishing CDN.put after timeout (R2).
+          await syncMarketItemFileLocation(id, { keepInPublic: true }).catch((syncErr) => {
             console.error('[market] post-failure sync during admin show failed:', id, syncErr)
           })
           await demoteUnlinkedMarketFile(expectedFile.id, expectedFile.storageKey, {
             detachUser: false,
+            keepInPublic: true,
           })
           throw new MarketError('文件上架失败，请稍后重试', 503, 'unavailable')
         }

@@ -36,7 +36,9 @@ mockHeaders.getHeaders = () => authStorage.getStore() ?? mockHeaders.current
 
 import { POST as postItem } from '@/app/api/market/items/route'
 import { DELETE as deleteItem, PATCH as patchItem } from '@/app/api/market/items/[id]/route'
+import { POST as reportItem } from '@/app/api/market/items/[id]/report/route'
 import { POST as postPackage } from '@/app/api/market/packages/route'
+import { GET as listAdminMarket } from '@/app/api/admin/market/route'
 import { POST as adminModerate } from '@/app/api/admin/market/[id]/route'
 
 const TEST_FILES_SECRET = 'repair-proof-market-files-secret'
@@ -50,6 +52,9 @@ interface StoredObject {
 
 class InMemoryR2Bucket implements R2BucketBinding {
   readonly objects = new Map<string, StoredObject>()
+  onBeforePut: ((key: string) => Promise<void> | void) | null = null
+  onAfterPut: ((key: string) => Promise<void> | void) | null = null
+  onBeforeDelete: ((key: string) => Promise<void> | void) | null = null
 
   async head(key: string): Promise<(ObjectMetadata & R2ObjectMeta) | null> {
     const obj = this.objects.get(key)
@@ -96,6 +101,9 @@ class InMemoryR2Bucket implements R2BucketBinding {
     if (actualSha256 !== options.sha256) {
       throw new Error(`Checksum mismatch: expected ${options.sha256}, got ${actualSha256}`)
     }
+    if (this.onBeforePut) {
+      await this.onBeforePut(key)
+    }
     const sha256Buf = digest.buffer.slice(digest.byteOffset, digest.byteOffset + digest.byteLength)
     this.objects.set(key, {
       bytes: buf,
@@ -103,10 +111,16 @@ class InMemoryR2Bucket implements R2BucketBinding {
       sha256Buf,
       contentType: options.httpMetadata.contentType,
     })
+    if (this.onAfterPut) {
+      await this.onAfterPut(key)
+    }
     return { size: buf.byteLength, checksums: { sha256: sha256Buf.slice(0) } }
   }
 
   async delete(key: string): Promise<void> {
+    if (this.onBeforeDelete) {
+      await this.onBeforeDelete(key)
+    }
     this.objects.delete(key)
   }
 }
@@ -229,6 +243,10 @@ describe('Market server review repair proofs (M1-M5)', () => {
         expect(inCdn, `PUBLISHED item ${item.id} file ${item.file.storageKey} must be in CDN`).toBe(
           true,
         )
+        expect(
+          inPrivate,
+          `PUBLISHED item ${item.id} file ${item.file.storageKey} must keep master copy in private BUCKET`,
+        ).toBe(true)
         expectedPublicKeys.add(item.file.storageKey)
       } else {
         expect(inCdn, `HIDDEN item ${item.id} file ${item.file.storageKey} must NOT be in CDN`).toBe(
@@ -267,7 +285,14 @@ describe('Market server review repair proofs (M1-M5)', () => {
       body: bytes,
     })
     expect(putRes.status).toBe(201)
-    return { packageId: packageId as string, sha256, size: bytes.byteLength, bytes }
+    return {
+      packageId: packageId as string,
+      uploadUrl: uploadUrl as string,
+      headers: headers as Record<string, string>,
+      sha256,
+      size: bytes.byteLength,
+      bytes,
+    }
   }
 
   beforeEach(async () => {
@@ -477,7 +502,7 @@ describe('Market server review repair proofs (M1-M5)', () => {
     )
     await pubStarted.promise
 
-    const patchHiddenRes = await patchItem(
+    const patchHiddenPromise = patchItem(
       makeRequest(`http://localhost/api/market/items/${itemA.id}`, {
         method: 'PATCH',
         token: ownerToken,
@@ -485,10 +510,11 @@ describe('Market server review repair proofs (M1-M5)', () => {
       }),
       { params: Promise.resolve({ id: itemA.id }) },
     )
-    expect([200, 503]).toContain(patchHiddenRes.status)
+    await new Promise((r) => setTimeout(r, 40))
 
     releasePub.resolve()
-    const showRes = await showPromise
+    const [showRes, patchHiddenRes] = await Promise.all([showPromise, patchHiddenPromise])
+    expect([200, 503]).toContain(patchHiddenRes.status)
     expect(showRes.status).toBe(200)
     fetchHook = null
 
@@ -1375,4 +1401,500 @@ describe('Market server review repair proofs (M1-M5)', () => {
     expect(publishTimeoutsInjected).toBeGreaterThan(10)
     expect(retrySuccesses).toBeGreaterThan(0)
   }, 60_000)
+
+  it('P1A: late publish after 30s timeout during scheme POST /items never deletes BUCKET master copy and retry succeeds', async () => {
+    const pkg = await uploadSchemePackage(ownerToken, 'p1a-late-publish-zip')
+    const fileRow = await prisma.marketFile.findUniqueOrThrow({ where: { id: pkg.packageId } })
+    const key = fileRow.storageKey
+
+    const cdnPutFinished = makeDeferred()
+    const releaseLatePublish = makeDeferred()
+    let latePublishPromise: Promise<Response> | null = null
+
+    cdnBucket.onAfterPut = async (putKey) => {
+      if (putKey === key) {
+        cdnBucket.onAfterPut = null
+        cdnPutFinished.resolve()
+        await releaseLatePublish.promise
+      }
+    }
+
+    let timedOutOnce = false
+    fetchHook = async (url, _req, next) => {
+      if (!timedOutOnce && url.pathname.startsWith('/internal/publish/')) {
+        timedOutOnce = true
+        latePublishPromise = next()
+        await cdnPutFinished.promise
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      }
+      return await next()
+    }
+
+    const reqBody = JSON.stringify({
+      kind: 'scheme',
+      name: 'P1A超时方案',
+      source: 'https://github.com/example/p1a',
+      packageId: pkg.packageId,
+      content: sampleSchemeInfo('p1a'),
+    })
+    const attempt1 = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: reqBody,
+      }),
+    )
+    expect(attempt1.status).toBe(503)
+
+    // Let the in-flight Worker publish finish after Node already timed out and ran demote (unpublish).
+    fetchHook = null
+    releaseLatePublish.resolve()
+    expect(latePublishPromise).not.toBeNull()
+    await latePublishPromise
+
+    // Master copy must still exist in private BUCKET; never dual-bucket data loss.
+    expect(privateBucket.objects.has(key)).toBe(true)
+
+    // Retry must succeed with 201 and serve the ZIP from public CDN.
+    const retryRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: reqBody,
+      }),
+    )
+    expect(retryRes.status).toBe(201)
+    const { item } = await retryRes.json()
+    expect((await fetch(item.fileUrl)).status).toBe(200)
+    await assertRules1And2()
+  })
+
+  it('P1B: late unpublish after 30s timeout during admin hide followed by admin show never loses the file from both buckets', async () => {
+    const pkg = await uploadSchemePackage(ownerToken, 'p1b-hide-show-zip')
+    const createRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'scheme',
+          name: 'P1B上下架方案',
+          source: 'https://github.com/example/p1b',
+          packageId: pkg.packageId,
+          content: sampleSchemeInfo('p1b'),
+        }),
+      }),
+    )
+    expect(createRes.status).toBe(201)
+    const { item } = await createRes.json()
+    const fileRow = await prisma.marketFile.findUniqueOrThrow({ where: { itemId: item.id } })
+    const key = fileRow.storageKey
+
+    const unpublishBeforeCdnDelete = makeDeferred()
+    const releaseLateUnpublish = makeDeferred()
+    let lateUnpublishPromise: Promise<Response> | null = null
+
+    cdnBucket.onBeforeDelete = async (delKey) => {
+      if (delKey === key) {
+        cdnBucket.onBeforeDelete = null
+        unpublishBeforeCdnDelete.resolve()
+        await releaseLateUnpublish.promise
+      }
+    }
+
+    let timedOutOnce = false
+    fetchHook = async (url, _req, next) => {
+      if (!timedOutOnce && url.pathname.startsWith('/internal/unpublish/')) {
+        timedOutOnce = true
+        lateUnpublishPromise = next()
+        await unpublishBeforeCdnDelete.promise
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      }
+      return await next()
+    }
+
+    const hideRes = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${item.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'hide', note: 'P1B超时下架' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(hideRes.status).toBe(503)
+
+    // Admin calls show while late unpublish #1 is still paused right before CDN.delete(key).
+    fetchHook = null
+    const showRes = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${item.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'show' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(showRes.status).toBe(200)
+
+    // Now late unpublish #1 finishes CDN.delete(key).
+    releaseLateUnpublish.resolve()
+    expect(lateUnpublishPromise).not.toBeNull()
+    await lateUnpublishPromise
+
+    // Master copy must still exist in private BUCKET (no permanent dual-bucket loss).
+    expect(privateBucket.objects.has(key)).toBe(true)
+
+    // Repeating admin show restores CDN cleanly to 200 OK.
+    const recoverShowRes = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${item.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'show' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(recoverShowRes.status).toBe(200)
+    expect((await fetch(item.fileUrl)).status).toBe(200)
+    await assertRules1And2()
+  })
+
+  it('P2: late publish finishing CDN.put after admin show or scheme POST timeout is cleaned up on the next GC pass', async () => {
+    // 2A: admin show timeout while CDN.put is still streaming.
+    const createRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({ kind: 'theme', name: 'P2迟到上架主题', content: sampleTheme('p2a') }),
+      }),
+    )
+    expect(createRes.status).toBe(201)
+    const { item } = await createRes.json()
+    const fileRow = await prisma.marketFile.findUniqueOrThrow({ where: { itemId: item.id } })
+    const key = fileRow.storageKey
+
+    const hideRes = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${item.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'hide', note: '先隐藏' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(hideRes.status).toBe(200)
+    expect((await fetch(`https://dl.keytao.rea.ink/${key}`)).status).toBe(404)
+
+    const publishPausedBeforeCdnPut = makeDeferred()
+    const releaseLatePublish = makeDeferred()
+    let latePublishPromise: Promise<Response> | null = null
+
+    cdnBucket.onBeforePut = async (putKey) => {
+      if (putKey === key) {
+        cdnBucket.onBeforePut = null
+        publishPausedBeforeCdnPut.resolve()
+        await releaseLatePublish.promise
+      }
+    }
+
+    let timedOutOnce = false
+    fetchHook = async (url, _req, next) => {
+      if (!timedOutOnce && url.pathname.startsWith('/internal/publish/')) {
+        timedOutOnce = true
+        latePublishPromise = next()
+        await publishPausedBeforeCdnPut.promise
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      }
+      return await next()
+    }
+
+    const showRes = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${item.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'show' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(showRes.status).toBe(503)
+
+    // Late publish #1 now finishes CDN.put while DB still says HIDDEN.
+    fetchHook = null
+    releaseLatePublish.resolve()
+    expect(latePublishPromise).not.toBeNull()
+    await latePublishPromise
+
+    // Next GC pass must converge HIDDEN item off public CDN while keeping BUCKET master intact.
+    await collectMarketFileGarbage()
+    expect((await fetch(`https://dl.keytao.rea.ink/${key}`)).status).toBe(404)
+    expect(cdnBucket.objects.has(key)).toBe(false)
+    expect(privateBucket.objects.has(key)).toBe(true)
+    const afterGcFile = await prisma.marketFile.findUniqueOrThrow({ where: { itemId: item.id } })
+    expect(afterGcFile.inPublic).toBe(false)
+    await assertRules1And2()
+
+    // 2B: scheme POST /items timeout while CDN.put is still streaming.
+    const pkg = await uploadSchemePackage(ownerToken, 'p2b-late-scheme-zip')
+    const pkgRow = await prisma.marketFile.findUniqueOrThrow({ where: { id: pkg.packageId } })
+    const pkgKey = pkgRow.storageKey
+
+    const schemePutPaused = makeDeferred()
+    const releaseSchemePublish = makeDeferred()
+    let lateSchemePublish: Promise<Response> | null = null
+
+    cdnBucket.onBeforePut = async (putKey) => {
+      if (putKey === pkgKey) {
+        cdnBucket.onBeforePut = null
+        schemePutPaused.resolve()
+        await releaseSchemePublish.promise
+      }
+    }
+
+    let schemeTimedOut = false
+    fetchHook = async (url, _req, next) => {
+      if (!schemeTimedOut && url.pathname.startsWith('/internal/publish/')) {
+        schemeTimedOut = true
+        lateSchemePublish = next()
+        await schemePutPaused.promise
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      }
+      return await next()
+    }
+
+    const schemeBody = JSON.stringify({
+      kind: 'scheme',
+      name: 'P2B迟到方案',
+      source: 'https://github.com/example/p2b',
+      packageId: pkg.packageId,
+      content: sampleSchemeInfo('p2b'),
+    })
+    const schemeTry1 = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: schemeBody,
+      }),
+    )
+    expect(schemeTry1.status).toBe(503)
+
+    fetchHook = null
+    releaseSchemePublish.resolve()
+    expect(lateSchemePublish).not.toBeNull()
+    await lateSchemePublish
+
+    // GC pulls the unlinked scheme copy off CDN while keeping master in BUCKET for retry.
+    await collectMarketFileGarbage()
+    expect(cdnBucket.objects.has(pkgKey)).toBe(false)
+    expect(privateBucket.objects.has(pkgKey)).toBe(true)
+
+    const schemeRetry = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: schemeBody,
+      }),
+    )
+    expect(schemeRetry.status).toBe(201)
+    await assertRules1And2()
+  })
+
+  it('P3: failed admin hide keeps item in reported queue, GC un-publishes hidden file, and owner PATCH never clears oldFile.inPublic', async () => {
+    // 3A: Failed hide keeps item in filter=reported and GC heals CDN without manual retry.
+    const res1 = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({ kind: 'theme', name: 'P3A举报主题', content: sampleTheme('p3a') }),
+      }),
+    )
+    expect(res1.status).toBe(201)
+    const item1 = (await res1.json()).item
+    const file1 = await prisma.marketFile.findUniqueOrThrow({ where: { itemId: item1.id } })
+
+    const report1 = await reportItem(
+      makeRequest(`http://localhost/api/market/items/${item1.id}/report`, {
+        method: 'POST',
+        headers: { 'x-forwarded-for': '198.51.100.11' },
+        body: JSON.stringify({ reason: 'spam', detail: 'P3A测试举报' }),
+      }),
+      { params: Promise.resolve({ id: item1.id }) },
+    )
+    expect(report1.status).toBe(204)
+
+    fetchHook = async (url, _req, next) => {
+      if (
+        url.pathname.startsWith('/internal/unpublish/') ||
+        url.pathname.startsWith('/internal/delete/')
+      ) {
+        return new Response('store unavailable', { status: 502 })
+      }
+      return await next()
+    }
+
+    const failedHide1 = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${item1.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'hide', note: 'P3A违规' }),
+      }),
+      { params: Promise.resolve({ id: item1.id }) },
+    )
+    expect(failedHide1.status).toBe(503)
+
+    // Item must still appear in filter=reported because file unpublish failed.
+    const reportedBeforeGc = await listAdminMarket(
+      makeRequest('http://localhost/api/admin/market?filter=reported', { token: adminToken }),
+    )
+    expect(reportedBeforeGc.status).toBe(200)
+    const reportedIds = (await reportedBeforeGc.json()).items.map((x: { id: string }) => x.id)
+    expect(reportedIds).toContain(item1.id)
+
+    // Once store recovers, a single GC pass must unpublish the HIDDEN item off CDN.
+    fetchHook = null
+    await collectMarketFileGarbage()
+    expect((await fetch(item1.fileUrl)).status).toBe(404)
+    expect(cdnBucket.objects.has(file1.storageKey)).toBe(false)
+    expect(privateBucket.objects.has(file1.storageKey)).toBe(true)
+    expect((await prisma.marketFile.findUniqueOrThrow({ where: { id: file1.id } })).inPublic).toBe(
+      false,
+    )
+
+    // Retrying hide succeeds and marks reports handled.
+    const okHide1 = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${item1.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'hide', note: 'P3A违规' }),
+      }),
+      { params: Promise.resolve({ id: item1.id }) },
+    )
+    expect(okHide1.status).toBe(200)
+    const reportedAfterOk = await listAdminMarket(
+      makeRequest('http://localhost/api/admin/market?filter=reported', { token: adminToken }),
+    )
+    const reportedIdsAfter = (await reportedAfterOk.json()).items.map((x: { id: string }) => x.id)
+    expect(reportedIdsAfter).not.toContain(item1.id)
+
+    // 3B: Owner PATCH on a HIDDEN item whose hide failed must NEVER wipe oldFile.inPublic to false.
+    const res2 = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({ kind: 'theme', name: 'P3B改名主题', content: sampleTheme('p3b') }),
+      }),
+    )
+    expect(res2.status).toBe(201)
+    const item2 = (await res2.json()).item
+    const oldFile2 = await prisma.marketFile.findUniqueOrThrow({ where: { itemId: item2.id } })
+
+    fetchHook = async (url, _req, next) => {
+      if (
+        url.pathname.startsWith('/internal/unpublish/') ||
+        url.pathname.startsWith('/internal/delete/')
+      ) {
+        return new Response('store unavailable', { status: 502 })
+      }
+      return await next()
+    }
+
+    const failedHide2 = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${item2.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'hide', note: 'P3B违规' }),
+      }),
+      { params: Promise.resolve({ id: item2.id }) },
+    )
+    expect(failedHide2.status).toBe(503)
+
+    // Owner PATCHes the HIDDEN item while unpublish is still failing -> PUT to BUCKET succeeds.
+    const patchHidden = await patchItem(
+      makeRequest(`http://localhost/api/market/items/${item2.id}`, {
+        method: 'PATCH',
+        token: ownerToken,
+        body: JSON.stringify({ name: 'P3B隐藏态改名' }),
+      }),
+      { params: Promise.resolve({ id: item2.id }) },
+    )
+    expect(patchHidden.status).toBe(200)
+
+    // oldFile2 must STILL have inPublic=true (never wiped to false by PATCH).
+    const detachedOldFile = await prisma.marketFile.findUniqueOrThrow({
+      where: { id: oldFile2.id },
+    })
+    expect(detachedOldFile.itemId).toBeNull()
+    expect(detachedOldFile.inPublic).toBe(true)
+
+    // Store recovers -> GC removes oldFile2 from CDN immediately.
+    fetchHook = null
+    await collectMarketFileGarbage()
+    expect((await fetch(item2.fileUrl)).status).toBe(404)
+    expect(cdnBucket.objects.has(oldFile2.storageKey)).toBe(false)
+    await assertRules1And2()
+  })
+
+  it('P6: GC within 600s of POST /packages only demotes deleted scheme off CDN so PUT replay stays 409', async () => {
+    const pkg = await uploadSchemePackage(ownerToken, 'p6-replay-scheme-zip')
+    const createRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'scheme',
+          name: 'P6重放方案',
+          source: 'https://github.com/example/p6',
+          packageId: pkg.packageId,
+          content: sampleSchemeInfo('p6'),
+        }),
+      }),
+    )
+    expect(createRes.status).toBe(201)
+    const { item } = await createRes.json()
+    const fileRow = await prisma.marketFile.findUniqueOrThrow({ where: { itemId: item.id } })
+    const key = fileRow.storageKey
+
+    // Unpublish fails transiently during DELETE -> row becomes itemId=null, userId=null, inPublic=true.
+    fetchHook = async (url, _req, next) => {
+      if (
+        url.pathname.startsWith('/internal/unpublish/') ||
+        url.pathname.startsWith('/internal/delete/')
+      ) {
+        return new Response('store unavailable', { status: 502 })
+      }
+      return await next()
+    }
+    const delRes = await deleteItem(
+      makeRequest(`http://localhost/api/market/items/${item.id}`, {
+        method: 'DELETE',
+        token: ownerToken,
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(delRes.status).toBe(204)
+
+    // Store recovers -> GC runs while still < 600s from POST /packages.
+    fetchHook = null
+    await collectMarketFileGarbage()
+
+    // Public CDN copy is gone immediately, while private BUCKET master and market_files row stay until token expiry.
+    expect(cdnBucket.objects.has(key)).toBe(false)
+    expect(privateBucket.objects.has(key)).toBe(true)
+    const keptRow = await prisma.marketFile.findUnique({ where: { id: pkg.packageId } })
+    expect(keptRow).not.toBeNull()
+    expect(keptRow?.inPublic).toBe(false)
+
+    // Replaying the still-valid PUT /u/<token> must return 409 (never 201 leaving an untracked orphan).
+    const replayPut = await fetch(pkg.uploadUrl, {
+      method: 'PUT',
+      headers: pkg.headers,
+      body: pkg.bytes,
+    })
+    expect(replayPut.status).toBe(409)
+
+    // Once past PACKAGE_UPLOAD_RETENTION_MS (token expired), GC deletes both the object and the row.
+    await prisma.marketFile.update({
+      where: { id: pkg.packageId },
+      data: { createAt: new Date(Date.now() - PACKAGE_UPLOAD_RETENTION_MS - 5_000) },
+    })
+    await collectMarketFileGarbage()
+    expect(cdnBucket.objects.has(key)).toBe(false)
+    expect(privateBucket.objects.has(key)).toBe(false)
+    expect(await prisma.marketFile.findUnique({ where: { id: pkg.packageId } })).toBeNull()
+  })
 })

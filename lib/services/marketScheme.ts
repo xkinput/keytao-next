@@ -641,7 +641,7 @@ async function readItemFileTarget(itemId: string): Promise<ItemFileTarget | null
 export async function demoteUnlinkedMarketFile(
   fileId: string,
   storageKey: string,
-  options: { detachUser: boolean },
+  options: { detachUser: boolean; keepInPublic?: boolean },
 ): Promise<boolean> {
   if (!isObjectStorageConfigured()) {
     await prisma.marketFile.updateMany({
@@ -678,7 +678,7 @@ export async function demoteUnlinkedMarketFile(
       } else {
         await prisma.marketFile.updateMany({
           where: { id: fileId, itemId: null },
-          data: { inPublic: false },
+          data: { inPublic: options.keepInPublic ? true : false },
         })
         demoted = true
       }
@@ -711,7 +711,10 @@ export async function demoteUnlinkedMarketFile(
  * Reads state under a short FOR UPDATE lock, performs the store move with no DB lock held,
  * and re-verifies under the row lock (repeating a bounded number of times on concurrent changes).
  */
-export async function syncMarketItemFileLocation(itemId: string): Promise<void> {
+export async function syncMarketItemFileLocation(
+  itemId: string,
+  options?: { keepInPublic?: boolean },
+): Promise<void> {
   assertObjectStorageAvailable()
 
   for (let attempt = 0; attempt < MAX_FILE_SYNC_ATTEMPTS; attempt++) {
@@ -767,7 +770,7 @@ export async function syncMarketItemFileLocation(itemId: string): Promise<void> 
           select: { id: true, storageKey: true },
         })
         if (item.status === status && file?.id === fileId) {
-          if (status === 'HIDDEN' && !storeError) {
+          if (status === 'HIDDEN' && !storeError && !options?.keepInPublic) {
             await tx.marketFile.updateMany({
               where: { id: fileId, itemId },
               data: { inPublic: false },
@@ -808,6 +811,25 @@ export async function syncMarketItemFileLocation(itemId: string): Promise<void> 
 export async function collectMarketFileGarbage(): Promise<void> {
   if (!isObjectStorageConfigured()) return
   try {
+    // R1: converge HIDDEN items whose file is still marked inPublic (failed hide, crash-mid-show,
+    // or late publish finishing CDN.put after a client timeout).
+    const staleHiddenFiles = await prisma.$queryRaw<Array<{ itemId: string }>>`
+      SELECT mf."itemId"
+      FROM "market_files" mf
+      INNER JOIN "market_items" mi ON mi.id = mf."itemId"
+      WHERE mi.status = 'HIDDEN'
+        AND mf."inPublic" = true
+      ORDER BY mf."createAt" ASC, mf.id ASC
+      LIMIT ${MARKET_GARBAGE_BATCH_LIMIT}
+    `
+    for (const row of staleHiddenFiles) {
+      try {
+        await syncMarketItemFileLocation(row.itemId)
+      } catch (error) {
+        console.error('[market] hidden item file convergence failed:', row.itemId, error)
+      }
+    }
+
     const candidates = await prisma.$queryRaw<
       Array<{
         id: string
@@ -830,13 +852,14 @@ export async function collectMarketFileGarbage(): Promise<void> {
     `
     for (const row of candidates) {
       try {
-        const isOpenSchemeUpload =
+        // S-2: for any scheme upload younger than the upload token retention window (regardless of
+        // whether userId was detached by DELETE), only remove the public CDN copy and keep the
+        // master copy + DB row in BUCKET until the 600s PUT token has expired so replay stays 409.
+        const isFreshSchemeUpload =
           row.inPublic &&
-          row.userId !== null &&
           row.storageKey.startsWith('market/schemes/') &&
           row.ageMs < PACKAGE_UPLOAD_RETENTION_MS
-        if (isOpenSchemeUpload) {
-          // Move a timed-out open scheme package back out of public CDN while keeping it in BUCKET for retry.
+        if (isFreshSchemeUpload) {
           await demoteUnlinkedMarketFile(row.id, row.storageKey, { detachUser: false })
           continue
         }
@@ -1064,17 +1087,20 @@ export async function createMarketSchemeItem(
     throw new MarketError('方案包大小或校验和不匹配，请重新上传', 400, 'invalid')
   }
 
-  // Move from private bucket to public CDN before entering the DB transaction (30s timeout).
+  // Copy from private bucket to public CDN before entering the DB transaction (30s timeout).
   // Keep inPublic=false while this request is in flight so concurrent GC never touches it;
-  // commit sets inPublic=true (with itemId), and any failure marks inPublic=true only if demote fails.
+  // commit sets inPublic=true (with itemId), and any publish failure/timeout runs best-effort
+  // demote while keeping inPublic=true so the next GC pass cleans any late-finishing CDN.put (R2).
   try {
     await withStorageKeyLock(fileRow.storageKey, async () => {
       await publishObject(fileRow.storageKey)
     })
   } catch (error) {
     console.error('[market] publishObject failed for scheme package:', fileRow.id, error)
-    // Even if publish timed out after moving the file to CDN, pull it back to BUCKET if still unlinked.
-    await demoteUnlinkedMarketFile(fileRow.id, fileRow.storageKey, { detachUser: false })
+    await demoteUnlinkedMarketFile(fileRow.id, fileRow.storageKey, {
+      detachUser: false,
+      keepInPublic: true,
+    })
     throw new MarketError('文件发布失败，请稍后重试', 503, 'unavailable')
   }
 

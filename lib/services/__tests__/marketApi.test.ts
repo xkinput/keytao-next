@@ -1669,7 +1669,7 @@ describe('Market API integration (DB-backed)', () => {
     expect(createRes.status).toBe(201)
     const { item } = await createRes.json()
     expect(item.fileUrl).toMatch(/^https:\/\/dl\.keytao\.rea\.ink\/market\/themes\/[0-9a-f-]{36}\.json$/)
-    expect(privateBucket.objects.size).toBe(0)
+    expect(privateBucket.objects.size).toBe(1)
     expect(cdnBucket.objects.size).toBe(1)
 
     // CDN serves exact bytes with exact contentHash & contentBytes, JSON content-type, nosniff, 1h cache.
@@ -1762,7 +1762,7 @@ describe('Market API integration (DB-backed)', () => {
     expect(restored.status).toBe('PUBLISHED')
     expect(restored.fileUrl).toBe(`https://dl.keytao.rea.ink/${activeHiddenFile.storageKey}`)
     expect(cdnBucket.objects.has(activeHiddenFile.storageKey)).toBe(true)
-    expect(privateBucket.objects.has(activeHiddenFile.storageKey)).toBe(false)
+    expect(privateBucket.objects.has(activeHiddenFile.storageKey)).toBe(true)
   })
 
   it('supports full scheme lifecycle: packages, upload, publish, CDN ZIP headers, PATCH source, admin fields & faults', async () => {
