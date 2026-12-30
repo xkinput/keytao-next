@@ -289,5 +289,57 @@ describe('scheme files Worker market support', () => {
         )
       ).status,
     ).toBe(503)
+
+    const putToken = await signToken({ op: 'put', key: themeKey, size: 2, sha256, exp }, secret)
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://files.keytao.rea.ink/u/${putToken}`, {
+            method: 'PUT',
+            body: '{}',
+            headers: { 'Content-Length': '2' },
+          }),
+          envWithoutCdn,
+        )
+      ).status,
+    ).toBe(503)
+
+    const headToken = await signToken({ op: 'head', key: themeKey, exp }, secret)
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://files.keytao.rea.ink/internal/head/${headToken}`, { method: 'POST' }),
+          envWithoutCdn,
+        )
+      ).status,
+    ).toBe(503)
+  })
+
+  it('M3/S2: market head falls back to CDN and market put rejects replay already in CDN', async () => {
+    // Object already published to CDN (absent from BUCKET).
+    bucket.head.mockResolvedValue(null)
+    cdn.head.mockResolvedValue({ size: 11, checksums: { sha256: checksum } })
+
+    // M3: head falls back to CDN and returns verified size + sha256.
+    const headToken = await signToken({ op: 'head', key: schemeKey, exp }, secret)
+    const headRes = await worker.fetch(
+      new Request(`https://files.keytao.rea.ink/internal/head/${headToken}`, { method: 'POST' }),
+      env,
+    )
+    expect(headRes.status).toBe(200)
+    expect(await headRes.json()).toEqual({ size: 11, sha256 })
+
+    // S2: replaying PUT after publish returns 409 and does not write to BUCKET.
+    const putToken = await signToken({ op: 'put', key: schemeKey, size: 11, sha256, exp }, secret)
+    const putRes = await worker.fetch(
+      new Request(`https://files.keytao.rea.ink/u/${putToken}`, {
+        method: 'PUT',
+        body: 'zip-payload',
+        headers: { 'Content-Length': '11' },
+      }),
+      env,
+    )
+    expect(putRes.status).toBe(409)
+    expect(bucket.put).not.toHaveBeenCalled()
   })
 })

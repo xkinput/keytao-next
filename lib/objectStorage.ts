@@ -6,6 +6,20 @@ export const DEFAULT_PUBLIC_CDN_BASE_URL = 'https://dl.keytao.rea.ink'
 const DEFAULT_OBJECT_REQUEST_TIMEOUT_MS = 5_000
 const PUBLISH_OBJECT_TIMEOUT_MS = 30_000
 
+export class ObjectStorageError extends Error {
+  readonly status?: number
+
+  constructor(message: string, status?: number) {
+    super(message)
+    this.name = 'ObjectStorageError'
+    this.status = status
+  }
+}
+
+export function isObjectNotFoundError(error: unknown): boolean {
+  return error instanceof ObjectStorageError && error.status === 404
+}
+
 function storageConfig() {
   const secret = process.env.FILES_SIGNING_SECRET
   const baseUrl = process.env.FILES_BASE_URL?.trim() || 'https://files.keytao.rea.ink'
@@ -80,7 +94,7 @@ export async function putObject(
     signal: AbortSignal.timeout(DEFAULT_OBJECT_REQUEST_TIMEOUT_MS),
   })
   if (!response.ok) {
-    throw new Error(`Object storage PUT failed (${response.status})`)
+    throw new ObjectStorageError(`Object storage PUT failed (${response.status})`, response.status)
   }
 }
 
@@ -98,7 +112,10 @@ async function objectRequest(
   })
   const allowNotFound = op === 'head' || op === 'delete'
   if (!response.ok && (!allowNotFound || response.status !== 404)) {
-    throw new Error(`Object storage ${op.toUpperCase()} failed (${response.status})`)
+    throw new ObjectStorageError(
+      `Object storage ${op.toUpperCase()} failed (${response.status})`,
+      response.status,
+    )
   }
   return response
 }

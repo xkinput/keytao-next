@@ -87,6 +87,10 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       }
       if (!request.body) return new Response('Missing body', { status: 400 })
       if (await env.BUCKET.head(token.key)) return new Response('Object already exists', { status: 409 })
+      if (isMarketKey(token.key)) {
+        if (!env.CDN) return new Response('Storage is not configured', { status: 503 })
+        if (await env.CDN.head(token.key)) return new Response('Object already exists', { status: 409 })
+      }
       const object = await env.BUCKET.put(token.key, request.body, {
         sha256: token.sha256, httpMetadata: { contentType: contentTypeForKey(token.key) },
         onlyIf: { etagDoesNotMatch: '*' },
@@ -104,7 +108,11 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       } })
     }
     case 'head': {
-      const object = await env.BUCKET.head(token.key)
+      let object = await env.BUCKET.head(token.key)
+      if (!object && isMarketKey(token.key)) {
+        if (!env.CDN) return new Response('Storage is not configured', { status: 503 })
+        object = await env.CDN.head(token.key)
+      }
       if (!object) return new Response('Not found', { status: 404 })
       const sha256 = sha256Hex(object.checksums)
       if (!sha256) return new Response('Missing object checksum', { status: 502 })
