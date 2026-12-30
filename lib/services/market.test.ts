@@ -1,23 +1,62 @@
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { NextRequest } from 'next/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const mockAuth = vi.hoisted(() => ({
+  getSession: vi.fn<() => Promise<{ id: number; name: string } | null>>(async () => null),
+}))
+
+const mockRateLimit = vi.hoisted(() => ({
+  consumeRateLimit: vi.fn<
+    (key: string, opts: { limit: number; windowMs: number }) => Promise<{
+      allowed: boolean
+      retryAfterMs: number
+      count: number
+    }>
+  >(async () => ({ allowed: true, retryAfterMs: 0, count: 1 })),
+}))
+
+vi.mock('@/lib/auth', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/auth')>('@/lib/auth')
+  return {
+    ...actual,
+    getSession: mockAuth.getSession,
+  }
+})
+
+vi.mock('@/lib/sharedRateLimit', () => ({
+  consumeRateLimit: mockRateLimit.consumeRateLimit,
+}))
+
+import { prisma } from '@/lib/prisma'
+import { resetPredictionGuardState } from '@/lib/services/aiPredictGuard'
 import {
   cleanMarketText,
   decodeMarketCursor,
+  deriveAnonymousDownloadActorKey,
   deriveAuthorId,
   encodeMarketCursor,
   formatAuthorName,
   isValidBackgroundImageId,
+  MARKET_DOWNLOAD_RATE_LIMIT,
   MARKET_KEYBOARD_MAX_CONTENT_BYTES,
+  MARKET_LIKE_RATE_LIMIT,
+  MARKET_MARKS_MAX_ITEMS,
   MARKET_THEME_MAX_CONTENT_BYTES,
   MARKET_UPLOAD_MAX_REQUEST_BYTES,
   MarketError,
+  parseMarketSort,
   reportMarketItem,
   validateAndApplyMarketPatch,
   validateAndNormalizeMarketUpload,
 } from '@/lib/services/market'
 import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
+import { GET as listItemsRoute } from '@/app/api/market/items/route'
+import { POST as downloadItemRoute } from '@/app/api/market/items/[id]/download/route'
+import { PUT as likeItemRoute } from '@/app/api/market/items/[id]/like/route'
+import { GET as listMarksRoute } from '@/app/api/market/marks/route'
 
 function validThemeJson(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
@@ -690,7 +729,7 @@ describe('market validation & helpers', () => {
   it('encodes/decodes cursors and formats opaque author ids & names safely', () => {
     const now = new Date('2026-12-28T09:00:00.123Z')
     const cursor = encodeMarketCursor(now, 'abc123')
-    expect(decodeMarketCursor(cursor)).toEqual({ publishedAt: now, id: 'abc123' })
+    expect(decodeMarketCursor(cursor)).toEqual({ sort: 'newest', publishedAt: now, id: 'abc123' })
     expectMarketError(() => decodeMarketCursor('not-valid-cursor'), 400, 'invalid')
 
     expect(formatAuthorName(null)).toBe('键友')
@@ -1243,5 +1282,411 @@ describe('keyboard variants & App parity', () => {
       413,
       'too_large',
     )
+  })
+})
+
+describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    mockAuth.getSession.mockReset()
+    mockAuth.getSession.mockResolvedValue(null)
+    mockRateLimit.consumeRateLimit.mockReset()
+    mockRateLimit.consumeRateLimit.mockResolvedValue({ allowed: true, retryAfterMs: 0, count: 1 })
+    resetPredictionGuardState()
+  })
+
+  it('validates sort values and enforces cursor/sort binding including legacy cursors', () => {
+    expect(parseMarketSort(null)).toBe('newest')
+    expect(parseMarketSort('')).toBe('newest')
+    expect(parseMarketSort('newest')).toBe('newest')
+    expect(parseMarketSort('downloads')).toBe('downloads')
+    expect(parseMarketSort('likes')).toBe('likes')
+    for (const badSort of ['popular', 'NEWEST', 'download', 'like', 'random']) {
+      expectMarketError(() => parseMarketSort(badSort), 400, 'invalid')
+    }
+
+    const now = new Date('2026-12-30T08:00:00.000Z')
+    const newestCursor = encodeMarketCursor(now, 'item_1', 'newest')
+    const downloadsCursor = encodeMarketCursor(now, 'item_1', 'downloads', 42)
+    const likesCursor = encodeMarketCursor(now, 'item_1', 'likes', 0)
+    const legacyCursor = Buffer.from(
+      JSON.stringify({ p: now.toISOString(), i: 'item_1' }),
+      'utf8',
+    ).toString('base64url')
+
+    // Valid roundtrips
+    expect(decodeMarketCursor(newestCursor, 'newest')).toEqual({
+      sort: 'newest',
+      publishedAt: now,
+      id: 'item_1',
+    })
+    expect(decodeMarketCursor(legacyCursor, 'newest')).toEqual({
+      sort: 'newest',
+      publishedAt: now,
+      id: 'item_1',
+    })
+    expect(decodeMarketCursor(downloadsCursor, 'downloads')).toEqual({
+      sort: 'downloads',
+      value: 42,
+      publishedAt: now,
+      id: 'item_1',
+    })
+    expect(decodeMarketCursor(likesCursor, 'likes')).toEqual({
+      sort: 'likes',
+      value: 0,
+      publishedAt: now,
+      id: 'item_1',
+    })
+
+    // Cross-sort cursors & legacy cursor on non-newest sorts -> 400 invalid
+    expectMarketError(() => decodeMarketCursor(legacyCursor, 'downloads'), 400, 'invalid')
+    expectMarketError(() => decodeMarketCursor(legacyCursor, 'likes'), 400, 'invalid')
+    expectMarketError(() => decodeMarketCursor(newestCursor, 'downloads'), 400, 'invalid')
+    expectMarketError(() => decodeMarketCursor(newestCursor, 'likes'), 400, 'invalid')
+    expectMarketError(() => decodeMarketCursor(downloadsCursor, 'newest'), 400, 'invalid')
+    expectMarketError(() => decodeMarketCursor(downloadsCursor, 'likes'), 400, 'invalid')
+    expectMarketError(() => decodeMarketCursor(likesCursor, 'newest'), 400, 'invalid')
+    expectMarketError(() => decodeMarketCursor(likesCursor, 'downloads'), 400, 'invalid')
+
+    // Malformed / negative / overflow / extra-field cursors -> 400 invalid
+    const encodeRaw = (payload: unknown) =>
+      Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
+    for (const [bad, sort] of [
+      [{ s: 'downloads', v: -1, p: now.toISOString(), i: 'a' }, 'downloads'],
+      [{ s: 'downloads', v: 1.5, p: now.toISOString(), i: 'a' }, 'downloads'],
+      [{ s: 'downloads', v: 2_147_483_648, p: now.toISOString(), i: 'a' }, 'downloads'],
+      [{ s: 'downloads', p: now.toISOString(), i: 'a' }, 'downloads'],
+      [{ s: 'likes', v: '3', p: now.toISOString(), i: 'a' }, 'likes'],
+      [{ p: now.toISOString(), i: 'a', extra: 1 }, 'newest'],
+      [{ s: 'newest', p: now.toISOString(), i: 'a', v: 1 }, 'newest'],
+      [{ s: 'unknown', p: now.toISOString(), i: 'a' }, 'newest'],
+    ] as const) {
+      expectMarketError(() => decodeMarketCursor(encodeRaw(bad), sort), 400, 'invalid')
+    }
+  })
+
+  it('derives item-scoped anonymous HMAC actor keys without exposing raw IP', () => {
+    const ip = '203.0.113.42'
+    const k1 = deriveAnonymousDownloadActorKey('item_a', ip)
+    const k1Repeat = deriveAnonymousDownloadActorKey('item_a', ip)
+    const k2 = deriveAnonymousDownloadActorKey('item_b', ip)
+    const kOtherIp = deriveAnonymousDownloadActorKey('item_a', '203.0.113.43')
+
+    expect(k1.startsWith('a:')).toBe(true)
+    expect(k1).toBe(k1Repeat)
+    expect(k1).not.toBe(k2)
+    expect(k1).not.toBe(kOtherIp)
+    expect(k1).not.toContain(ip)
+  })
+
+  it('returns downloadCount/likeCount and public cache headers on GET /items with sort & cursor validation', async () => {
+    const publishedAt = new Date('2026-12-30T07:00:00.000Z')
+    const findManySpy = vi.spyOn(prisma.marketItem, 'findMany').mockResolvedValue([
+      {
+        id: 'item_top',
+        userId: 10,
+        kind: 'theme',
+        name: '热门主题',
+        description: '',
+        formatVersion: 3,
+        contentHash: 'hash1',
+        contentBytes: 120,
+        downloadCount: 25,
+        likeCount: 7,
+        status: 'PUBLISHED',
+        note: null,
+        createAt: publishedAt,
+        publishedAt,
+        user: { id: 10, nickname: '作者' },
+      } as never,
+      {
+        id: 'item_second',
+        userId: 11,
+        kind: 'theme',
+        name: '次热主题',
+        description: '',
+        formatVersion: 3,
+        contentHash: 'hash2',
+        contentBytes: 100,
+        downloadCount: 10,
+        likeCount: 3,
+        status: 'PUBLISHED',
+        note: null,
+        createAt: publishedAt,
+        publishedAt,
+        user: { id: 11, nickname: null },
+      } as never,
+    ])
+
+    const res = await listItemsRoute(
+      new NextRequest('http://localhost/api/market/items?kind=theme&sort=downloads&limit=1'),
+    )
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('public, max-age=60')
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff')
+    const body = (await res.json()) as {
+      items: Array<{ id: string; downloadCount: number; likeCount: number }>
+      nextCursor: string | null
+    }
+    expect(body.items).toHaveLength(1)
+    expect(body.items[0].downloadCount).toBe(25)
+    expect(body.items[0].likeCount).toBe(7)
+    expect(body.nextCursor).toBeTruthy()
+    expect(decodeMarketCursor(body.nextCursor!, 'downloads')).toEqual({
+      sort: 'downloads',
+      value: 25,
+      publishedAt,
+      id: 'item_top',
+    })
+    expect(findManySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [{ downloadCount: 'desc' }, { publishedAt: 'desc' }, { id: 'desc' }],
+      }),
+    )
+
+    // Passing downloads cursor to sort=likes -> 400 invalid with private, no-store
+    const wrongSortRes = await listItemsRoute(
+      new NextRequest(
+        `http://localhost/api/market/items?kind=theme&sort=likes&cursor=${encodeURIComponent(body.nextCursor!)}`,
+      ),
+    )
+    expect(wrongSortRes.status).toBe(400)
+    expect(wrongSortRes.headers.get('cache-control')).toBe('private, no-store')
+    expect((await wrongSortRes.json()).code).toBe('invalid')
+
+    // Invalid sort param -> 400 invalid
+    const badSortRes = await listItemsRoute(
+      new NextRequest('http://localhost/api/market/items?sort=bogus'),
+    )
+    expect(badSortRes.status).toBe(400)
+    expect((await badSortRes.json()).code).toBe('invalid')
+  })
+
+  it('handles POST /download for no-ip, hidden item, own item, and rate limit with private, no-store', async () => {
+    // 1. Anonymous without IP: reads item, writes nothing (no rate limit, no transaction)
+    const findUniqueSpy = vi.spyOn(prisma.marketItem, 'findUnique').mockResolvedValueOnce({
+      status: 'PUBLISHED',
+      downloadCount: 12,
+      likeCount: 3,
+    } as never)
+    const txSpy = vi.spyOn(prisma, '$transaction')
+
+    const noIpRes = await downloadItemRoute(
+      new NextRequest('http://localhost/api/market/items/item_1/download', { method: 'POST' }),
+      { params: Promise.resolve({ id: 'item_1' }) },
+    )
+    expect(noIpRes.status).toBe(200)
+    expect(noIpRes.headers.get('cache-control')).toBe('private, no-store')
+    expect(await noIpRes.json()).toEqual({ downloadCount: 12, likeCount: 3, liked: false })
+    expect(findUniqueSpy).toHaveBeenCalledTimes(1)
+    expect(mockRateLimit.consumeRateLimit).not.toHaveBeenCalled()
+    expect(txSpy).not.toHaveBeenCalled()
+
+    // 2. Anonymous without IP on HIDDEN item -> 404 not_found
+    findUniqueSpy.mockResolvedValueOnce({
+      status: 'HIDDEN',
+      downloadCount: 12,
+      likeCount: 3,
+    } as never)
+    const hiddenNoIpRes = await downloadItemRoute(
+      new NextRequest('http://localhost/api/market/items/item_h/download', { method: 'POST' }),
+      { params: Promise.resolve({ id: 'item_h' }) },
+    )
+    expect(hiddenNoIpRes.status).toBe(404)
+    expect(hiddenNoIpRes.headers.get('cache-control')).toBe('private, no-store')
+    expect((await hiddenNoIpRes.json()).code).toBe('not_found')
+
+    // 3. Rate limit hit (60/h) -> 429 rate_limited + Retry-After
+    mockRateLimit.consumeRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      retryAfterMs: 45_200,
+      count: MARKET_DOWNLOAD_RATE_LIMIT + 1,
+    })
+    const limitedRes = await downloadItemRoute(
+      new NextRequest('http://localhost/api/market/items/item_1/download', {
+        method: 'POST',
+        headers: { 'x-real-ip': '203.0.113.10' },
+      }),
+      { params: Promise.resolve({ id: 'item_1' }) },
+    )
+    expect(limitedRes.status).toBe(429)
+    expect(limitedRes.headers.get('cache-control')).toBe('private, no-store')
+    expect(limitedRes.headers.get('retry-after')).toBe('46')
+    expect((await limitedRes.json()).code).toBe('rate_limited')
+
+    // 4. Author's own download -> returns counts without writing a row
+    mockAuth.getSession.mockResolvedValueOnce({ id: 7, name: 'author' })
+    const fakeTx = {
+      $queryRaw: vi.fn().mockResolvedValueOnce([
+        { id: 'item_own', userId: 7, status: 'PUBLISHED', downloadCount: 5, likeCount: 2 },
+      ]),
+      marketDownload: { findUnique: vi.fn() },
+    }
+    txSpy.mockImplementationOnce(async (fn: unknown) => (fn as (tx: typeof fakeTx) => Promise<unknown>)(fakeTx))
+    const ownRes = await downloadItemRoute(
+      new NextRequest('http://localhost/api/market/items/item_own/download', {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok', 'x-real-ip': '203.0.113.10' },
+      }),
+      { params: Promise.resolve({ id: 'item_own' }) },
+    )
+    expect(ownRes.status).toBe(200)
+    expect(ownRes.headers.get('cache-control')).toBe('private, no-store')
+    expect(await ownRes.json()).toEqual({ downloadCount: 5, likeCount: 2, liked: false })
+    expect(fakeTx.marketDownload.findUnique).not.toHaveBeenCalled()
+    expect(fakeTx.$queryRaw).toHaveBeenCalledTimes(1)
+  })
+
+  it('handles PUT /like for auth, limits, invalid body, hidden item, own item, not_downloaded, and success', async () => {
+    const makeLikeReq = (body: unknown, withAuth = true) =>
+      new NextRequest('http://localhost/api/market/items/item_1/like', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          ...(withAuth ? { authorization: 'Bearer tok' } : {}),
+        },
+        body: JSON.stringify(body),
+      })
+
+    // 1. Unauthenticated / banned / deleted (getSession returns null) -> 401 unauthorized
+    mockAuth.getSession.mockResolvedValueOnce(null)
+    const unauth = await likeItemRoute(makeLikeReq({ liked: true }, false), {
+      params: Promise.resolve({ id: 'item_1' }),
+    })
+    expect(unauth.status).toBe(401)
+    expect(unauth.headers.get('cache-control')).toBe('private, no-store')
+    expect((await unauth.json()).code).toBe('unauthorized')
+
+    // 2. Rate limit hit (120/h) -> 429 rate_limited + Retry-After
+    mockAuth.getSession.mockResolvedValueOnce({ id: 2, name: 'u2' })
+    mockRateLimit.consumeRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      retryAfterMs: 12_100,
+      count: MARKET_LIKE_RATE_LIMIT + 1,
+    })
+    const limited = await likeItemRoute(makeLikeReq({ liked: true }), {
+      params: Promise.resolve({ id: 'item_1' }),
+    })
+    expect(limited.status).toBe(429)
+    expect(limited.headers.get('retry-after')).toBe('13')
+    expect(limited.headers.get('cache-control')).toBe('private, no-store')
+    expect((await limited.json()).code).toBe('rate_limited')
+
+    // 3. Invalid body -> 400 invalid
+    for (const badBody of [{}, { liked: 'yes' }, { liked: 1 }, { liked: true, extra: 1 }]) {
+      mockAuth.getSession.mockResolvedValueOnce({ id: 2, name: 'u2' })
+      const bad = await likeItemRoute(makeLikeReq(badBody), {
+        params: Promise.resolve({ id: 'item_1' }),
+      })
+      expect(bad.status).toBe(400)
+      expect((await bad.json()).code).toBe('invalid')
+    }
+
+    const txSpy = vi.spyOn(prisma, '$transaction')
+
+    // 4. Hidden item -> 404 not_found
+    mockAuth.getSession.mockResolvedValueOnce({ id: 2, name: 'u2' })
+    txSpy.mockImplementationOnce(async (fn: unknown) =>
+      (fn as (tx: unknown) => Promise<unknown>)({
+        $queryRaw: vi.fn().mockResolvedValueOnce([
+          { id: 'item_h', userId: 1, status: 'HIDDEN', downloadCount: 1, likeCount: 0 },
+        ]),
+      }),
+    )
+    const hidden = await likeItemRoute(makeLikeReq({ liked: true }), {
+      params: Promise.resolve({ id: 'item_h' }),
+    })
+    expect(hidden.status).toBe(404)
+    expect(hidden.headers.get('cache-control')).toBe('private, no-store')
+    expect((await hidden.json()).code).toBe('not_found')
+
+    // 5. Own item -> 403 own_item
+    mockAuth.getSession.mockResolvedValueOnce({ id: 1, name: 'owner' })
+    txSpy.mockImplementationOnce(async (fn: unknown) =>
+      (fn as (tx: unknown) => Promise<unknown>)({
+        $queryRaw: vi.fn().mockResolvedValueOnce([
+          { id: 'item_own', userId: 1, status: 'PUBLISHED', downloadCount: 1, likeCount: 0 },
+        ]),
+      }),
+    )
+    const own = await likeItemRoute(makeLikeReq({ liked: true }), {
+      params: Promise.resolve({ id: 'item_own' }),
+    })
+    expect(own.status).toBe(403)
+    expect(own.headers.get('cache-control')).toBe('private, no-store')
+    expect((await own.json()).code).toBe('own_item')
+
+    // 6. Like without download -> 409 not_downloaded
+    mockAuth.getSession.mockResolvedValueOnce({ id: 2, name: 'u2' })
+    txSpy.mockImplementationOnce(async (fn: unknown) =>
+      (fn as (tx: unknown) => Promise<unknown>)({
+        $queryRaw: vi.fn().mockResolvedValueOnce([
+          { id: 'item_1', userId: 1, status: 'PUBLISHED', downloadCount: 1, likeCount: 0 },
+        ]),
+        marketDownload: { findUnique: vi.fn().mockResolvedValueOnce(null) },
+      }),
+    )
+    const noDl = await likeItemRoute(makeLikeReq({ liked: true }), {
+      params: Promise.resolve({ id: 'item_1' }),
+    })
+    expect(noDl.status).toBe(409)
+    expect(noDl.headers.get('cache-control')).toBe('private, no-store')
+    expect((await noDl.json()).code).toBe('not_downloaded')
+
+    // 7. Valid like -> 200 { downloadCount, likeCount, liked: true }, private, no-store
+    mockAuth.getSession.mockResolvedValueOnce({ id: 2, name: 'u2' })
+    const queryRaw = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { id: 'item_1', userId: 1, status: 'PUBLISHED', downloadCount: 4, likeCount: 1 },
+      ])
+      .mockResolvedValueOnce([{ downloadCount: 4, likeCount: 2 }])
+    const updateDownload = vi.fn().mockResolvedValueOnce({})
+    txSpy.mockImplementationOnce(async (fn: unknown) =>
+      (fn as (tx: unknown) => Promise<unknown>)({
+        $queryRaw: queryRaw,
+        marketDownload: {
+          findUnique: vi.fn().mockResolvedValueOnce({ likedAt: null }),
+          update: updateDownload,
+        },
+      }),
+    )
+    const okLike = await likeItemRoute(makeLikeReq({ liked: true }), {
+      params: Promise.resolve({ id: 'item_1' }),
+    })
+    expect(okLike.status).toBe(200)
+    expect(okLike.headers.get('cache-control')).toBe('private, no-store')
+    expect(await okLike.json()).toEqual({ downloadCount: 4, likeCount: 2, liked: true })
+    expect(updateDownload).toHaveBeenCalledTimes(1)
+  })
+
+  it('handles GET /marks auth, query limit/filter, answer shape, and private, no-store', async () => {
+    mockAuth.getSession.mockResolvedValueOnce(null)
+    const unauth = await listMarksRoute()
+    expect(unauth.status).toBe(401)
+    expect(unauth.headers.get('cache-control')).toBe('private, no-store')
+    expect((await unauth.json()).code).toBe('unauthorized')
+
+    mockAuth.getSession.mockResolvedValueOnce({ id: 9, name: 'u9' })
+    const findManySpy = vi.spyOn(prisma.marketDownload, 'findMany').mockResolvedValueOnce([
+      { itemId: 'item_b', likedAt: new Date('2026-12-30T09:00:00.000Z') },
+      { itemId: 'item_a', likedAt: null },
+    ] as never)
+    const res = await listMarksRoute()
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('private, no-store')
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(await res.json()).toEqual({
+      items: [
+        { id: 'item_b', liked: true },
+        { id: 'item_a', liked: false },
+      ],
+    })
+    expect(findManySpy).toHaveBeenCalledWith({
+      where: { userId: 9, item: { status: 'PUBLISHED' } },
+      orderBy: [{ createAt: 'desc' }, { itemId: 'desc' }],
+      take: MARKET_MARKS_MAX_ITEMS,
+      select: { itemId: true, likedAt: true },
+    })
   })
 })

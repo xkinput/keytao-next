@@ -146,6 +146,7 @@ model User {
   redeemedCodes RedemptionCode[]
   marketItems MarketItem[] @relation("UserMarketItems")
   marketReports MarketReport[] @relation("UserMarketReports")
+  marketDownloads MarketDownload[] @relation("UserMarketDownloads")
 
   @@map("users")
 }
@@ -834,15 +835,34 @@ model MarketItem {
   contentBytes  Int
   status        MarketItemStatus @default(PUBLISHED)
   note          String?          @db.Text
+  downloadCount Int              @default(0)
+  likeCount     Int              @default(0)
   createAt      DateTime         @default(now())
   publishedAt   DateTime         @default(now())
 
   reports       MarketReport[]
+  downloads     MarketDownload[]
 
   @@unique([userId, kind, contentHash])
   @@index([status, kind, publishedAt(sort: Desc), id(sort: Desc)])
+  @@index([status, kind, downloadCount(sort: Desc), publishedAt(sort: Desc), id(sort: Desc)])
+  @@index([status, kind, likeCount(sort: Desc), publishedAt(sort: Desc), id(sort: Desc)])
   @@index([userId, createAt(sort: Desc)])
   @@map("market_items")
+}
+
+model MarketDownload {
+  itemId   String
+  item     MarketItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  actorKey String
+  userId   Int?
+  user     User?      @relation("UserMarketDownloads", fields: [userId], references: [id], onDelete: Cascade)
+  likedAt  DateTime?
+  createAt DateTime   @default(now())
+
+  @@id([itemId, actorKey])
+  @@index([userId, createAt(sort: Desc)])
+  @@map("market_downloads")
 }
 
 model MarketReport {

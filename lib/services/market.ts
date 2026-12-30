@@ -19,11 +19,17 @@ export const MARKET_UPLOAD_RATE_LIMIT = 10
 export const MARKET_UPLOAD_RATE_WINDOW_MS = 60 * 60 * 1000
 export const MARKET_REPORT_RATE_LIMIT = 20
 export const MARKET_REPORT_RATE_WINDOW_MS = 60 * 60 * 1000
+export const MARKET_DOWNLOAD_RATE_LIMIT = 60
+export const MARKET_DOWNLOAD_RATE_WINDOW_MS = 60 * 60 * 1000
+export const MARKET_LIKE_RATE_LIMIT = 120
+export const MARKET_LIKE_RATE_WINDOW_MS = 60 * 60 * 1000
 export const MARKET_MAX_OPEN_REPORTS_PER_ITEM = 20
 export const MARKET_UPLOAD_MAX_REQUEST_BYTES = 600 * 1024
 export const MARKET_PATCH_MAX_REQUEST_BYTES = 16 * 1024
 export const MARKET_REPORT_MAX_REQUEST_BYTES = 8 * 1024
+export const MARKET_LIKE_MAX_REQUEST_BYTES = 4 * 1024
 export const MARKET_ADMIN_ACTION_MAX_REQUEST_BYTES = 8 * 1024
+export const MARKET_MARKS_MAX_ITEMS = 1000
 export const MARKET_THEME_MAX_CONTENT_BYTES = 64 * 1024
 export const MARKET_KEYBOARD_MAX_CONTENT_BYTES = 256 * 1024
 export const MARKET_KEYBOARD_MAX_KEYS = 2000
@@ -54,6 +60,7 @@ export const MARKET_KNOWN_VERSIONS: Readonly<Record<MarketItemKind, number>> = {
 }
 
 const VALID_KINDS = new Set<string>(['theme', 'keyboard'])
+const VALID_SORTS = new Set<string>(['newest', 'downloads', 'likes'])
 const VALID_REPORT_REASONS = new Set<string>([
   'infringement',
   'sexual',
@@ -64,6 +71,7 @@ const VALID_REPORT_REASONS = new Set<string>([
 const ALLOWED_UPLOAD_KEYS = new Set<string>(['kind', 'name', 'description', 'content'])
 const ALLOWED_PATCH_KEYS = new Set<string>(['name', 'description'])
 const ALLOWED_REPORT_KEYS = new Set<string>(['reason', 'detail'])
+const ALLOWED_LIKE_KEYS = new Set<string>(['liked'])
 const ALLOWED_ADMIN_ACTION_KEYS = new Set<string>(['action', 'note'])
 
 // Top-level keys belonging exclusively to keyboards or themes, rejected on the other kind.
@@ -122,14 +130,18 @@ const BUILTIN_BACKGROUND_ID_PATTERN = /^[a-z0-9-]{1,40}$/
 const CUSTOM_BACKGROUND_ID_PATTERN = /^custom-[a-f0-9]{64}$/
 const DATA_IMAGE_PATTERN = /data:\s*image/i
 
+export type MarketSort = 'newest' | 'downloads' | 'likes'
+
 export type MarketErrorCode =
   | 'unauthorized'
   | 'forbidden'
+  | 'own_item'
   | 'not_found'
   | 'invalid'
   | 'text_rejected'
   | 'too_large'
   | 'limit_reached'
+  | 'not_downloaded'
   | 'rate_limited'
   | 'unavailable'
 
@@ -166,7 +178,20 @@ export interface PublicMarketItem {
   formatVersion: number
   contentHash: string
   contentBytes: number
+  downloadCount: number
+  likeCount: number
   publishedAt: string
+}
+
+export interface MarketStatsResult {
+  downloadCount: number
+  likeCount: number
+  liked: boolean
+}
+
+export interface MarketMarkItem {
+  id: string
+  liked: boolean
 }
 
 export interface OwnMarketItem extends PublicMarketItem {
@@ -197,6 +222,8 @@ const MARKET_ITEM_META_SELECT = {
   formatVersion: true,
   contentHash: true,
   contentBytes: true,
+  downloadCount: true,
+  likeCount: true,
   status: true,
   note: true,
   createAt: true,
@@ -264,12 +291,26 @@ export function containsDataImage(value: string): boolean {
   return DATA_IMAGE_PATTERN.test(value)
 }
 
+function getMarketSecret(): string {
+  return process.env.MARKET_AUTHOR_SECRET || process.env.JWT_SECRET || 'your-secret-key'
+}
+
 export function deriveAuthorId(userId: number): string {
-  const secret = process.env.MARKET_AUTHOR_SECRET || process.env.JWT_SECRET || 'your-secret-key'
-  return createHmac('sha256', secret)
+  return createHmac('sha256', getMarketSecret())
     .update(`keytao-market-author:v1:${userId}`)
     .digest('base64url')
     .slice(0, 22)
+}
+
+export function deriveAnonymousDownloadActorKey(itemId: string, ip: string): string {
+  const mac = createHmac('sha256', getMarketSecret())
+    .update(`keytao-market-download:v1:${itemId}\0${ip}`)
+    .digest('base64url')
+  return `a:${mac}`
+}
+
+export function userDownloadActorKey(userId: number): string {
+  return `u:${userId}`
 }
 
 export function formatAuthorName(nickname: string | null | undefined): string {
@@ -294,6 +335,8 @@ function toPublicItem(row: SelectedMarketItem): PublicMarketItem {
     formatVersion: row.formatVersion,
     contentHash: row.contentHash,
     contentBytes: row.contentBytes,
+    downloadCount: row.downloadCount,
+    likeCount: row.likeCount,
     publishedAt: row.publishedAt.toISOString(),
   }
 }
@@ -904,20 +947,57 @@ export function validateAndApplyMarketPatch(
   return { name, description, content, contentHash, contentBytes }
 }
 
-export function encodeMarketCursor(publishedAt: Date, id: string): string {
+const MAX_POSTGRES_INT32 = 2_147_483_647
+
+export type DecodedMarketCursor =
+  | { sort: 'newest'; publishedAt: Date; id: string }
+  | { sort: 'downloads' | 'likes'; value: number; publishedAt: Date; id: string }
+
+export function parseMarketSort(raw: string | null): MarketSort {
+  if (raw === null || raw === '') return 'newest'
+  if (!VALID_SORTS.has(raw)) {
+    throw new MarketError('排序方式无效', 400, 'invalid')
+  }
+  return raw as MarketSort
+}
+
+export function encodeMarketCursor(
+  publishedAt: Date,
+  id: string,
+  sort: MarketSort = 'newest',
+  value?: number,
+): string {
+  if (sort === 'newest') {
+    return Buffer.from(
+      JSON.stringify({ s: 'newest', p: publishedAt.toISOString(), i: id }),
+      'utf8',
+    ).toString('base64url')
+  }
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < 0 ||
+    value > MAX_POSTGRES_INT32
+  ) {
+    throw new MarketError('分页游标无效', 400, 'invalid')
+  }
   return Buffer.from(
-    JSON.stringify({ p: publishedAt.toISOString(), i: id }),
+    JSON.stringify({ s: sort, v: value, p: publishedAt.toISOString(), i: id }),
     'utf8',
   ).toString('base64url')
 }
 
-export function decodeMarketCursor(cursor: string): { publishedAt: Date; id: string } {
+export function decodeMarketCursor(
+  cursor: string,
+  expectedSort: MarketSort = 'newest',
+): DecodedMarketCursor {
   try {
     const raw = Buffer.from(cursor, 'base64url').toString('utf8')
     const parsed: unknown = JSON.parse(raw)
     if (!isPlainObject(parsed)) {
       throw new Error('invalid')
     }
+    const keys = Object.keys(parsed)
     const p = parsed.p
     const i = parsed.i
     if (typeof p !== 'string' || typeof i !== 'string' || i.length === 0 || i.length > 64) {
@@ -927,7 +1007,39 @@ export function decodeMarketCursor(cursor: string): { publishedAt: Date; id: str
     if (Number.isNaN(date.getTime()) || date.toISOString() !== p) {
       throw new Error('invalid')
     }
-    return { publishedAt: date, id: i }
+
+    const s = parsed.s
+    if (s === undefined) {
+      // Legacy cursor (before sort was added) remains valid only for `newest`.
+      if (keys.length !== 2 || expectedSort !== 'newest') {
+        throw new Error('invalid')
+      }
+      return { sort: 'newest', publishedAt: date, id: i }
+    }
+
+    if (s === 'newest') {
+      if (keys.length !== 3 || expectedSort !== 'newest') {
+        throw new Error('invalid')
+      }
+      return { sort: 'newest', publishedAt: date, id: i }
+    }
+
+    if (s === 'downloads' || s === 'likes') {
+      const v = parsed.v
+      if (
+        keys.length !== 4 ||
+        expectedSort !== s ||
+        typeof v !== 'number' ||
+        !Number.isSafeInteger(v) ||
+        v < 0 ||
+        v > MAX_POSTGRES_INT32
+      ) {
+        throw new Error('invalid')
+      }
+      return { sort: s, value: v, publishedAt: date, id: i }
+    }
+
+    throw new Error('invalid')
   } catch {
     throw new MarketError('分页游标无效', 400, 'invalid')
   }
@@ -1079,27 +1191,65 @@ export async function listPublicMarketItems(
     limit = Math.min(parsedLimit, MARKET_LIST_MAX_LIMIT)
   }
 
-  const rawCursor = searchParams.get('cursor')
-  const cursor = rawCursor && rawCursor.length > 0 ? decodeMarketCursor(rawCursor) : null
+  const sort = parseMarketSort(searchParams.get('sort'))
 
-  // ponytail: Tested fine (~7 ms) up to ~20,000 rows; above that, switch cursor paging to raw SQL row-value comparison ("publishedAt", id) < ($1, $2).
+  const rawCursor = searchParams.get('cursor')
+  const cursor = rawCursor && rawCursor.length > 0 ? decodeMarketCursor(rawCursor, sort) : null
+
+  let cursorWhere: Prisma.MarketItemWhereInput = {}
+  if (cursor) {
+    if (cursor.sort === 'newest') {
+      cursorWhere = {
+        OR: [
+          { publishedAt: { lt: cursor.publishedAt } },
+          { publishedAt: cursor.publishedAt, id: { lt: cursor.id } },
+        ],
+      }
+    } else if (cursor.sort === 'downloads') {
+      cursorWhere = {
+        OR: [
+          { downloadCount: { lt: cursor.value } },
+          { downloadCount: cursor.value, publishedAt: { lt: cursor.publishedAt } },
+          {
+            downloadCount: cursor.value,
+            publishedAt: cursor.publishedAt,
+            id: { lt: cursor.id },
+          },
+        ],
+      }
+    } else {
+      cursorWhere = {
+        OR: [
+          { likeCount: { lt: cursor.value } },
+          { likeCount: cursor.value, publishedAt: { lt: cursor.publishedAt } },
+          {
+            likeCount: cursor.value,
+            publishedAt: cursor.publishedAt,
+            id: { lt: cursor.id },
+          },
+        ],
+      }
+    }
+  }
+
+  // ponytail: Tested fine (~7 ms) up to ~20,000 rows; above that, switch cursor paging to raw SQL row-value comparison.
   const where: Prisma.MarketItemWhereInput = {
     status: 'PUBLISHED',
     ...(kind ? { kind } : {}),
     ...(query ? { name: { contains: escapeLikePattern(query), mode: 'insensitive' } } : {}),
-    ...(cursor
-      ? {
-          OR: [
-            { publishedAt: { lt: cursor.publishedAt } },
-            { publishedAt: cursor.publishedAt, id: { lt: cursor.id } },
-          ],
-        }
-      : {}),
+    ...cursorWhere,
   }
+
+  const orderBy: Prisma.MarketItemOrderByWithRelationInput[] =
+    sort === 'downloads'
+      ? [{ downloadCount: 'desc' }, { publishedAt: 'desc' }, { id: 'desc' }]
+      : sort === 'likes'
+        ? [{ likeCount: 'desc' }, { publishedAt: 'desc' }, { id: 'desc' }]
+        : [{ publishedAt: 'desc' }, { id: 'desc' }]
 
   const rows = await prisma.marketItem.findMany({
     where,
-    orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
+    orderBy,
     take: limit + 1,
     select: MARKET_ITEM_META_SELECT,
   })
@@ -1107,7 +1257,14 @@ export async function listPublicMarketItems(
   const hasMore = rows.length > limit
   const page = hasMore ? rows.slice(0, limit) : rows
   const last = page[page.length - 1]
-  const nextCursor = hasMore && last ? encodeMarketCursor(last.publishedAt, last.id) : null
+  const nextCursor =
+    hasMore && last
+      ? sort === 'downloads'
+        ? encodeMarketCursor(last.publishedAt, last.id, 'downloads', last.downloadCount)
+        : sort === 'likes'
+          ? encodeMarketCursor(last.publishedAt, last.id, 'likes', last.likeCount)
+          : encodeMarketCursor(last.publishedAt, last.id, 'newest')
+      : null
 
   return {
     items: page.map(toPublicItem),
@@ -1361,6 +1518,280 @@ export async function deleteOwnMarketItem(id: string): Promise<void> {
   await prisma.marketItem.delete({
     where: { id: existing.id },
   })
+}
+
+export async function recordMarketDownload(
+  id: string,
+  request: Request,
+): Promise<MarketStatsResult> {
+  const userId = await getOptionalSessionId(request)
+  const ip = extractClientIp(request)
+
+  if (userId === null && !ip) {
+    const item = await prisma.marketItem.findUnique({
+      where: { id },
+      select: { status: true, downloadCount: true, likeCount: true },
+    })
+    if (!item || item.status !== 'PUBLISHED') {
+      throw new MarketError('条目不存在', 404, 'not_found')
+    }
+    return {
+      downloadCount: item.downloadCount,
+      likeCount: item.likeCount,
+      liked: false,
+    }
+  }
+
+  const rateKey =
+    userId !== null ? `market:download:user:${userId}` : `market:download:ip:${hashIp(ip)}`
+  const rate = await consumeRateLimit(rateKey, {
+    limit: MARKET_DOWNLOAD_RATE_LIMIT,
+    windowMs: MARKET_DOWNLOAD_RATE_WINDOW_MS,
+  })
+  if (!rate.allowed) {
+    const retryAfterSeconds = Math.max(1, Math.ceil(rate.retryAfterMs / 1000))
+    throw new MarketError('操作过于频繁，请稍后再试', 429, 'rate_limited', retryAfterSeconds)
+  }
+
+  return await prisma.$transaction(async (tx) => {
+    const [item] = await tx.$queryRaw<
+      Array<{
+        id: string
+        userId: number
+        status: MarketItemStatus
+        downloadCount: number
+        likeCount: number
+      }>
+    >`
+      SELECT id, "userId", status, "downloadCount", "likeCount"
+      FROM "market_items"
+      WHERE id = ${id}
+      FOR UPDATE
+    `
+    if (!item || item.status !== 'PUBLISHED') {
+      throw new MarketError('条目不存在', 404, 'not_found')
+    }
+
+    if (userId !== null && item.userId === userId) {
+      return {
+        downloadCount: item.downloadCount,
+        likeCount: item.likeCount,
+        liked: false,
+      }
+    }
+
+    if (userId !== null) {
+      const userKey = userDownloadActorKey(userId)
+      const existing = await tx.marketDownload.findUnique({
+        where: { itemId_actorKey: { itemId: item.id, actorKey: userKey } },
+        select: { likedAt: true },
+      })
+      if (existing) {
+        return {
+          downloadCount: item.downloadCount,
+          likeCount: item.likeCount,
+          liked: existing.likedAt !== null,
+        }
+      }
+
+      if (ip) {
+        const anonKey = deriveAnonymousDownloadActorKey(item.id, ip)
+        const takenOver = await tx.$queryRaw<Array<{ likedAt: Date | null }>>`
+          UPDATE "market_downloads"
+          SET "actorKey" = ${userKey}, "userId" = ${userId}
+          WHERE "itemId" = ${item.id}
+            AND "actorKey" = ${anonKey}
+            AND "userId" IS NULL
+          RETURNING "likedAt"
+        `
+        if (takenOver.length > 0) {
+          return {
+            downloadCount: item.downloadCount,
+            likeCount: item.likeCount,
+            liked: takenOver[0].likedAt !== null,
+          }
+        }
+      }
+
+      const inserted = await tx.$queryRaw<Array<{ actorKey: string }>>`
+        INSERT INTO "market_downloads" ("itemId", "actorKey", "userId", "createAt")
+        VALUES (${item.id}, ${userKey}, ${userId}, NOW())
+        ON CONFLICT ("itemId", "actorKey") DO NOTHING
+        RETURNING "actorKey"
+      `
+      if (inserted.length > 0) {
+        const [updated] = await tx.$queryRaw<
+          Array<{ downloadCount: number; likeCount: number }>
+        >`
+          UPDATE "market_items"
+          SET "downloadCount" = "downloadCount" + 1
+          WHERE id = ${item.id}
+          RETURNING "downloadCount", "likeCount"
+        `
+        return {
+          downloadCount: updated.downloadCount,
+          likeCount: updated.likeCount,
+          liked: false,
+        }
+      }
+
+      return {
+        downloadCount: item.downloadCount,
+        likeCount: item.likeCount,
+        liked: false,
+      }
+    }
+
+    const anonKey = deriveAnonymousDownloadActorKey(item.id, ip)
+    const inserted = await tx.$queryRaw<Array<{ actorKey: string }>>`
+      INSERT INTO "market_downloads" ("itemId", "actorKey", "userId", "createAt")
+      VALUES (${item.id}, ${anonKey}, NULL, NOW())
+      ON CONFLICT ("itemId", "actorKey") DO NOTHING
+      RETURNING "actorKey"
+    `
+    if (inserted.length > 0) {
+      const [updated] = await tx.$queryRaw<Array<{ downloadCount: number; likeCount: number }>>`
+        UPDATE "market_items"
+        SET "downloadCount" = "downloadCount" + 1
+        WHERE id = ${item.id}
+        RETURNING "downloadCount", "likeCount"
+      `
+      return {
+        downloadCount: updated.downloadCount,
+        likeCount: updated.likeCount,
+        liked: false,
+      }
+    }
+
+    return {
+      downloadCount: item.downloadCount,
+      likeCount: item.likeCount,
+      liked: false,
+    }
+  })
+}
+
+export async function setMarketItemLike(
+  id: string,
+  request: Request,
+): Promise<MarketStatsResult> {
+  const session = await requireMarketSession()
+
+  const rate = await consumeRateLimit(`market:like:user:${session.id}`, {
+    limit: MARKET_LIKE_RATE_LIMIT,
+    windowMs: MARKET_LIKE_RATE_WINDOW_MS,
+  })
+  if (!rate.allowed) {
+    const retryAfterSeconds = Math.max(1, Math.ceil(rate.retryAfterMs / 1000))
+    throw new MarketError('操作过于频繁，请稍后再试', 429, 'rate_limited', retryAfterSeconds)
+  }
+
+  const rawBody = await readLimitedJson(request, MARKET_LIKE_MAX_REQUEST_BYTES)
+  if (!isPlainObject(rawBody)) {
+    throw new MarketError('请求格式错误', 400, 'invalid')
+  }
+  assertOnlyAllowedKeys(rawBody, ALLOWED_LIKE_KEYS)
+  if (typeof rawBody.liked !== 'boolean') {
+    throw new MarketError('liked 必须是布尔值', 400, 'invalid')
+  }
+  const desiredLiked = rawBody.liked
+
+  return await prisma.$transaction(async (tx) => {
+    const [item] = await tx.$queryRaw<
+      Array<{
+        id: string
+        userId: number
+        status: MarketItemStatus
+        downloadCount: number
+        likeCount: number
+      }>
+    >`
+      SELECT id, "userId", status, "downloadCount", "likeCount"
+      FROM "market_items"
+      WHERE id = ${id}
+      FOR UPDATE
+    `
+    if (!item || item.status !== 'PUBLISHED') {
+      throw new MarketError('条目不存在', 404, 'not_found')
+    }
+    if (item.userId === session.id) {
+      throw new MarketError('不能给自己的分享点喜欢', 403, 'own_item')
+    }
+
+    const actorKey = userDownloadActorKey(session.id)
+    const download = await tx.marketDownload.findUnique({
+      where: { itemId_actorKey: { itemId: item.id, actorKey } },
+      select: { likedAt: true },
+    })
+    if (!download) {
+      throw new MarketError('下载后才能喜欢', 409, 'not_downloaded')
+    }
+
+    const alreadyLiked = download.likedAt !== null
+    if (desiredLiked === alreadyLiked) {
+      return {
+        downloadCount: item.downloadCount,
+        likeCount: item.likeCount,
+        liked: alreadyLiked,
+      }
+    }
+
+    if (desiredLiked) {
+      await tx.marketDownload.update({
+        where: { itemId_actorKey: { itemId: item.id, actorKey } },
+        data: { likedAt: new Date() },
+      })
+      const [updated] = await tx.$queryRaw<Array<{ downloadCount: number; likeCount: number }>>`
+        UPDATE "market_items"
+        SET "likeCount" = "likeCount" + 1
+        WHERE id = ${item.id}
+        RETURNING "downloadCount", "likeCount"
+      `
+      return {
+        downloadCount: updated.downloadCount,
+        likeCount: updated.likeCount,
+        liked: true,
+      }
+    }
+
+    await tx.marketDownload.update({
+      where: { itemId_actorKey: { itemId: item.id, actorKey } },
+      data: { likedAt: null },
+    })
+    const [updated] = await tx.$queryRaw<Array<{ downloadCount: number; likeCount: number }>>`
+      UPDATE "market_items"
+      SET "likeCount" = GREATEST(0, "likeCount" - 1)
+      WHERE id = ${item.id}
+      RETURNING "downloadCount", "likeCount"
+    `
+    return {
+      downloadCount: updated.downloadCount,
+      likeCount: updated.likeCount,
+      liked: false,
+    }
+  })
+}
+
+export async function listMarketMarks(): Promise<{ items: MarketMarkItem[] }> {
+  const session = await requireMarketSession()
+  const rows = await prisma.marketDownload.findMany({
+    where: {
+      userId: session.id,
+      item: { status: 'PUBLISHED' },
+    },
+    orderBy: [{ createAt: 'desc' }, { itemId: 'desc' }],
+    take: MARKET_MARKS_MAX_ITEMS,
+    select: {
+      itemId: true,
+      likedAt: true,
+    },
+  })
+  return {
+    items: rows.map((row) => ({
+      id: row.itemId,
+      liked: row.likedAt !== null,
+    })),
+  }
 }
 
 export async function reportMarketItem(id: string, request: Request): Promise<void> {
