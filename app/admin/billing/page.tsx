@@ -142,7 +142,7 @@ function UsersUsage({ onOverviewChange }: { onOverviewChange: () => Promise<unkn
                     </div>
                   </div>
                 </TableCell>
-                <TableCell className="whitespace-nowrap">
+                <TableCell className="w-auto min-w-max flex-1">
                   <Button
                     size="sm"
                     variant={isSelected ? 'solid' : 'flat'}
@@ -328,11 +328,11 @@ export default function BillingPage() {
       </div>
       <Tabs defaultSelectedKey="quality">
         <div className="overflow-x-auto pb-0.5">
-          <Tabs.List aria-label="AI 订阅后台" className="min-w-[460px]">
-            <Tab id="quality" className="whitespace-nowrap">AI 准确度与采用率<Tabs.Indicator /></Tab>
-            <Tab id="usage" className="whitespace-nowrap">用户用量明细<Tabs.Indicator /></Tab>
-            <Tab id="orders" className="whitespace-nowrap">支付订单<Tabs.Indicator /></Tab>
-            <Tab id="codes" className="whitespace-nowrap">兑换码管理<Tabs.Indicator /></Tab>
+          <Tabs.List aria-label="AI 订阅后台" className="min-w-max">
+            <Tab id="quality" className="w-auto min-w-max flex-1">AI 准确度与采用率<Tabs.Indicator /></Tab>
+            <Tab id="usage" className="w-auto min-w-max flex-1">用户用量明细<Tabs.Indicator /></Tab>
+            <Tab id="orders" className="w-auto min-w-max flex-1">支付订单<Tabs.Indicator /></Tab>
+            <Tab id="codes" className="w-auto min-w-max flex-1">兑换码管理<Tabs.Indicator /></Tab>
           </Tabs.List>
         </div>
         <Tabs.Panel id="quality" className="pt-4"><AiQualityPanel aiQuality={data?.aiQuality} /></Tabs.Panel>
