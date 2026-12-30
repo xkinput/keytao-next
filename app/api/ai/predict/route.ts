@@ -35,6 +35,7 @@ import {
 } from '@/lib/services/aiPredictGuard'
 import {
   containsInvisibleOrBidiCharacters,
+  filterSafeHabits,
   isBlockedInputContext,
 } from '@/lib/services/aiPredictSafety'
 import { consumeRateLimit, decrementRateLimit } from '@/lib/sharedRateLimit'
@@ -119,8 +120,31 @@ function readConfig() {
   }
 }
 
-const ALLOWED_BODY_KEYS = new Set(['context', 'composing', 'deadlineMs'])
+const ALLOWED_BODY_KEYS = new Set(['context', 'composing', 'deadlineMs', 'habits'])
 const ALLOWED_COMPOSING_KEYS = new Set(['input', 'candidates', 'preedit', 'selectedPrefix'])
+const MAX_HABITS_COUNT = 5
+const MAX_HABIT_CHARS = 16
+
+function parseHabits(value: unknown): string[] | undefined | null {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length > MAX_HABITS_COUNT) return null
+  if (value.length === 0) return undefined
+  const parsed: string[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string'
+        || !item.isWellFormed()
+        || containsControlCharacters(item)
+        || containsInvisibleOrBidiCharacters(item)) return null
+    const trimmed = item.trim()
+    if (!trimmed || [...trimmed].length > MAX_HABIT_CHARS) return null
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed)
+      parsed.push(trimmed)
+    }
+  }
+  return parsed
+}
 
 function parseOptionalComposingText(value: unknown, maxChars: number): string | undefined | null {
   if (value === undefined) return undefined
@@ -313,13 +337,15 @@ export async function POST(request: Request) {
       || !body.context.isWellFormed()) return respond({ error: '请求格式错误' }, 400)
   const record = body as Record<string, unknown>
   const composing = 'composing' in record ? parseComposing(record.composing) : undefined
+  const habits = 'habits' in record ? parseHabits(record.habits) : undefined
   const headerDeadlineMs = parsePredictDeadlineHeader(request)
   const bodyDeadlineMs = 'deadlineMs' in record ? parseDeadlineMs(record.deadlineMs) : undefined
   const deadlineMs = headerDeadlineMs !== undefined ? headerDeadlineMs : bodyDeadlineMs
   const context = (record.context as string).trim()
-  if (composing === null || deadlineMs === null || (!composing && !context) || [...context].length > 64) {
+  if (composing === null || habits === null || deadlineMs === null || (!composing && !context) || [...context].length > 64) {
     return respond({ error: '请求格式错误' }, 400)
   }
+  const safeHabits = filterSafeHabits(habits)
 
   // Per-user short-window burst + temporary abuse ban (0 DB cost).
   const userBurst = checkUserBurstAndBan(session.id, { userBurstMax: config.userBurstMax })
@@ -447,6 +473,7 @@ export async function POST(request: Request) {
             signal: request.signal,
           },
           composing,
+          safeHabits,
         )
         if (request.signal.aborted) {
           return respond({ ready: false, items: [] }, 499)
@@ -510,6 +537,7 @@ export async function POST(request: Request) {
           signal: request.signal,
         },
         composing,
+        safeHabits,
       )
       if (request.signal.aborted) {
         return respond({ items: [] }, 499)
