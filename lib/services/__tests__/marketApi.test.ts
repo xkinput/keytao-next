@@ -10,7 +10,24 @@ import {
   MARKET_LIKE_RATE_LIMIT,
   MARKET_UPLOAD_MAX_REQUEST_BYTES,
 } from '@/lib/services/market'
+import {
+  collectMarketFileGarbage,
+  MARKET_PACKAGE_LINK_MAX_AGE_MS,
+  MARKET_SCHEME_LIMIT,
+  MARKET_SCHEME_MAX_PACKAGE_BYTES,
+  MARKET_SCHEME_OPEN_UPLOAD_LIMIT,
+} from '@/lib/services/marketScheme'
+import { PACKAGE_UPLOAD_RETENTION_MS } from '@/lib/schemeSync'
 import { resetPredictionGuardState } from '@/lib/services/aiPredictGuard'
+import schemeFilesWorker, {
+  type ObjectMetadata,
+  type R2BucketBinding,
+} from '@/workers/scheme-files/src/index'
+import {
+  handleCdnRequest,
+  type R2ObjectBody,
+  type R2ObjectMeta,
+} from '@/workers/public-cdn/src/index'
 
 const mockHeaders = vi.hoisted(() => ({
   current: new Headers(),
@@ -32,8 +49,109 @@ import { POST as downloadItem } from '@/app/api/market/items/[id]/download/route
 import { PUT as likeItem } from '@/app/api/market/items/[id]/like/route'
 import { GET as listMarks } from '@/app/api/market/marks/route'
 import { GET as listMine } from '@/app/api/market/mine/route'
+import { POST as postPackage } from '@/app/api/market/packages/route'
 import { GET as adminList } from '@/app/api/admin/market/route'
 import { POST as adminModerate } from '@/app/api/admin/market/[id]/route'
+
+const TEST_FILES_SECRET = 'integration-test-market-files-secret'
+
+interface StoredObject {
+  bytes: Uint8Array
+  sha256: string
+  sha256Buf: ArrayBuffer
+  contentType: string
+}
+
+class InMemoryR2Bucket implements R2BucketBinding {
+  readonly objects = new Map<string, StoredObject>()
+
+  async head(key: string): Promise<(ObjectMetadata & R2ObjectMeta) | null> {
+    const obj = this.objects.get(key)
+    if (!obj) return null
+    return {
+      size: obj.bytes.byteLength,
+      httpEtag: `"${obj.sha256}"`,
+      checksums: { sha256: obj.sha256Buf.slice(0) },
+      httpMetadata: { contentType: obj.contentType },
+    }
+  }
+
+  async get(
+    key: string,
+  ): Promise<(ObjectMetadata & R2ObjectBody & { body: ReadableStream<Uint8Array> }) | null> {
+    const obj = this.objects.get(key)
+    if (!obj) return null
+    const copy = new Uint8Array(obj.bytes)
+    return {
+      size: obj.bytes.byteLength,
+      httpEtag: `"${obj.sha256}"`,
+      checksums: { sha256: obj.sha256Buf.slice(0) },
+      httpMetadata: { contentType: obj.contentType },
+      body: new Response(copy).body!,
+    }
+  }
+
+  async put(
+    key: string,
+    body: ReadableStream<Uint8Array>,
+    options: {
+      sha256: string
+      httpMetadata: { contentType: string }
+      onlyIf?: { etagDoesNotMatch: string }
+    },
+  ): Promise<ObjectMetadata | null> {
+    if (options.onlyIf?.etagDoesNotMatch === '*' && this.objects.has(key)) {
+      await body.cancel().catch(() => {})
+      return null
+    }
+    const buf = new Uint8Array(await new Response(body).arrayBuffer())
+    const digest = createHash('sha256').update(buf).digest()
+    const actualSha256 = digest.toString('hex')
+    if (actualSha256 !== options.sha256) {
+      throw new Error(`Checksum mismatch: expected ${options.sha256}, got ${actualSha256}`)
+    }
+    const sha256Buf = digest.buffer.slice(digest.byteOffset, digest.byteOffset + digest.byteLength)
+    this.objects.set(key, {
+      bytes: buf,
+      sha256: actualSha256,
+      sha256Buf,
+      contentType: options.httpMetadata.contentType,
+    })
+    return { size: buf.byteLength, checksums: { sha256: sha256Buf.slice(0) } }
+  }
+
+  async delete(key: string): Promise<void> {
+    this.objects.delete(key)
+  }
+}
+
+function sampleSchemeInfo(tag: string, overrides: Record<string, unknown> = {}) {
+  return JSON.stringify({
+    version: 1,
+    schemas: [
+      {
+        id: `wubi_${tag}`,
+        name: `五笔 ${tag}`,
+        version: '3.2',
+        authors: ['林间松'],
+        description: `五笔测试方案 ${tag}`,
+        switches: [
+          ['中文', '西文'],
+          ['半角', '全角'],
+        ],
+        pageSize: 5,
+        reverseLookup: ['拼音'],
+        dependencies: ['pinyin_simp'],
+      },
+    ],
+    entryCount: 124000,
+    hasScripts: false,
+    files: [{ name: `wubi_${tag}.schema.yaml`, size: 5120 }],
+    fileCount: 9,
+    totalBytes: 5242880,
+    ...overrides,
+  })
+}
 
 function setAuth(token: string | null) {
   mockHeaders.current = new Headers()
@@ -90,8 +208,57 @@ describe('Market API integration (DB-backed)', () => {
   let otherToken: string
   let admin: { id: number; name: string | null; email: string | null }
   let adminToken: string
+  let privateBucket: InMemoryR2Bucket
+  let cdnBucket: InMemoryR2Bucket
+  let storageFault: ((url: URL, method: string) => Response | null) | null
 
   beforeEach(async () => {
+    privateBucket = new InMemoryR2Bucket()
+    cdnBucket = new InMemoryR2Bucket()
+    storageFault = null
+    vi.stubEnv('FILES_SIGNING_SECRET', TEST_FILES_SECRET)
+    vi.stubEnv('FILES_BASE_URL', 'https://files.keytao.rea.ink')
+    vi.stubEnv('CDN_PUBLIC_BASE_URL', 'https://dl.keytao.rea.ink')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const rawReq = input instanceof Request ? input : new Request(input, init)
+        const url = new URL(rawReq.url)
+        // happy-dom strips forbidden headers like Content-Length from Request; preserve them for Worker tests.
+        let req = rawReq
+        if (!(input instanceof Request) && init?.headers) {
+          const preservedHeaders = new Headers(init.headers)
+          if (!rawReq.headers.has('content-length') && preservedHeaders.has('content-length')) {
+            const bodyStream =
+              init.body !== undefined && init.body !== null
+                ? new Response(init.body).body
+                : null
+            req = {
+              url: rawReq.url,
+              method: rawReq.method,
+              headers: preservedHeaders,
+              body: bodyStream,
+            } as unknown as Request
+          }
+        }
+        if (storageFault) {
+          const faultResponse = storageFault(url, req.method)
+          if (faultResponse) return faultResponse
+        }
+        if (url.origin === 'https://files.keytao.rea.ink') {
+          return await schemeFilesWorker.fetch(req, {
+            FILES_SIGNING_SECRET: TEST_FILES_SECRET,
+            BUCKET: privateBucket,
+            CDN: cdnBucket,
+          })
+        }
+        if (url.origin === 'https://dl.keytao.rea.ink') {
+          return await handleCdnRequest(req, { BUCKET: cdnBucket }, undefined, null)
+        }
+        throw new Error(`Unexpected fetch in marketApi test: ${req.url}`)
+      }),
+    )
+
     owner = await createTestUser({
       name: 'secret_login_owner',
       email: 'test_market_owner@example.com',
@@ -128,10 +295,35 @@ describe('Market API integration (DB-backed)', () => {
     adminToken = await signToken({ id: admin.id, name: admin.name!, tv: 0 })
   })
 
-  afterEach(() => {
+  afterEach(async () => {
     setAuth(null)
     resetPredictionGuardState()
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    await prisma.marketFile.deleteMany()
+    await prisma.schemePackage.deleteMany()
   })
+
+  async function uploadSchemePackage(token: string, zipContent: string) {
+    const bytes = Buffer.from(zipContent, 'utf8')
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    const pkgRes = await postPackage(
+      makeRequest('http://localhost/api/market/packages', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ size: bytes.byteLength, sha256 }),
+      }),
+    )
+    expect(pkgRes.status).toBe(201)
+    const { packageId, uploadUrl, headers } = await pkgRes.json()
+    const putRes = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers,
+      body: bytes,
+    })
+    expect(putRes.status).toBe(201)
+    return { packageId: packageId as string, sha256, size: bytes.byteLength, bytes }
+  }
 
   it('requires login, enforces rate limit and streaming body limit, and publishes immediately', async () => {
     // 1. Login required.
@@ -1459,5 +1651,792 @@ describe('Market API integration (DB-backed)', () => {
       expect(dbItem.downloadCount).toBe(dlCount)
       expect(dbItem.likeCount).toBe(likeCount)
     }
+  })
+
+  it('publishes every theme and keyboard to CDN, updates file on PATCH, and keeps hidden PATCH private', async () => {
+    const createRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'theme',
+          name: '墨雾主题',
+          description: '原始介绍',
+          content: sampleTheme('cdn1'),
+        }),
+      }),
+    )
+    expect(createRes.status).toBe(201)
+    const { item } = await createRes.json()
+    expect(item.fileUrl).toMatch(/^https:\/\/dl\.keytao\.rea\.ink\/market\/themes\/[0-9a-f-]{36}\.json$/)
+    expect(privateBucket.objects.size).toBe(0)
+    expect(cdnBucket.objects.size).toBe(1)
+
+    // CDN serves exact bytes with exact contentHash & contentBytes, JSON content-type, nosniff, 1h cache.
+    const cdnRes = await fetch(item.fileUrl)
+    expect(cdnRes.status).toBe(200)
+    expect(cdnRes.headers.get('Content-Type')).toBe('application/json; charset=utf-8')
+    expect(cdnRes.headers.get('Cache-Control')).toBe('public, max-age=3600, s-maxage=3600')
+    expect(cdnRes.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    expect(cdnRes.headers.get('Content-Disposition')).toBeNull()
+    const cdnText = await cdnRes.text()
+    expect(Buffer.byteLength(cdnText, 'utf8')).toBe(item.contentBytes)
+    expect(createHash('sha256').update(cdnText, 'utf8').digest('hex')).toBe(item.contentHash)
+
+    // PATCH changes name -> creates a new CDN file and detaches the old market_files row.
+    const oldFileUrl = item.fileUrl
+    const patchRes = await patchItem(
+      makeRequest(`http://localhost/api/market/items/${item.id}`, {
+        method: 'PATCH',
+        token: ownerToken,
+        body: JSON.stringify({ name: '墨雾主题改名' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(patchRes.status).toBe(200)
+    const patched = (await patchRes.json()).item
+    expect(patched.fileUrl).not.toBe(oldFileUrl)
+    expect(patched.fileUrl).toMatch(/^https:\/\/dl\.keytao\.rea\.ink\/market\/themes\/[0-9a-f-]{36}\.json$/)
+
+    // Old file row is now unlinked (itemId=null, userId=null) so GC will remove it once aged.
+    const unlinkedFiles = await prisma.marketFile.findMany({ where: { itemId: null } })
+    expect(unlinkedFiles).toHaveLength(1)
+    expect(unlinkedFiles[0].userId).toBeNull()
+
+    // PATCH with `source` on a theme is rejected with 400 invalid.
+    const badSourcePatch = await patchItem(
+      makeRequest(`http://localhost/api/market/items/${item.id}`, {
+        method: 'PATCH',
+        token: ownerToken,
+        body: JSON.stringify({ source: 'https://github.com/example/theme' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(badSourcePatch.status).toBe(400)
+    expect((await badSourcePatch.json()).code).toBe('invalid')
+
+    // Admin hide unpublishes to private bucket and omits fileUrl.
+    const hideRes = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${item.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'hide', note: '暂且隐藏' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(hideRes.status).toBe(200)
+    const hiddenItem = (await hideRes.json()).item
+    expect(hiddenItem.status).toBe('HIDDEN')
+    expect(hiddenItem.fileUrl).toBeUndefined()
+    expect(hiddenItem.downloadUrl).toMatch(/^https:\/\/files\.keytao\.rea\.ink\/d\//)
+    expect((await fetch(patched.fileUrl)).status).toBe(404)
+
+    // Owner PATCH while HIDDEN keeps the new file in BUCKET only (never published to CDN).
+    const hiddenPatchRes = await patchItem(
+      makeRequest(`http://localhost/api/market/items/${item.id}`, {
+        method: 'PATCH',
+        token: ownerToken,
+        body: JSON.stringify({ name: '隐藏态改名' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(hiddenPatchRes.status).toBe(200)
+    const hiddenPatched = (await hiddenPatchRes.json()).item
+    expect(hiddenPatched.status).toBe('HIDDEN')
+    expect(hiddenPatched.fileUrl).toBeUndefined()
+    const activeHiddenFile = await prisma.marketFile.findUniqueOrThrow({ where: { itemId: item.id } })
+    expect(privateBucket.objects.has(activeHiddenFile.storageKey)).toBe(true)
+    expect(cdnBucket.objects.has(activeHiddenFile.storageKey)).toBe(false)
+
+    // Admin show publishes the hidden-patched file from BUCKET to CDN and restores fileUrl.
+    const showRes = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${item.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'show' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(showRes.status).toBe(200)
+    const restored = (await showRes.json()).item
+    expect(restored.status).toBe('PUBLISHED')
+    expect(restored.fileUrl).toBe(`https://dl.keytao.rea.ink/${activeHiddenFile.storageKey}`)
+    expect(cdnBucket.objects.has(activeHiddenFile.storageKey)).toBe(true)
+    expect(privateBucket.objects.has(activeHiddenFile.storageKey)).toBe(false)
+  })
+
+  it('supports full scheme lifecycle: packages, upload, publish, CDN ZIP headers, PATCH source, admin fields & faults', async () => {
+    // Reject > 30 MiB with 413 too_large
+    const tooLargeRes = await postPackage(
+      makeRequest('http://localhost/api/market/packages', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          size: MARKET_SCHEME_MAX_PACKAGE_BYTES + 1,
+          sha256: 'a'.repeat(64),
+        }),
+      }),
+    )
+    expect(tooLargeRes.status).toBe(413)
+    expect((await tooLargeRes.json()).code).toBe('too_large')
+
+    // Un-uploaded packageId is refused with 400 invalid; another user's packageId is refused with 404 not_found.
+    const unuploadedPkgRes = await postPackage(
+      makeRequest('http://localhost/api/market/packages', {
+        method: 'POST',
+        token: otherToken,
+        body: JSON.stringify({ size: 42, sha256: 'e'.repeat(64) }),
+      }),
+    )
+    expect(unuploadedPkgRes.status).toBe(201)
+    const { packageId: unuploadedPkgId } = await unuploadedPkgRes.json()
+    const unuploadedShare = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: otherToken,
+        body: JSON.stringify({
+          kind: 'scheme',
+          name: '未上传文件方案',
+          source: '本地',
+          packageId: unuploadedPkgId,
+          content: sampleSchemeInfo('noupload'),
+        }),
+      }),
+    )
+    expect(unuploadedShare.status).toBe(400)
+    expect((await unuploadedShare.json()).code).toBe('invalid')
+
+    const stolenShare = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'scheme',
+          name: '盗用他人包',
+          source: '本地',
+          packageId: unuploadedPkgId,
+          content: sampleSchemeInfo('stolen'),
+        }),
+      }),
+    )
+    expect(stolenShare.status).toBe(404)
+    expect((await stolenShare.json()).code).toBe('not_found')
+
+    // MarketFile timestamps are stored in UTC even when PostgreSQL timezone is Asia/Shanghai.
+    const storedUnuploaded = await prisma.marketFile.findUniqueOrThrow({
+      where: { id: unuploadedPkgId },
+    })
+    expect(Math.abs(Date.now() - storedUnuploaded.createAt.getTime())).toBeLessThan(5 * 60 * 1000)
+
+    // Upload ZIP via POST /packages + PUT uploadUrl
+    const pkg = await uploadSchemePackage(ownerToken, 'PK\x03\x04wubi86-zip-bytes')
+
+    // POST /items for scheme
+    const infoJson = sampleSchemeInfo('86', { hasScripts: true })
+    const shareRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'scheme',
+          name: '五笔 86 大词库',
+          description: '补全常用词与地名',
+          source: 'https://github.com/linjiansong/wubi86-plus',
+          packageId: pkg.packageId,
+          content: infoJson,
+        }),
+      }),
+    )
+    expect(shareRes.status).toBe(201)
+    const { item } = await shareRes.json()
+    expect(item.kind).toBe('scheme')
+    expect(item.formatVersion).toBe(1)
+    expect(item.contentHash).toBe(pkg.sha256)
+    expect(item.contentBytes).toBe(pkg.size)
+    expect(item.source).toBe('https://github.com/linjiansong/wubi86-plus')
+    expect(item.scheme).toEqual({
+      version: '3.2',
+      author: '林间松',
+      schemaCount: 1,
+      entryCount: 124000,
+      hasScripts: true,
+    })
+    expect(item.fileUrl).toMatch(/^https:\/\/dl\.keytao\.rea\.ink\/market\/schemes\/[0-9a-f-]{36}\.zip$/)
+
+    // ZIP moved to CDN and served as attachment with harmless UUID filename, nosniff, 1h cache.
+    const zipCdnRes = await fetch(item.fileUrl)
+    expect(zipCdnRes.status).toBe(200)
+    expect(zipCdnRes.headers.get('Content-Type')).toBe('application/zip')
+    expect(zipCdnRes.headers.get('Cache-Control')).toBe('public, max-age=3600, s-maxage=3600')
+    expect(zipCdnRes.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    expect(zipCdnRes.headers.get('Content-Disposition')).toMatch(
+      /^attachment; filename="[0-9a-f-]{36}\.zip"; filename\*=UTF-8''[0-9a-f-]{36}\.zip$/,
+    )
+    expect(Buffer.from(await zipCdnRes.arrayBuffer())).toEqual(pkg.bytes)
+
+    // GET /items/{id}/content returns the information JSON (not the ZIP).
+    const contentRes = await getContent(
+      makeRequest(`http://localhost/api/market/items/${item.id}/content`),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(contentRes.status).toBe(200)
+    expect(await contentRes.json()).toEqual(JSON.parse(infoJson))
+
+    // Idempotent retry with same packageId returns 200 with existing item.
+    const retryRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'scheme',
+          name: '五笔 86 大词库',
+          description: '补全常用词与地名',
+          source: 'https://github.com/linjiansong/wubi86-plus',
+          packageId: pkg.packageId,
+          content: infoJson,
+        }),
+      }),
+    )
+    expect(retryRes.status).toBe(200)
+    expect((await retryRes.json()).item.id).toBe(item.id)
+
+    // PATCH updates source of scheme without replacing ZIP; invalid or blocked source is rejected.
+    const emptySourcePatch = await patchItem(
+      makeRequest(`http://localhost/api/market/items/${item.id}`, {
+        method: 'PATCH',
+        token: ownerToken,
+        body: JSON.stringify({ source: '   ' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(emptySourcePatch.status).toBe(400)
+    expect((await emptySourcePatch.json()).code).toBe('invalid')
+
+    const blockedSourcePatch = await patchItem(
+      makeRequest(`http://localhost/api/market/items/${item.id}`, {
+        method: 'PATCH',
+        token: ownerToken,
+        body: JSON.stringify({ source: 'https://example.com/法轮功' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(blockedSourcePatch.status).toBe(422)
+    expect((await blockedSourcePatch.json()).code).toBe('text_rejected')
+
+    const patchSchemeRes = await patchItem(
+      makeRequest(`http://localhost/api/market/items/${item.id}`, {
+        method: 'PATCH',
+        token: ownerToken,
+        body: JSON.stringify({ source: '原作者：林间松' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(patchSchemeRes.status).toBe(200)
+    const patchedScheme = (await patchSchemeRes.json()).item
+    expect(patchedScheme.source).toBe('原作者：林间松')
+    expect(patchedScheme.fileUrl).toBe(item.fileUrl)
+
+    // Admin list shows scheme kind, source, script mark, size, and downloadUrl.
+    const adminListRes = await adminList(
+      makeRequest('http://localhost/api/admin/market?filter=all', { token: adminToken }),
+    )
+    expect(adminListRes.status).toBe(200)
+    const adminItems = (await adminListRes.json()).items
+    expect(adminItems).toHaveLength(1)
+    expect(adminItems[0]).toMatchObject({
+      id: item.id,
+      kind: 'scheme',
+      source: '原作者：林间松',
+      contentBytes: pkg.size,
+      fileUrl: item.fileUrl,
+      downloadUrl: item.fileUrl,
+      scheme: expect.objectContaining({ hasScripts: true }),
+    })
+
+    // Storage failure during admin hide -> 503 unavailable and DB remains PUBLISHED!
+    storageFault = (url) =>
+      url.pathname.startsWith('/internal/unpublish/') ? new Response('boom', { status: 502 }) : null
+    const failedHide = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${item.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'hide', note: '侵权下架' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(failedHide.status).toBe(503)
+    expect((await failedHide.json()).code).toBe('unavailable')
+    expect((await prisma.marketItem.findUniqueOrThrow({ where: { id: item.id } })).status).toBe(
+      'PUBLISHED',
+    )
+
+    // Clear fault -> retry succeeds!
+    storageFault = null
+    const okHide = await adminModerate(
+      makeRequest(`http://localhost/api/admin/market/${item.id}`, {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ action: 'hide', note: '侵权下架' }),
+      }),
+      { params: Promise.resolve({ id: item.id }) },
+    )
+    expect(okHide.status).toBe(200)
+    const hiddenScheme = (await okHide.json()).item
+    expect(hiddenScheme.status).toBe('HIDDEN')
+    expect(hiddenScheme.fileUrl).toBeUndefined()
+    expect(hiddenScheme.downloadUrl).toMatch(/^https:\/\/files\.keytao\.rea\.ink\/d\//)
+    // Admin can still download the hidden scheme ZIP from private bucket via downloadUrl!
+    const privateDl = await fetch(hiddenScheme.downloadUrl)
+    expect(privateDl.status).toBe(200)
+    expect(Buffer.from(await privateDl.arrayBuffer())).toEqual(pkg.bytes)
+  })
+
+  it('handles concurrent same-packageId, 10-scheme cap, and 3-open-uploads cap safely', async () => {
+    // 1. Concurrent POST /packages at 2 open uploads -> only 1 succeeds, 1 gets 409 limit_reached.
+    for (let i = 0; i < MARKET_SCHEME_OPEN_UPLOAD_LIMIT - 1; i++) {
+      const r = await postPackage(
+        makeRequest('http://localhost/api/market/packages', {
+          method: 'POST',
+          token: otherToken,
+          body: JSON.stringify({ size: 10 + i, sha256: `${i}`.repeat(64) }),
+        }),
+      )
+      expect(r.status).toBe(201)
+    }
+    const [pkgA, pkgB] = await Promise.all([
+      postPackage(
+        makeRequest('http://localhost/api/market/packages', {
+          method: 'POST',
+          token: otherToken,
+          body: JSON.stringify({ size: 100, sha256: 'c'.repeat(64) }),
+        }),
+      ),
+      postPackage(
+        makeRequest('http://localhost/api/market/packages', {
+          method: 'POST',
+          token: otherToken,
+          body: JSON.stringify({ size: 101, sha256: 'd'.repeat(64) }),
+        }),
+      ),
+    ])
+    expect([pkgA.status, pkgB.status].sort()).toEqual([201, 409])
+
+    // 2. Concurrent POST /items with the SAME packageId -> one 201, one 200, single item created.
+    const samePkg = await uploadSchemePackage(ownerToken, 'same-pkg-concurrent-zip')
+    const shareSameBody = JSON.stringify({
+      kind: 'scheme',
+      name: '并发同包测试',
+      source: 'https://github.com/example/same',
+      packageId: samePkg.packageId,
+      content: sampleSchemeInfo('same'),
+    })
+    const [r1, r2] = await Promise.all([
+      postItem(
+        makeRequest('http://localhost/api/market/items', {
+          method: 'POST',
+          token: ownerToken,
+          body: shareSameBody,
+        }),
+      ),
+      postItem(
+        makeRequest('http://localhost/api/market/items', {
+          method: 'POST',
+          token: ownerToken,
+          body: shareSameBody,
+        }),
+      ),
+    ])
+    expect([r1.status, r2.status].sort()).toEqual([200, 201])
+    const [b1, b2] = await Promise.all([r1.json(), r2.json()])
+    expect(b1.item.id).toBe(b2.item.id)
+
+    // 3. Concurrent POST /items at 9 published schemes -> one 201 (#10), one 409 limit_reached,
+    //    and the rejected one's published CDN file stays unlinked for garbage collection.
+    for (let i = 1; i < MARKET_SCHEME_LIMIT - 1; i++) {
+      const p = await uploadSchemePackage(ownerToken, `scheme-seed-${i}`)
+      const res = await postItem(
+        makeRequest('http://localhost/api/market/items', {
+          method: 'POST',
+          token: ownerToken,
+          body: JSON.stringify({
+            kind: 'scheme',
+            name: `方案 ${i}`,
+            source: '本地整理',
+            packageId: p.packageId,
+            content: sampleSchemeInfo(`s${i}`),
+          }),
+        }),
+      )
+      expect(res.status).toBe(201)
+    }
+    // Reset hourly upload rate bucket so the two concurrent requests aren't rate-limited.
+    await prisma.rateLimitBucket.deleteMany({ where: { key: `market:upload:user:${owner.id}` } })
+
+    const racePkg1 = await uploadSchemePackage(ownerToken, 'scheme-race-10a')
+    const racePkg2 = await uploadSchemePackage(ownerToken, 'scheme-race-10b')
+    const [race1, race2] = await Promise.all([
+      postItem(
+        makeRequest('http://localhost/api/market/items', {
+          method: 'POST',
+          token: ownerToken,
+          body: JSON.stringify({
+            kind: 'scheme',
+            name: '方案 10A',
+            source: '本地整理',
+            packageId: racePkg1.packageId,
+            content: sampleSchemeInfo('r10a'),
+          }),
+        }),
+      ),
+      postItem(
+        makeRequest('http://localhost/api/market/items', {
+          method: 'POST',
+          token: ownerToken,
+          body: JSON.stringify({
+            kind: 'scheme',
+            name: '方案 10B',
+            source: '本地整理',
+            packageId: racePkg2.packageId,
+            content: sampleSchemeInfo('r10b'),
+          }),
+        }),
+      ),
+    ])
+    expect([race1.status, race2.status].sort()).toEqual([201, 409])
+    expect(
+      await prisma.marketItem.count({
+        where: { userId: owner.id, kind: 'scheme', status: 'PUBLISHED' },
+      }),
+    ).toBe(MARKET_SCHEME_LIMIT)
+
+    // The rejected request published its file before the transaction rolled back -> row exists with itemId=null.
+    const orphanRows = await prisma.marketFile.findMany({
+      where: { userId: owner.id, itemId: null },
+    })
+    expect(orphanRows).toHaveLength(1)
+    expect(cdnBucket.objects.has(orphanRows[0].storageKey)).toBe(true)
+
+    // Once aged past PACKAGE_UPLOAD_RETENTION_MS, garbage collection removes it from CDN and DB.
+    await prisma.marketFile.update({
+      where: { id: orphanRows[0].id },
+      data: { createAt: new Date(Date.now() - PACKAGE_UPLOAD_RETENTION_MS - 5_000) },
+    })
+    await collectMarketFileGarbage()
+    expect(cdnBucket.objects.has(orphanRows[0].storageKey)).toBe(false)
+    expect(await prisma.marketFile.findUnique({ where: { id: orphanRows[0].id } })).toBeNull()
+  })
+
+  it('refuses aged packages before GC window, caps GC at 5 rows across all users, and leaves scheme_packages untouched', async () => {
+    // 1. Package row at or past MARKET_PACKAGE_LINK_MAX_AGE_MS (600s) is refused by POST /items.
+    const agedPkg = await uploadSchemePackage(ownerToken, 'aged-package-zip')
+    await prisma.marketFile.update({
+      where: { id: agedPkg.packageId },
+      data: { createAt: new Date(Date.now() - MARKET_PACKAGE_LINK_MAX_AGE_MS - 2_000) },
+    })
+    const agedRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'scheme',
+          name: '过期方案',
+          source: '本地',
+          packageId: agedPkg.packageId,
+          content: sampleSchemeInfo('aged'),
+        }),
+      }),
+    )
+    expect(agedRes.status).toBe(400)
+    expect((await agedRes.json()).code).toBe('invalid')
+
+    // 2. Seed a user cloud scheme_package (must stay untouched by market GC!).
+    const cloudKey = `scheme-packages/${owner.id}/12345678-1234-1234-1234-123456789abc.zip`
+    const cloudBytes = Buffer.from('user-cloud-backup')
+    const cloudSha = createHash('sha256').update(cloudBytes).digest('hex')
+    await privateBucket.put(cloudKey, new Response(cloudBytes).body!, {
+      sha256: cloudSha,
+      httpMetadata: { contentType: 'application/zip' },
+    })
+    const cloudRow = await prisma.schemePackage.create({
+      data: {
+        userId: owner.id,
+        schemeKey: 'my_cloud',
+        name: '云端方案',
+        size: cloudBytes.byteLength,
+        sha256: cloudSha,
+        storageKey: cloudKey,
+        status: 'READY',
+        createAt: new Date(Date.now() - PACKAGE_UPLOAD_RETENTION_MS * 10),
+      },
+    })
+
+    // 3. Seed 7 expired unlinked market_files across owner + other; GC deletes at most 5 per call.
+    const expiredIds: string[] = []
+    for (let i = 0; i < 7; i++) {
+      const uid = i % 2 === 0 ? owner.id : other.id
+      const key = `market/schemes/00000000-0000-0000-0000-00000000000${i}.zip`
+      const b = Buffer.from(`garbage-${i}`)
+      const sha = createHash('sha256').update(b).digest('hex')
+      await cdnBucket.put(key, new Response(b).body!, {
+        sha256: sha,
+        httpMetadata: { contentType: 'application/zip' },
+      })
+      const row = await prisma.marketFile.create({
+        data: {
+          id: `gc_row_${i}`,
+          userId: uid,
+          itemId: null,
+          size: b.byteLength,
+          sha256: sha,
+          storageKey: key,
+          createAt: new Date(Date.now() - PACKAGE_UPLOAD_RETENTION_MS - (10 - i) * 1000),
+        },
+      })
+      expiredIds.push(row.id)
+    }
+
+    // If deleteObject fails, row is NOT deleted and GC does not throw.
+    storageFault = (url) =>
+      url.pathname.startsWith('/internal/delete/') ? new Response('err', { status: 502 }) : null
+    await expect(collectMarketFileGarbage()).resolves.toBeUndefined()
+    expect(await prisma.marketFile.count({ where: { id: { in: expiredIds } } })).toBe(7)
+
+    // Clear fault: first call deletes 5 rows, second call deletes the remaining 2.
+    storageFault = null
+    await collectMarketFileGarbage()
+    expect(await prisma.marketFile.count({ where: { id: { in: expiredIds } } })).toBe(2)
+    await collectMarketFileGarbage()
+    expect(await prisma.marketFile.count({ where: { id: { in: expiredIds } } })).toBe(0)
+
+    // User's cloud scheme_package is completely untouched.
+    expect(await prisma.schemePackage.findUnique({ where: { id: cloudRow.id } })).not.toBeNull()
+    expect(privateBucket.objects.has(cloudKey)).toBe(true)
+
+    // 4. Withdrawal (DELETE) detaches file and triggers GC on aged items.
+    const delRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({ kind: 'theme', name: '待撤回主题', content: sampleTheme('delgc') }),
+      }),
+    )
+    expect(delRes.status).toBe(201)
+    const delItem = (await delRes.json()).item
+    const delFile = await prisma.marketFile.findUniqueOrThrow({ where: { itemId: delItem.id } })
+    await prisma.marketFile.update({
+      where: { id: delFile.id },
+      data: { createAt: new Date(Date.now() - PACKAGE_UPLOAD_RETENTION_MS - 5_000) },
+    })
+    const withdrawRes = await deleteItem(
+      makeRequest(`http://localhost/api/market/items/${delItem.id}`, {
+        method: 'DELETE',
+        token: ownerToken,
+      }),
+      { params: Promise.resolve({ id: delItem.id }) },
+    )
+    expect(withdrawRes.status).toBe(204)
+    expect(cdnBucket.objects.has(delFile.storageKey)).toBe(false)
+    expect(await prisma.marketFile.findUnique({ where: { id: delFile.id } })).toBeNull()
+  })
+
+  it('preserves full backward compatibility for released Apps (4.0.0-alpha.2 to alpha.4)', async () => {
+    // Seed one theme, one keyboard, and one scheme owned by owner.
+    const themeRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'theme',
+          name: '旧版兼容主题',
+          description: '主题说明',
+          content: sampleTheme('compat'),
+        }),
+      }),
+    )
+    expect(themeRes.status).toBe(201)
+    const theme = (await themeRes.json()).item
+
+    const kbRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'keyboard',
+          name: '旧版兼容键盘',
+          description: '键盘说明',
+          content: sampleKeyboard('compat'),
+        }),
+      }),
+    )
+    expect(kbRes.status).toBe(201)
+    const kb = (await kbRes.json()).item
+
+    const pkg = await uploadSchemePackage(ownerToken, 'compat-scheme-zip')
+    const schemeRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({
+          kind: 'scheme',
+          name: '新版本方案',
+          source: 'https://github.com/example/compat',
+          packageId: pkg.packageId,
+          content: sampleSchemeInfo('compat'),
+        }),
+      }),
+    )
+    expect(schemeRes.status).toBe(201)
+    const scheme = (await schemeRes.json()).item
+
+    // 1. GET /items without kind NEVER contains scheme.
+    const allLegacyRes = await listItems(makeRequest('http://localhost/api/market/items'))
+    expect(allLegacyRes.status).toBe(200)
+    const allLegacy = await allLegacyRes.json()
+    expect(allLegacy.items.map((i: { kind: string }) => i.kind).sort()).toEqual([
+      'keyboard',
+      'theme',
+    ])
+    for (const entry of allLegacy.items) {
+      expect(['theme', 'keyboard']).toContain(entry.kind)
+      expect(entry).toHaveProperty('id')
+      expect(entry).toHaveProperty('name')
+      expect(entry).toHaveProperty('description')
+      expect(entry).toHaveProperty('author.id')
+      expect(entry).toHaveProperty('author.name')
+      expect(entry).toHaveProperty('formatVersion')
+      expect(entry).toHaveProperty('contentHash')
+      expect(entry).toHaveProperty('contentBytes')
+      expect(entry).toHaveProperty('downloadCount')
+      expect(entry).toHaveProperty('likeCount')
+      expect(entry).toHaveProperty('publishedAt')
+      expect(entry).not.toHaveProperty('source')
+      expect(entry).not.toHaveProperty('scheme')
+    }
+
+    // 2. GET /items?kind=theme and ?kind=keyboard return only their own kind with every legacy field.
+    const onlyThemes = await (
+      await listItems(makeRequest('http://localhost/api/market/items?kind=theme'))
+    ).json()
+    expect(onlyThemes.items).toHaveLength(1)
+    expect(onlyThemes.items[0].id).toBe(theme.id)
+
+    const onlyKbs = await (
+      await listItems(makeRequest('http://localhost/api/market/items?kind=keyboard'))
+    ).json()
+    expect(onlyKbs.items).toHaveLength(1)
+    expect(onlyKbs.items[0].id).toBe(kb.id)
+
+    const onlySchemes = await (
+      await listItems(makeRequest('http://localhost/api/market/items?kind=scheme'))
+    ).json()
+    expect(onlySchemes.items).toHaveLength(1)
+    expect(onlySchemes.items[0].id).toBe(scheme.id)
+
+    // 3. GET /items/{id}/content for theme & keyboard works identically for released Apps.
+    const themeContentRes = await getContent(
+      makeRequest(`http://localhost/api/market/items/${theme.id}/content`),
+      { params: Promise.resolve({ id: theme.id }) },
+    )
+    expect(themeContentRes.status).toBe(200)
+    expect(themeContentRes.headers.get('etag')).toBe(`"${theme.contentHash}"`)
+    expect(JSON.parse(await themeContentRes.text()).meta.name).toBe('旧版兼容主题')
+
+    // 4. GET /mine without ?schemes=1 NEVER contains scheme; GET /mine?schemes=1 includes it.
+    const legacyMineRes = await listMine(
+      makeRequest('http://localhost/api/market/mine', { token: ownerToken }),
+    )
+    expect(legacyMineRes.status).toBe(200)
+    const legacyMine = await legacyMineRes.json()
+    expect(legacyMine.items.map((i: { kind: string }) => i.kind).sort()).toEqual([
+      'keyboard',
+      'theme',
+    ])
+    expect(legacyMine.limit).toBe(MARKET_ITEM_LIMIT)
+
+    const fullMineRes = await listMine(
+      makeRequest('http://localhost/api/market/mine?schemes=1', { token: ownerToken }),
+    )
+    expect(fullMineRes.status).toBe(200)
+    const fullMine = await fullMineRes.json()
+    expect(fullMine.items.map((i: { kind: string }) => i.kind).sort()).toEqual([
+      'keyboard',
+      'scheme',
+      'theme',
+    ])
+  })
+
+  it('returns 503 unavailable on sharing when file store is unconfigured while reads keep working', async () => {
+    // Seed one item while storage is configured.
+    const seededRes = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({ kind: 'theme', name: '已有主题', content: sampleTheme('unconf') }),
+      }),
+    )
+    expect(seededRes.status).toBe(201)
+    const seeded = (await seededRes.json()).item
+
+    // Unconfigure object storage.
+    vi.stubEnv('FILES_SIGNING_SECRET', '')
+
+    // Sharing fails with 503 unavailable and a clear Chinese message.
+    const pkgFail = await postPackage(
+      makeRequest('http://localhost/api/market/packages', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({ size: 100, sha256: 'a'.repeat(64) }),
+      }),
+    )
+    expect(pkgFail.status).toBe(503)
+    const pkgFailBody = await pkgFail.json()
+    expect(pkgFailBody.code).toBe('unavailable')
+    expect(pkgFailBody.error).toMatch(/[\u4e00-\u9fff]/)
+
+    const itemFail = await postItem(
+      makeRequest('http://localhost/api/market/items', {
+        method: 'POST',
+        token: ownerToken,
+        body: JSON.stringify({ kind: 'theme', name: '无法分享', content: sampleTheme('unconf2') }),
+      }),
+    )
+    expect(itemFail.status).toBe(503)
+    const itemFailBody = await itemFail.json()
+    expect(itemFailBody.code).toBe('unavailable')
+    expect(itemFailBody.error).toMatch(/[\u4e00-\u9fff]/)
+
+    const patchFail = await patchItem(
+      makeRequest(`http://localhost/api/market/items/${seeded.id}`, {
+        method: 'PATCH',
+        token: ownerToken,
+        body: JSON.stringify({ name: '改名需要新文件' }),
+      }),
+      { params: Promise.resolve({ id: seeded.id }) },
+    )
+    expect(patchFail.status).toBe(503)
+    expect((await patchFail.json()).code).toBe('unavailable')
+
+    // Reads continue working normally!
+    expect((await listItems(makeRequest('http://localhost/api/market/items'))).status).toBe(200)
+    expect(
+      (
+        await getItem(makeRequest(`http://localhost/api/market/items/${seeded.id}`), {
+          params: Promise.resolve({ id: seeded.id }),
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await getContent(makeRequest(`http://localhost/api/market/items/${seeded.id}/content`), {
+          params: Promise.resolve({ id: seeded.id }),
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      (await listMine(makeRequest('http://localhost/api/market/mine', { token: ownerToken })))
+        .status,
+    ).toBe(200)
+    setAuth(ownerToken)
+    expect((await listMarks()).status).toBe(200)
   })
 })

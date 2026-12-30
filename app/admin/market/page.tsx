@@ -15,21 +15,49 @@ interface AdminMarketReport {
   handled: boolean
 }
 
+interface AdminMarketSchemeSummary {
+  version?: string
+  author?: string
+  schemaCount: number
+  entryCount: number
+  hasScripts: boolean
+}
+
 interface AdminMarketItem {
   id: string
-  kind: 'theme' | 'keyboard'
+  kind: 'theme' | 'keyboard' | 'scheme'
   name: string
   description: string
+  source?: string
+  scheme?: AdminMarketSchemeSummary
   author: { id: string; name: string }
   formatVersion: number
   contentHash: string
   contentBytes: number
+  fileUrl?: string
+  downloadUrl?: string
   status: 'PUBLISHED' | 'HIDDEN'
   note: string | null
   createAt: string
   publishedAt: string
   openReportCount: number
   reports: AdminMarketReport[]
+}
+
+const KIND_LABELS: Record<AdminMarketItem['kind'], string> = {
+  theme: '主题',
+  scheme: '方案',
+  keyboard: '键盘',
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${bytes} B`
+}
+
+function isHttpUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value)
 }
 
 const REASON_LABELS: Record<AdminMarketReport['reason'], string> = {
@@ -122,8 +150,13 @@ export default function AdminMarketPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-base">{item.name}</span>
                     <Chip size="sm" variant="flat" color="primary">
-                      {item.kind === 'theme' ? '主题' : '键盘'}
+                      {KIND_LABELS[item.kind]}
                     </Chip>
+                    {item.kind === 'scheme' && item.scheme?.hasScripts && (
+                      <Chip size="sm" variant="flat" color="warning">
+                        含 Lua 脚本
+                      </Chip>
+                    )}
                     <Chip
                       size="sm"
                       variant="flat"
@@ -131,14 +164,48 @@ export default function AdminMarketPage() {
                     >
                       {item.status === 'PUBLISHED' ? '已发布' : '已隐藏'}
                     </Chip>
+                    <span className="text-xs text-default-500">
+                      {formatBytes(item.contentBytes)}
+                    </span>
                   </div>
-                  <span className="text-xs text-default-500">
-                    {item.author.name} · {item.author.id}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-default-500">
+                    <span>
+                      {item.author.name} · {item.author.id}
+                    </span>
+                    {(item.downloadUrl || item.fileUrl) && (
+                      <a
+                        href={item.downloadUrl || item.fileUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        download
+                        className="text-primary underline"
+                      >
+                        下载文件
+                      </a>
+                    )}
+                  </div>
                 </div>
 
                 {item.description && (
                   <p className="text-sm text-default-700 break-words">{item.description}</p>
+                )}
+
+                {item.kind === 'scheme' && item.source && (
+                  <p className="text-xs text-default-600 break-all">
+                    来源：
+                    {isHttpUrl(item.source) ? (
+                      <a
+                        href={item.source}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-primary underline"
+                      >
+                        {item.source}
+                      </a>
+                    ) : (
+                      item.source
+                    )}
+                  </p>
                 )}
 
                 {item.note && (

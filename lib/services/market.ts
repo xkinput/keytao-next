@@ -1,13 +1,29 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import type { MarketItemKind, MarketItemStatus, MarketReportReason } from '@prisma/client'
 import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { checkIsAdmin } from '@/lib/adminAuth'
 import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
+import {
+  isObjectStorageConfigured,
+  marketFileUrl,
+  presignGet,
+  publishObject,
+  putObject,
+  unpublishObject,
+} from '@/lib/objectStorage'
 import { prisma } from '@/lib/prisma'
 import { checkIpSlidingWindowLimit, extractClientIp, hashIp } from '@/lib/services/aiPredictGuard'
 import { containsBlockedSafetyTerm } from '@/lib/services/aiPredictSafety'
+import {
+  assertObjectStorageAvailable,
+  collectMarketFileGarbage,
+  createMarketSchemeItem,
+  parseStoredSchemeSummary,
+  validateAndCleanSchemeSource,
+  type MarketSchemeSummary,
+} from '@/lib/services/marketScheme'
 import { consumeRateLimit } from '@/lib/sharedRateLimit'
 
 export const MARKET_ITEM_LIMIT = 30
@@ -45,6 +61,7 @@ export const MARKET_KEYBOARD_MAX_JSON_DEPTH = 12
 export const MARKET_MAX_JSON_DEPTH: Readonly<Record<MarketItemKind, number>> = {
   theme: MARKET_THEME_MAX_JSON_DEPTH,
   keyboard: MARKET_KEYBOARD_MAX_JSON_DEPTH,
+  scheme: 8,
 }
 export const MARKET_NAME_MIN_CHARS = 1
 export const MARKET_NAME_MAX_CHARS = 64
@@ -57,9 +74,11 @@ export const MARKET_ADMIN_LIST_LIMIT = 100
 export const MARKET_KNOWN_VERSIONS: Readonly<Record<MarketItemKind, number>> = {
   theme: 3,
   keyboard: 2,
+  scheme: 1,
 }
 
-const VALID_KINDS = new Set<string>(['theme', 'keyboard'])
+const VALID_KINDS = new Set<string>(['theme', 'keyboard', 'scheme'])
+const VALID_NON_SCHEME_KINDS = new Set<string>(['theme', 'keyboard'])
 const VALID_SORTS = new Set<string>(['newest', 'downloads', 'likes'])
 const VALID_REPORT_REASONS = new Set<string>([
   'infringement',
@@ -70,6 +89,7 @@ const VALID_REPORT_REASONS = new Set<string>([
 ])
 const ALLOWED_UPLOAD_KEYS = new Set<string>(['kind', 'name', 'description', 'content'])
 const ALLOWED_PATCH_KEYS = new Set<string>(['name', 'description'])
+const ALLOWED_SCHEME_PATCH_KEYS = new Set<string>(['name', 'description', 'source'])
 const ALLOWED_REPORT_KEYS = new Set<string>(['reason', 'detail'])
 const ALLOWED_LIKE_KEYS = new Set<string>(['liked'])
 const ALLOWED_ADMIN_ACTION_KEYS = new Set<string>(['action', 'note'])
@@ -181,6 +201,9 @@ export interface PublicMarketItem {
   downloadCount: number
   likeCount: number
   publishedAt: string
+  fileUrl?: string
+  source?: string
+  scheme?: MarketSchemeSummary
 }
 
 export interface MarketStatsResult {
@@ -211,14 +234,17 @@ export interface AdminMarketItem extends OwnMarketItem {
   createAt: string
   openReportCount: number
   reports: AdminMarketReportItem[]
+  downloadUrl?: string
 }
 
-const MARKET_ITEM_META_SELECT = {
+export const MARKET_ITEM_META_SELECT = {
   id: true,
   userId: true,
   kind: true,
   name: true,
   description: true,
+  source: true,
+  schemeMeta: true,
   formatVersion: true,
   contentHash: true,
   contentBytes: true,
@@ -232,6 +258,11 @@ const MARKET_ITEM_META_SELECT = {
     select: {
       id: true,
       nickname: true,
+    },
+  },
+  file: {
+    select: {
+      storageKey: true,
     },
   },
 } satisfies Prisma.MarketItemSelect
@@ -323,7 +354,7 @@ export function generateMarketItemId(): string {
 }
 
 function toPublicItem(row: SelectedMarketItem): PublicMarketItem {
-  return {
+  const item: PublicMarketItem = {
     id: row.id,
     kind: row.kind,
     name: row.name,
@@ -339,9 +370,22 @@ function toPublicItem(row: SelectedMarketItem): PublicMarketItem {
     likeCount: row.likeCount,
     publishedAt: row.publishedAt.toISOString(),
   }
+  if (row.status === 'PUBLISHED' && row.file?.storageKey) {
+    item.fileUrl = marketFileUrl(row.file.storageKey)
+  }
+  if (row.kind === 'scheme') {
+    if (row.source) {
+      item.source = row.source
+    }
+    const scheme = parseStoredSchemeSummary(row.schemeMeta)
+    if (scheme) {
+      item.scheme = scheme
+    }
+  }
+  return item
 }
 
-function toOwnItem(row: SelectedMarketItem): OwnMarketItem {
+export function toOwnItem(row: SelectedMarketItem): OwnMarketItem {
   return {
     ...toPublicItem(row),
     status: row.status,
@@ -350,8 +394,18 @@ function toOwnItem(row: SelectedMarketItem): OwnMarketItem {
 }
 
 function toAdminItem(row: SelectedAdminMarketItem): AdminMarketItem {
+  const base = toOwnItem(row)
+  let downloadUrl: string | undefined
+  if (row.file?.storageKey) {
+    if (row.status === 'PUBLISHED') {
+      downloadUrl = marketFileUrl(row.file.storageKey)
+    } else if (isObjectStorageConfigured()) {
+      const ext = row.kind === 'scheme' ? 'zip' : 'json'
+      downloadUrl = presignGet(row.file.storageKey, `${row.id}.${ext}`)
+    }
+  }
   return {
-    ...toOwnItem(row),
+    ...base,
     createAt: row.createAt.toISOString(),
     openReportCount: row._count.reports,
     reports: row.reports.map((report) => ({
@@ -361,6 +415,7 @@ function toAdminItem(row: SelectedAdminMarketItem): AdminMarketItem {
       createAt: report.createAt.toISOString(),
       handled: report.handled,
     })),
+    ...(downloadUrl ? { downloadUrl } : {}),
   }
 }
 
@@ -368,7 +423,7 @@ function maxContentBytesForKind(kind: MarketItemKind): number {
   return kind === 'theme' ? MARKET_THEME_MAX_CONTENT_BYTES : MARKET_KEYBOARD_MAX_CONTENT_BYTES
 }
 
-function assertOnlyAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): void {
+export function assertOnlyAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): void {
   for (const key of Object.keys(obj)) {
     if (!allowed.has(key)) {
       throw new MarketError('包含不支持的字段', 400, 'invalid')
@@ -376,7 +431,7 @@ function assertOnlyAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySe
   }
 }
 
-function assertJsonDepthWithinLimit(root: unknown, maxDepth: number): void {
+export function assertJsonDepthWithinLimit(root: unknown, maxDepth: number): void {
   const stack: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 1 }]
 
   while (stack.length > 0) {
@@ -745,7 +800,7 @@ function validateKindSpecificTopLevel(kind: MarketItemKind, parsed: Record<strin
   }
 }
 
-function validateAndCleanName(raw: unknown): string {
+export function validateAndCleanName(raw: unknown): string {
   if (typeof raw !== 'string') {
     throw new MarketError('名称必须是字符串', 400, 'invalid')
   }
@@ -760,7 +815,7 @@ function validateAndCleanName(raw: unknown): string {
   return cleaned
 }
 
-function validateAndCleanDescription(raw: unknown): string {
+export function validateAndCleanDescription(raw: unknown): string {
   if (raw === undefined) return ''
   if (typeof raw !== 'string') {
     throw new MarketError('介绍必须是字符串', 400, 'invalid')
@@ -844,8 +899,8 @@ export function validateAndNormalizeMarketUpload(rawBody: unknown): ValidatedMar
   assertOnlyAllowedKeys(rawBody, ALLOWED_UPLOAD_KEYS)
 
   const rawKind = rawBody.kind
-  if (typeof rawKind !== 'string' || !VALID_KINDS.has(rawKind)) {
-    throw new MarketError('类型必须是 theme 或 keyboard', 400, 'invalid')
+  if (typeof rawKind !== 'string' || !VALID_NON_SCHEME_KINDS.has(rawKind)) {
+    throw new MarketError('类型必须是 theme、keyboard 或 scheme', 400, 'invalid')
   }
   const kind = rawKind as MarketItemKind
 
@@ -987,7 +1042,7 @@ export function encodeMarketCursor(
   ).toString('base64url')
 }
 
-const ITEM_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+export const ITEM_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
 function assertItemId(id: string): void {
   if (!ITEM_ID_PATTERN.test(id)) {
@@ -1170,7 +1225,7 @@ export async function listPublicMarketItems(
   let kind: MarketItemKind | undefined
   if (rawKind !== null && rawKind !== '') {
     if (!VALID_KINDS.has(rawKind)) {
-      throw new MarketError('类型必须是 theme 或 keyboard', 400, 'invalid')
+      throw new MarketError('类型必须是 theme、keyboard 或 scheme', 400, 'invalid')
     }
     kind = rawKind as MarketItemKind
   }
@@ -1242,9 +1297,10 @@ export async function listPublicMarketItems(
   }
 
   // ponytail: Tested fine (~7 ms) up to ~20,000 rows; above that, switch cursor paging to raw SQL row-value comparison.
+  // Released Apps do not understand `scheme` and would fail to parse the list, so omit schemes when kind is unspecified.
   const where: Prisma.MarketItemWhereInput = {
     status: 'PUBLISHED',
-    ...(kind ? { kind } : {}),
+    kind: kind ?? { in: ['theme', 'keyboard'] },
     ...(query ? { name: { contains: escapeLikePattern(query), mode: 'insensitive' } } : {}),
     ...cursorWhere,
   }
@@ -1288,7 +1344,10 @@ export async function createMarketItem(request: Request): Promise<{
   // 1. Login
   const session = await requireMarketSession()
 
-  // 2. Rate limit
+  // 2. Object storage must be configured before accepting any share
+  assertObjectStorageAvailable()
+
+  // 3. Rate limit
   const rate = await consumeRateLimit(`market:upload:user:${session.id}`, {
     limit: MARKET_UPLOAD_RATE_LIMIT,
     windowMs: MARKET_UPLOAD_RATE_WINDOW_MS,
@@ -1298,59 +1357,125 @@ export async function createMarketItem(request: Request): Promise<{
     throw new MarketError('上传过于频繁，请稍后再试', 429, 'rate_limited', retryAfterSeconds)
   }
 
-  // 3. Read body with streaming size limit (not only Content-Length)
+  // 4. Read body with streaming size limit (not only Content-Length)
   const rawBody = await readLimitedJson(request, MARKET_UPLOAD_MAX_REQUEST_BYTES)
 
-  // 4-10. Validate content, metadata, words, inject meta.name/description, hash
+  // 5. Scheme uploads use a pre-uploaded ZIP package + information JSON
+  if (isPlainObject(rawBody) && rawBody.kind === 'scheme') {
+    return await createMarketSchemeItem(session.id, rawBody)
+  }
+
+  // 6. Validate theme/keyboard content, metadata, words, inject meta.name/description, hash
   const validated = validateAndNormalizeMarketUpload(rawBody)
+
+  // Fast-path idempotent retry: avoid creating an extra object if the item already exists.
+  const existingBeforeUpload = await prisma.marketItem.findUnique({
+    where: {
+      userId_kind_contentHash: {
+        userId: session.id,
+        kind: validated.kind,
+        contentHash: validated.contentHash,
+      },
+    },
+    select: MARKET_ITEM_META_SELECT,
+  })
+  if (existingBeforeUpload) {
+    await collectMarketFileGarbage()
+    return { item: toOwnItem(existingBeforeUpload), created: false }
+  }
+
+  // The market_files row exists before uploading so any failure is tracked for garbage collection.
+  const storageKey =
+    validated.kind === 'theme'
+      ? `market/themes/${randomUUID()}.json`
+      : `market/keyboards/${randomUUID()}.json`
+  const fileRow = await prisma.marketFile.create({
+    data: {
+      id: generateMarketItemId(),
+      userId: session.id,
+      itemId: null,
+      size: validated.contentBytes,
+      sha256: validated.contentHash,
+      storageKey,
+      createAt: new Date(),
+    },
+    select: { id: true, storageKey: true },
+  })
+
+  // Upload to private bucket and publish to CDN outside any DB lock.
+  try {
+    await putObject(fileRow.storageKey, validated.content, { sha256: validated.contentHash })
+    await publishObject(fileRow.storageKey)
+  } catch (error) {
+    console.error('[market] failed to upload/publish item file:', fileRow.id, error)
+    throw new MarketError('文件上传失败，请稍后重试', 503, 'unavailable')
+  }
 
   // Serialize per user so concurrent uploads cannot bypass the 30-item limit
   // and concurrent retries cleanly return the existing row without duplicating.
-  return await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${session.id} FOR UPDATE`
+  const result = await prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
+      await tx.$executeRaw`SET LOCAL statement_timeout = '10s'`
+      await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${session.id} FOR UPDATE`
 
-    const existing = await tx.marketItem.findUnique({
-      where: {
-        userId_kind_contentHash: {
+      const existing = await tx.marketItem.findUnique({
+        where: {
+          userId_kind_contentHash: {
+            userId: session.id,
+            kind: validated.kind,
+            contentHash: validated.contentHash,
+          },
+        },
+        select: MARKET_ITEM_META_SELECT,
+      })
+
+      if (existing) {
+        return { item: toOwnItem(existing), created: false }
+      }
+
+      const currentCount = await tx.marketItem.count({
+        where: { userId: session.id, status: 'PUBLISHED' },
+      })
+      if (currentCount >= MARKET_ITEM_LIMIT) {
+        throw new MarketError(`每位用户最多分享 ${MARKET_ITEM_LIMIT} 个条目`, 409, 'limit_reached')
+      }
+
+      const now = new Date()
+      const itemId = generateMarketItemId()
+      await tx.marketItem.create({
+        data: {
+          id: itemId,
           userId: session.id,
           kind: validated.kind,
+          name: validated.name,
+          description: validated.description,
+          formatVersion: validated.formatVersion,
+          content: validated.content,
           contentHash: validated.contentHash,
+          contentBytes: validated.contentBytes,
+          status: 'PUBLISHED',
+          createAt: now,
+          publishedAt: now,
         },
-      },
-      select: MARKET_ITEM_META_SELECT,
-    })
+      })
+      await tx.marketFile.update({
+        where: { id: fileRow.id },
+        data: { itemId },
+      })
 
-    if (existing) {
-      return { item: toOwnItem(existing), created: false }
-    }
+      const created = await tx.marketItem.findUniqueOrThrow({
+        where: { id: itemId },
+        select: MARKET_ITEM_META_SELECT,
+      })
 
-    const currentCount = await tx.marketItem.count({
-      where: { userId: session.id, status: 'PUBLISHED' },
-    })
-    if (currentCount >= MARKET_ITEM_LIMIT) {
-      throw new MarketError(`每位用户最多分享 ${MARKET_ITEM_LIMIT} 个条目`, 409, 'limit_reached')
-    }
+      return { item: toOwnItem(created), created: true }
+    },
+    { timeout: 10_000 },
+  )
 
-    const now = new Date()
-    const created = await tx.marketItem.create({
-      data: {
-        id: generateMarketItemId(),
-        userId: session.id,
-        kind: validated.kind,
-        name: validated.name,
-        description: validated.description,
-        formatVersion: validated.formatVersion,
-        content: validated.content,
-        contentHash: validated.contentHash,
-        contentBytes: validated.contentBytes,
-        status: 'PUBLISHED',
-        publishedAt: now,
-      },
-      select: MARKET_ITEM_META_SELECT,
-    })
-
-    return { item: toOwnItem(created), created: true }
-  })
+  await collectMarketFileGarbage()
+  return result
 }
 
 export async function getMarketItem(
@@ -1403,6 +1528,7 @@ export async function getMarketItemContentResponse(
     select: {
       id: true,
       userId: true,
+      kind: true,
       status: true,
       content: true,
       contentHash: true,
@@ -1421,28 +1547,37 @@ export async function getMarketItemContentResponse(
     }
   }
 
+  const etag =
+    row.kind === 'scheme'
+      ? createHash('sha256').update(row.content, 'utf8').digest('hex')
+      : row.contentHash
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
-    ETag: `"${row.contentHash}"`,
+    ETag: `"${etag}"`,
     'Cache-Control': isPrivate ? 'private, no-store' : 'public, max-age=3600',
     'X-Content-Type-Options': 'nosniff',
     ...(isPrivate ? { Vary: 'Authorization' } : {}),
   }
 
-  if (matchesIfNoneMatch(request.headers.get('if-none-match'), row.contentHash)) {
+  if (matchesIfNoneMatch(request.headers.get('if-none-match'), etag)) {
     return new NextResponse(null, { status: 304, headers })
   }
 
   return new NextResponse(row.content, { status: 200, headers })
 }
 
-export async function listOwnMarketItems(): Promise<{
+export async function listOwnMarketItems(searchParams?: URLSearchParams): Promise<{
   items: OwnMarketItem[]
   limit: number
 }> {
   const session = await requireMarketSession()
+  const includeSchemes = searchParams?.get('schemes') === '1'
   const rows = await prisma.marketItem.findMany({
-    where: { userId: session.id },
+    where: {
+      userId: session.id,
+      ...(includeSchemes ? {} : { kind: { in: ['theme', 'keyboard'] } }),
+    },
     orderBy: [{ createAt: 'desc' }, { id: 'desc' }],
     select: MARKET_ITEM_META_SELECT,
   })
@@ -1468,7 +1603,9 @@ export async function updateOwnMarketItem(
       kind: true,
       name: true,
       description: true,
+      source: true,
       content: true,
+      contentHash: true,
       status: true,
     },
   })
@@ -1483,20 +1620,146 @@ export async function updateOwnMarketItem(
     throw new MarketError('无权修改他人的条目', 403, 'forbidden')
   }
 
+  if (existing.kind === 'scheme') {
+    if (!isPlainObject(rawBody)) {
+      throw new MarketError('请求格式错误', 400, 'invalid')
+    }
+    assertOnlyAllowedKeys(rawBody, ALLOWED_SCHEME_PATCH_KEYS)
+
+    const hasName =
+      Object.prototype.hasOwnProperty.call(rawBody, 'name') && rawBody.name !== undefined
+    const hasDescription =
+      Object.prototype.hasOwnProperty.call(rawBody, 'description') &&
+      rawBody.description !== undefined
+    const hasSource =
+      Object.prototype.hasOwnProperty.call(rawBody, 'source') && rawBody.source !== undefined
+    if (!hasName && !hasDescription && !hasSource) {
+      throw new MarketError('至少需要修改名称、介绍或来源', 400, 'invalid')
+    }
+
+    const name = hasName ? validateAndCleanName(rawBody.name) : existing.name
+    const description = hasDescription
+      ? validateAndCleanDescription(rawBody.description)
+      : existing.description
+    const source = hasSource
+      ? validateAndCleanSchemeSource(rawBody.source)
+      : (existing.source ?? '')
+
+    if (containsBlockedSafetyTerm(name)) {
+      throw new MarketError('名称包含不合规内容，请修改后重试', 422, 'text_rejected')
+    }
+    if (description.length > 0 && containsBlockedSafetyTerm(description)) {
+      throw new MarketError('介绍包含不合规内容，请修改后重试', 422, 'text_rejected')
+    }
+    if (source.length > 0 && containsBlockedSafetyTerm(source)) {
+      throw new MarketError('来源包含不合规内容，请修改后重试', 422, 'text_rejected')
+    }
+
+    const updated = await prisma.marketItem.update({
+      where: { id: existing.id },
+      data: { name, description, source },
+      select: MARKET_ITEM_META_SELECT,
+    })
+    await collectMarketFileGarbage()
+    return { item: toOwnItem(updated) }
+  }
+
   const updatedData = validateAndApplyMarketPatch(existing, rawBody)
 
-  try {
+  if (updatedData.contentHash === existing.contentHash) {
     const updated = await prisma.marketItem.update({
       where: { id: existing.id },
       data: {
         name: updatedData.name,
         description: updatedData.description,
-        content: updatedData.content,
-        contentHash: updatedData.contentHash,
-        contentBytes: updatedData.contentBytes,
       },
       select: MARKET_ITEM_META_SELECT,
     })
+    await collectMarketFileGarbage()
+    return { item: toOwnItem(updated) }
+  }
+
+  assertObjectStorageAvailable()
+
+  const storageKey =
+    existing.kind === 'theme'
+      ? `market/themes/${randomUUID()}.json`
+      : `market/keyboards/${randomUUID()}.json`
+  const newFile = await prisma.marketFile.create({
+    data: {
+      id: generateMarketItemId(),
+      userId: session.id,
+      itemId: null,
+      size: updatedData.contentBytes,
+      sha256: updatedData.contentHash,
+      storageKey,
+      createAt: new Date(),
+    },
+    select: { id: true, storageKey: true },
+  })
+
+  try {
+    await putObject(newFile.storageKey, updatedData.content, { sha256: updatedData.contentHash })
+    if (existing.status === 'PUBLISHED') {
+      await publishObject(newFile.storageKey)
+    }
+  } catch (error) {
+    console.error('[market] failed to upload patched item file:', newFile.id, error)
+    throw new MarketError('文件上传失败，请稍后重试', 503, 'unavailable')
+  }
+
+  try {
+    const updated = await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
+        await tx.$executeRaw`SET LOCAL statement_timeout = '10s'`
+        const [locked] = await tx.$queryRaw<
+          Array<{ id: string; userId: number; status: MarketItemStatus }>
+        >`
+          SELECT id, "userId", status
+          FROM "market_items"
+          WHERE id = ${existing.id}
+          FOR UPDATE
+        `
+        if (!locked) {
+          throw new MarketError('条目不存在', 404, 'not_found')
+        }
+        if (locked.userId !== session.id) {
+          throw new MarketError('无权修改他人的条目', 403, 'forbidden')
+        }
+        if (locked.status !== existing.status) {
+          throw new MarketError('条目状态已变化，请重试', 503, 'unavailable')
+        }
+
+        await tx.marketFile.updateMany({
+          where: { itemId: existing.id },
+          data: { itemId: null, userId: null },
+        })
+
+        await tx.marketItem.update({
+          where: { id: existing.id },
+          data: {
+            name: updatedData.name,
+            description: updatedData.description,
+            content: updatedData.content,
+            contentHash: updatedData.contentHash,
+            contentBytes: updatedData.contentBytes,
+          },
+        })
+
+        await tx.marketFile.update({
+          where: { id: newFile.id },
+          data: { itemId: existing.id },
+        })
+
+        return await tx.marketItem.findUniqueOrThrow({
+          where: { id: existing.id },
+          select: MARKET_ITEM_META_SELECT,
+        })
+      },
+      { timeout: 10_000 },
+    )
+    await collectMarketFileGarbage()
     return { item: toOwnItem(updated) }
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -1510,27 +1773,44 @@ export async function deleteOwnMarketItem(id: string): Promise<void> {
   assertItemId(id)
   const session = await requireMarketSession()
 
-  const existing = await prisma.marketItem.findUnique({
-    where: { id },
-    select: { id: true, userId: true, status: true },
-  })
+  await prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
+      const [existing] = await tx.$queryRaw<
+        Array<{ id: string; userId: number; status: MarketItemStatus }>
+      >`
+        SELECT id, "userId", status
+        FROM "market_items"
+        WHERE id = ${id}
+        FOR UPDATE
+      `
 
-  if (!existing) {
-    throw new MarketError('条目不存在', 404, 'not_found')
-  }
-  if (existing.userId !== session.id) {
-    if (existing.status === 'HIDDEN') {
-      throw new MarketError('条目不存在', 404, 'not_found')
-    }
-    throw new MarketError('无权删除他人的条目', 403, 'forbidden')
-  }
-  if (existing.status === 'HIDDEN') {
-    throw new MarketError('已隐藏的条目无法删除', 403, 'forbidden')
-  }
+      if (!existing) {
+        throw new MarketError('条目不存在', 404, 'not_found')
+      }
+      if (existing.userId !== session.id) {
+        if (existing.status === 'HIDDEN') {
+          throw new MarketError('条目不存在', 404, 'not_found')
+        }
+        throw new MarketError('无权删除他人的条目', 403, 'forbidden')
+      }
+      if (existing.status === 'HIDDEN') {
+        throw new MarketError('已隐藏的条目无法删除', 403, 'forbidden')
+      }
 
-  await prisma.marketItem.delete({
-    where: { id: existing.id },
-  })
+      await tx.marketFile.updateMany({
+        where: { itemId: existing.id },
+        data: { itemId: null, userId: null },
+      })
+
+      await tx.marketItem.delete({
+        where: { id: existing.id },
+      })
+    },
+    { timeout: 10_000 },
+  )
+
+  await collectMarketFileGarbage()
 }
 
 export async function recordMarketDownload(
@@ -1959,10 +2239,32 @@ export async function moderateAdminMarketItem(
 
   const existing = await prisma.marketItem.findUnique({
     where: { id },
-    select: { id: true },
+    select: {
+      id: true,
+      file: { select: { storageKey: true } },
+    },
   })
   if (!existing) {
     throw new MarketError('条目不存在', 404, 'not_found')
+  }
+
+  // Move the object between buckets BEFORE mutating the DB so a storage failure leaves DB state intact.
+  if (action === 'hide' && existing.file?.storageKey) {
+    assertObjectStorageAvailable()
+    try {
+      await unpublishObject(existing.file.storageKey)
+    } catch (error) {
+      console.error('[market] unpublishObject failed during admin hide:', id, error)
+      throw new MarketError('文件下架失败，请稍后重试', 503, 'unavailable')
+    }
+  } else if (action === 'show' && existing.file?.storageKey) {
+    assertObjectStorageAvailable()
+    try {
+      await publishObject(existing.file.storageKey)
+    } catch (error) {
+      console.error('[market] publishObject failed during admin show:', id, error)
+      throw new MarketError('文件上架失败，请稍后重试', 503, 'unavailable')
+    }
   }
 
   const updated = await prisma.$transaction(async (tx) => {
