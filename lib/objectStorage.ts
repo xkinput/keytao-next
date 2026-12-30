@@ -2,6 +2,9 @@ import { createHmac } from 'node:crypto'
 import { encodeTokenPayload, type FileToken } from '../workers/scheme-files/src/token'
 
 export const PRESIGN_EXPIRY_SECONDS = 10 * 60
+export const DEFAULT_PUBLIC_CDN_BASE_URL = 'https://dl.keytao.rea.ink'
+const DEFAULT_OBJECT_REQUEST_TIMEOUT_MS = 5_000
+const PUBLISH_OBJECT_TIMEOUT_MS = 30_000
 
 function storageConfig() {
   const secret = process.env.FILES_SIGNING_SECRET
@@ -28,6 +31,16 @@ export function isObjectStorageConfigured(): boolean {
   }
 }
 
+export function marketFileUrl(storageKey: string): string {
+  const raw = (process.env.CDN_PUBLIC_BASE_URL?.trim() || DEFAULT_PUBLIC_CDN_BASE_URL).replace(/\/+$/, '')
+  const base = raw || DEFAULT_PUBLIC_CDN_BASE_URL
+  return `${base}/${storageKey.replace(/^\/+/, '')}`
+}
+
+function contentTypeForKey(key: string): string {
+  return key.endsWith('.json') ? 'application/json; charset=utf-8' : 'application/zip'
+}
+
 function signedUrl(path: string, payload: FileToken) {
   const { origin, secret } = storageConfig()
   const encoded = encodeTokenPayload(payload)
@@ -44,17 +57,47 @@ export function presignPut(key: string, { contentLength, sha256 }: { contentLeng
     throw new Error('Invalid object upload metadata')
   }
   const url = signedUrl('u', { op: 'put', key, size: contentLength, sha256: sha256.toLowerCase(), exp: expiration() })
-  return { url, headers: { 'Content-Length': String(contentLength), 'Content-Type': 'application/zip' } }
+  return { url, headers: { 'Content-Length': String(contentLength), 'Content-Type': contentTypeForKey(key) } }
 }
 
 export function presignGet(key: string, filename: string): string {
   return signedUrl('d', { op: 'get', key, filename, exp: expiration() })
 }
 
-async function objectRequest(key: string, op: 'head' | 'delete') {
+export async function putObject(
+  key: string,
+  body: string | Uint8Array,
+  { sha256 }: { sha256: string },
+): Promise<void> {
+  const payload = typeof body === 'string' ? Buffer.from(body, 'utf8') : Buffer.from(body)
+  const { url, headers } = presignPut(key, { contentLength: payload.byteLength, sha256 })
+  const response = await fetch(url, {
+    method: 'PUT',
+    headers,
+    body: payload,
+    redirect: 'error',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(DEFAULT_OBJECT_REQUEST_TIMEOUT_MS),
+  })
+  if (!response.ok) {
+    throw new Error(`Object storage PUT failed (${response.status})`)
+  }
+}
+
+async function objectRequest(
+  key: string,
+  op: 'head' | 'delete' | 'publish' | 'unpublish',
+  timeoutMs = DEFAULT_OBJECT_REQUEST_TIMEOUT_MS,
+) {
   const url = signedUrl(`internal/${op}`, { op, key, exp: expiration() })
-  const response = await fetch(url, { method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5_000) })
-  if (!response.ok && response.status !== 404) {
+  const response = await fetch(url, {
+    method: 'POST',
+    redirect: 'error',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  const allowNotFound = op === 'head' || op === 'delete'
+  if (!response.ok && (!allowNotFound || response.status !== 404)) {
     throw new Error(`Object storage ${op.toUpperCase()} failed (${response.status})`)
   }
   return response
@@ -74,4 +117,12 @@ export async function headObject(key: string): Promise<{ size: number; sha256: s
 
 export async function deleteObject(key: string): Promise<void> {
   await objectRequest(key, 'delete')
+}
+
+export async function publishObject(key: string): Promise<void> {
+  await objectRequest(key, 'publish', PUBLISH_OBJECT_TIMEOUT_MS)
+}
+
+export async function unpublishObject(key: string): Promise<void> {
+  await objectRequest(key, 'unpublish', PUBLISH_OBJECT_TIMEOUT_MS)
 }

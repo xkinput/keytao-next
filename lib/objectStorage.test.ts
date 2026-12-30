@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { deleteObject, headObject, isObjectStorageConfigured, presignGet, presignPut } from './objectStorage'
+import {
+  deleteObject,
+  headObject,
+  isObjectStorageConfigured,
+  marketFileUrl,
+  presignGet,
+  presignPut,
+  publishObject,
+  putObject,
+  unpublishObject,
+} from './objectStorage'
 import { signToken, verifyToken } from '../workers/scheme-files/src/token'
 
 const key = 'scheme-packages/7/12345678-1234-1234-1234-123456789abc.zip'
@@ -132,5 +142,69 @@ describe('object storage requests', () => {
 
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }))
     await expect(deleteObject(key)).rejects.toThrow('Object storage DELETE failed (500)')
+  })
+
+  it('signs JSON market uploads with application/json content type and uploads via putObject', async () => {
+    const marketThemeKey = 'market/themes/12345678-1234-1234-1234-123456789abc.json'
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 201 }))
+
+    await expect(putObject(marketThemeKey, '{"v":3}', { sha256 })).resolves.toBeUndefined()
+    const [url, options] = fetchMock.mock.calls[0]
+    expect(options).toEqual(
+      expect.objectContaining({
+        method: 'PUT',
+        redirect: 'error',
+        cache: 'no-store',
+        headers: {
+          'Content-Length': '7',
+          'Content-Type': 'application/json; charset=utf-8',
+        },
+      }),
+    )
+    await expect(
+      verifyToken(new URL(url).pathname.split('/').at(-1)!, secret, 'put', nowSeconds),
+    ).resolves.toEqual({ op: 'put', key: marketThemeKey, size: 7, sha256, exp: nowSeconds + 600 })
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    await expect(putObject(marketThemeKey, '{"v":3}', { sha256 })).rejects.toThrow(
+      'Object storage PUT failed (409)',
+    )
+  })
+
+  it('publishes and unpublishes market objects and fails on 404', async () => {
+    const marketSchemeKey = 'market/schemes/12345678-1234-1234-1234-123456789abc.zip'
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await expect(publishObject(marketSchemeKey)).resolves.toBeUndefined()
+    const [pubUrl, pubOpts] = fetchMock.mock.calls[0]
+    expect(pubOpts).toEqual(expect.objectContaining({ method: 'POST', redirect: 'error', cache: 'no-store' }))
+    expect(pubUrl).toMatch(/^https:\/\/files\.example\.test\/internal\/publish\//)
+    await expect(
+      verifyToken(new URL(pubUrl).pathname.split('/').at(-1)!, secret, 'publish', nowSeconds),
+    ).resolves.toEqual({ op: 'publish', key: marketSchemeKey, exp: nowSeconds + 600 })
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }))
+    await expect(publishObject(marketSchemeKey)).rejects.toThrow('Object storage PUBLISH failed (404)')
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await expect(unpublishObject(marketSchemeKey)).resolves.toBeUndefined()
+    const [unpubUrl] = fetchMock.mock.calls[2]
+    expect(unpubUrl).toMatch(/^https:\/\/files\.example\.test\/internal\/unpublish\//)
+    await expect(
+      verifyToken(new URL(unpubUrl).pathname.split('/').at(-1)!, secret, 'unpublish', nowSeconds),
+    ).resolves.toEqual({ op: 'unpublish', key: marketSchemeKey, exp: nowSeconds + 600 })
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }))
+    await expect(unpublishObject(marketSchemeKey)).rejects.toThrow(
+      'Object storage UNPUBLISH failed (404)',
+    )
+  })
+
+  it('builds public CDN URLs using CDN_PUBLIC_BASE_URL or default domain', () => {
+    const keyPath = 'market/themes/12345678-1234-1234-1234-123456789abc.json'
+    vi.stubEnv('CDN_PUBLIC_BASE_URL', '')
+    expect(marketFileUrl(keyPath)).toBe(`https://dl.keytao.rea.ink/${keyPath}`)
+
+    vi.stubEnv('CDN_PUBLIC_BASE_URL', 'https://cdn.example.test///')
+    expect(marketFileUrl(keyPath)).toBe(`https://cdn.example.test/${keyPath}`)
   })
 })
