@@ -9,9 +9,9 @@ const DAY = 86_400_000
 const SHANGHAI_OFFSET = 8 * 3_600_000
 const TRIAL = { durationDays: 3, dailyPredictLimit: 150, monthlyPredictLimit: 300, dailyTransformLimit: 10, monthlyTransformLimit: 20 }
 const TIERS = [
-  { tier: 'lite', name: 'Lite', monthly: 600, yearly: 4900, dailyPredictLimit: 300, monthlyPredictLimit: 6000, dailyTransformLimit: 20, monthlyTransformLimit: 300 },
-  { tier: 'pro', name: 'Pro', monthly: 1200, yearly: 9900, dailyPredictLimit: 1200, monthlyPredictLimit: 25000, dailyTransformLimit: 80, monthlyTransformLimit: 1200 },
-  { tier: 'max', name: 'Max', monthly: 2500, yearly: 19900, dailyPredictLimit: 3500, monthlyPredictLimit: 80000, dailyTransformLimit: 250, monthlyTransformLimit: 4000 },
+  { tier: 'lite', name: 'Lite', monthly: 600, yearly: 4900, dailyPredictLimit: 300, monthlyPredictLimit: 6000, dailyTransformLimit: 35, monthlyTransformLimit: 500 },
+  { tier: 'pro', name: 'Pro', monthly: 1200, yearly: 9900, dailyPredictLimit: 1200, monthlyPredictLimit: 25000, dailyTransformLimit: 130, monthlyTransformLimit: 2000 },
+  { tier: 'max', name: 'Max', monthly: 2500, yearly: 19900, dailyPredictLimit: 3500, monthlyPredictLimit: 80000, dailyTransformLimit: 400, monthlyTransformLimit: 6500 },
 ] as const
 
 const defaultPlans: Prisma.SubscriptionPlanCreateManyInput[] = [

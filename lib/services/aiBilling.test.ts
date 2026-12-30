@@ -160,7 +160,7 @@ describe.runIf(process.env.KEYTAO_TEST_BILLING_DB === '1')('subscription billing
     })
   })
 
-  it.each([['lite', 300, 300], ['pro', 1200, 1200], ['max', 3500, 4000]] as const)(
+  it.each([['lite', 300, 500], ['pro', 1200, 2000], ['max', 3500, 6500]] as const)(
     'enforces the %s daily and monthly caps, then uses bonus credits once',
     async (tier, dailyPredict, monthlyTransform) => {
       vi.useFakeTimers({ toFake: ['Date'] })
