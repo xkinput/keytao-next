@@ -143,6 +143,72 @@ export class GithubSyncService {
     return this.baseBranch;
   }
 
+  getReleaseUrl(tagName: string): string {
+    return `https://github.com/${this.owner}/${this.repo}/releases/tag/${tagName}`;
+  }
+
+  /**
+   * Collect concise commit subjects and human contributors between previousTag and headRef.
+   */
+  async getReleaseSummarySinceTag(
+    previousTag: string | null,
+    headRef?: string
+  ): Promise<{ commits: string[]; contributors: string[] }> {
+    const botOrAiRe = /\[bot\]$|^keytao-bot$|^github-actions$|^dependabot|^claude|^copilot|^cursor|^gemini/i;
+    const coAuthorRe = /^Co-authored-by:\s*(.+?)\s*<[^>]+>\s*$/i;
+    const commits: string[] = [];
+    const contributors: string[] = [];
+    const seenCommits = new Set<string>();
+    const seenContributors = new Set<string>();
+
+    const addContributor = (raw?: string | null) => {
+      const cleaned = (raw || '').trim();
+      if (!cleaned || botOrAiRe.test(cleaned)) return;
+      const key = cleaned.toLowerCase();
+      if (!seenContributors.has(key)) {
+        seenContributors.add(key);
+        contributors.push(cleaned);
+      }
+    };
+
+    const addCommitMessage = (message: string, authorName?: string | null) => {
+      addContributor(authorName);
+      const lines = message.split('\n');
+      const subject = (lines[0] || '').trim();
+      if (subject && !seenCommits.has(subject) && commits.length < 20) {
+        seenCommits.add(subject);
+        commits.push(subject);
+      }
+      for (const line of lines.slice(1)) {
+        const match = coAuthorRe.exec(line.trim());
+        if (match) addContributor(match[1]);
+      }
+    };
+
+    if (!previousTag) {
+      const latest = await this.getLatestCommitInfo();
+      addCommitMessage(latest.message, latest.author);
+      return { commits, contributors };
+    }
+
+    const head = headRef || this.baseBranch;
+    const { data } = await this.octokit.repos.compareCommitsWithBasehead({
+      owner: this.owner,
+      repo: this.repo,
+      basehead: `${previousTag}...${head}`,
+      per_page: 30,
+    });
+
+    for (const item of data.commits || []) {
+      addCommitMessage(
+        item.commit?.message || '',
+        item.commit?.author?.name || item.author?.login || ''
+      );
+    }
+
+    return { commits, contributors };
+  }
+
   /**
    * Get latest commit SHA from base branch
    */

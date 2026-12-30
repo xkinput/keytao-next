@@ -91,6 +91,7 @@ export default function SyncPage() {
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false)
   const [cancellingTaskId, setCancellingTaskId] = useState<string | null>(null)
   const [newTagName, setNewTagName] = useState('')
+  const [newTagMessage, setNewTagMessage] = useState('')
   const [isPublishingTag, setIsPublishingTag] = useState(false)
   const [tagError, setTagError] = useState<string | null>(null)
   const [tagSuccess, setTagSuccess] = useState<string | null>(null)
@@ -127,20 +128,42 @@ export default function SyncPage() {
     setTagSuccess(null)
     setIsPublishingTag(true)
     try {
+      const payload: { tagName: string; message?: string } = {
+        tagName: newTagName.trim(),
+      }
+      if (newTagMessage.trim()) {
+        payload.message = newTagMessage.trim()
+      }
       const res = await fetch('/api/admin/github/tags', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ tagName: newTagName.trim() }),
+        body: JSON.stringify(payload),
       })
       const result = await res.json()
       if (!res.ok || !result.success) {
         throw new Error(result.error || '发布失败')
       }
-      setTagSuccess(`Tag ${result.tagName} 已成功推送到 GitHub`)
+      const notify = result.notification as
+        | { sent?: boolean; status?: string; reason?: string }
+        | undefined
+      if (notify?.sent) {
+        setTagSuccess(`Tag ${result.tagName} 已推送到 GitHub，喵喵已发布群公告`)
+      } else if (notify?.status === 'skipped') {
+        setTagSuccess(
+          `Tag ${result.tagName} 已推送到 GitHub（未发送群公告：${notify.reason || '未配置'}）`
+        )
+      } else if (notify?.status === 'failed') {
+        setTagSuccess(
+          `Tag ${result.tagName} 已推送到 GitHub（群公告发送失败：${notify.reason || '未知错误'}）`
+        )
+      } else {
+        setTagSuccess(`Tag ${result.tagName} 已成功推送到 GitHub`)
+      }
       setNewTagName('')
+      setNewTagMessage('')
       mutateTag()
     } catch (err) {
       setTagError(err instanceof Error ? err.message : '发布失败')
@@ -341,11 +364,11 @@ export default function SyncPage() {
                     </div>
                   ) : null}
                 </div>
-                <div className="flex items-start gap-3">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
                   <Input
-                    className="max-w-xs"
+                    className="sm:max-w-[180px]"
                     size="sm"
-                    placeholder="v1.0.0"
+                    placeholder="v1.4.11"
                     label="新 Tag 名称"
                     value={newTagName}
                     onValueChange={(v: string) => {
@@ -357,14 +380,28 @@ export default function SyncPage() {
                     errorMessage={tagError ?? undefined}
                     description="格式: v[major].[minor].[patch]"
                   />
+                  <Input
+                    className="sm:max-w-sm"
+                    size="sm"
+                    placeholder="可选，同步附在喵喵群公告中"
+                    label="更新说明（可选）"
+                    maxLength={200}
+                    value={newTagMessage}
+                    onValueChange={(v: string) => {
+                      setNewTagMessage(v)
+                      setTagError(null)
+                      setTagSuccess(null)
+                    }}
+                    description="推送后将自动触发喵喵发群公告"
+                  />
                   <Button
                     color="primary"
-                    className="mt-6"
+                    className="sm:mt-6 shrink-0"
                     isLoading={isPublishingTag}
                     isDisabled={!newTagName.trim()}
                     onPress={handlePublishTag}
                   >
-                    发布到 GitHub
+                    发布并群公告
                   </Button>
                 </div>
                 {tagSuccess && (

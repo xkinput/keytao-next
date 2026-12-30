@@ -4,11 +4,12 @@
  */
 
 import { checkAdminPermission } from '@/lib/adminAuth';
+import { notifyBotRelease, type BotReleaseNotifyResult } from '@/lib/services/botReleaseNotify';
 import { createGithubSyncService } from '@/lib/services/githubSync';
 import { NextRequest, NextResponse } from 'next/server';
 
 export const runtime = 'nodejs';
-export const maxDuration = 10;
+export const maxDuration = 30;
 
 const MAX_TAG_MESSAGE_LENGTH = 200;
 
@@ -16,7 +17,7 @@ export async function GET() {
   try {
     const authResult = await checkAdminPermission();
     if (!authResult.authorized) {
-      return authResult.response;
+      return authResult.response ?? NextResponse.json({ error: '未授权' }, { status: 403 });
     }
 
     const githubService = createGithubSyncService();
@@ -39,10 +40,14 @@ export async function POST(request: NextRequest) {
   try {
     const authResult = await checkAdminPermission();
     if (!authResult.authorized) {
-      return authResult.response;
+      return authResult.response ?? NextResponse.json({ error: '未授权' }, { status: 403 });
     }
 
-    const { tagName, message } = await request.json() as { tagName: string; message?: string };
+    const { tagName, message, notifyGroup = true } = await request.json() as {
+      tagName: string;
+      message?: string;
+      notifyGroup?: boolean;
+    };
 
     if (!tagName || typeof tagName !== 'string') {
       return NextResponse.json(
@@ -65,15 +70,68 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (typeof notifyGroup !== 'boolean') {
+      return NextResponse.json(
+        { success: false, error: 'notifyGroup 必须为布尔值' },
+        { status: 400 }
+      );
+    }
+
+    const trimmedMessage = message?.trim() || undefined;
     const githubService = createGithubSyncService();
+
+    const [previousTag, targetSha] = await Promise.all([
+      githubService.getLatestVersionTag().catch((error) => {
+        console.warn('[Tags] Failed to fetch previous tag before push:', error);
+        return null;
+      }),
+      githubService.getLatestCommitSha(),
+    ]);
+
     await githubService.createAndPushTag(
       tagName,
-      message || `Release ${tagName}`
+      trimmedMessage || `Release ${tagName}`,
+      targetSha
     );
 
+    const releaseUrl = githubService.getReleaseUrl(tagName);
     console.log(`[Tags] Created and pushed tag: ${tagName}`);
 
-    return NextResponse.json({ success: true, tagName });
+    let notification: BotReleaseNotifyResult;
+    if (notifyGroup) {
+      let commits: string[] = [];
+      let contributors: string[] = [];
+      try {
+        const summary = await githubService.getReleaseSummarySinceTag(previousTag, targetSha);
+        commits = summary.commits;
+        contributors = summary.contributors;
+      } catch (summaryError) {
+        console.warn('[Tags] Failed to collect commits for release notification:', summaryError);
+      }
+
+      const operator = authResult.user?.nickname || authResult.user?.name || null;
+      notification = await notifyBotRelease({
+        tagName,
+        previousTag,
+        releaseUrl,
+        message: trimmedMessage,
+        commits,
+        contributors,
+        operator,
+        source: 'manual_tag',
+      });
+      if (!notification.sent) {
+        console.warn(`[Tags] Bot release notification not sent (${notification.status}): ${notification.reason || 'unknown'}`);
+      }
+    } else {
+      notification = {
+        sent: false,
+        status: 'skipped',
+        reason: '未开启群公告通知',
+      };
+    }
+
+    return NextResponse.json({ success: true, tagName, releaseUrl, notification });
   } catch (error) {
     console.error('[Tags] POST error:', error);
     const msg = error instanceof Error ? error.message : '发布 Tag 失败';
