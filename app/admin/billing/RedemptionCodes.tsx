@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, type FormEvent } from 'react'
-import { Button, Spinner, Table, TableBody, TableCell, TableColumn, TableHeader, TableRow } from '@/lib/heroui-compat'
+import { Button, Chip, Spinner, Table, TableBody, TableCell, TableColumn, TableHeader, TableRow } from '@/lib/heroui-compat'
 import { apiRequest, useAPI } from '@/lib/hooks/useSWR'
 import { dateText, formNumber, NumberField, PlanSelect, selectClass, userName } from './shared'
 
@@ -77,36 +77,68 @@ export default function RedemptionCodes() {
       )}
       {(failure || error) && <p role="alert" className="text-danger">{failure || error.message}</p>}
       {isLoading ? <Spinner label="加载兑换码…" /> : (
-        <div className="overflow-x-auto">
-          <Table aria-label="兑换码列表">
-            <TableHeader>
-              <TableColumn>兑换码</TableColumn><TableColumn>计划</TableColumn><TableColumn>天数</TableColumn>
-              <TableColumn>附加额度（联想 / 润色）</TableColumn><TableColumn>备注</TableColumn><TableColumn>状态</TableColumn>
-              <TableColumn>使用人</TableColumn><TableColumn>操作</TableColumn>
-            </TableHeader>
-            <TableBody emptyContent="暂无兑换码">
-              {(data?.codes ?? []).map(code => {
-                const status = code.usedAt ? '已兑换' : code.revokedAt ? '已作废'
-                  : code.isExpired ? '已过期' : '未使用'
-                return (
-                  <TableRow key={code.id}>
-                    <TableCell className="font-mono">{code.codePreview}</TableCell><TableCell>{code.plan?.name ?? '仅附加额度'}</TableCell>
-                    <TableCell>{code.durationDays || '—'}</TableCell><TableCell>{code.bonusPredict} / {code.bonusTransform}</TableCell>
-                    <TableCell className="max-w-48 break-all">{code.note || '—'}</TableCell><TableCell>{status}</TableCell>
-                    <TableCell>{code.usedBy ? `${userName(code.usedBy)} · #${code.usedBy.id} · ${dateText(code.usedAt)}` : '—'}</TableCell>
-                    <TableCell>{!code.usedAt && !code.revokedAt && (
+        <Table aria-label="兑换码列表">
+          <TableHeader>
+            <TableColumn>兑换码</TableColumn>
+            <TableColumn>内容</TableColumn>
+            <TableColumn>状态</TableColumn>
+            <TableColumn>使用人</TableColumn>
+            <TableColumn>备注</TableColumn>
+            <TableColumn pin="right">操作</TableColumn>
+          </TableHeader>
+          <TableBody emptyContent="暂无兑换码">
+            {(data?.codes ?? []).map(code => {
+              const status = code.usedAt
+                ? { label: '已兑换', color: 'default' as const }
+                : code.revokedAt
+                  ? { label: '已作废', color: 'danger' as const }
+                  : code.isExpired
+                    ? { label: '已过期', color: 'warning' as const }
+                    : { label: '未使用', color: 'success' as const }
+              const planLine = code.plan
+                ? `${code.plan.name}${code.durationDays ? ` · ${code.durationDays} 天` : ''}`
+                : '仅附加额度'
+              const bonusParts = [
+                code.bonusPredict ? `+${code.bonusPredict.toLocaleString('zh-CN')} 联想` : null,
+                code.bonusTransform ? `+${code.bonusTransform.toLocaleString('zh-CN')} 润色` : null,
+              ].filter(Boolean).join(' · ')
+              return (
+                <TableRow key={code.id}>
+                  <TableCell className="whitespace-nowrap font-mono text-xs">{code.codePreview}</TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    <div className="font-medium text-foreground">{planLine}</div>
+                    {bonusParts && <div className="mt-0.5 text-xs text-default-500 tabular-nums">{bonusParts}</div>}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    <Chip size="sm" variant="flat" color={status.color}>{status.label}</Chip>
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    {code.usedBy ? (
+                      <div className="min-w-0 max-w-[180px]" title={`${userName(code.usedBy)} #${code.usedBy.id}`}>
+                        <div className="truncate text-sm text-foreground">{userName(code.usedBy)}</div>
+                        <div className="mt-0.5 text-xs text-default-500 tabular-nums">#{code.usedBy.id} · {dateText(code.usedAt)}</div>
+                      </div>
+                    ) : <span className="text-default-400">—</span>}
+                  </TableCell>
+                  <TableCell>
+                    <div className="min-w-[100px] max-w-[200px] truncate text-xs text-default-600" title={code.note ?? undefined}>
+                      {code.note || '—'}
+                    </div>
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    {!code.usedAt && !code.revokedAt ? (
                       <Button size="sm" color="danger" variant="flat" isDisabled={busy} onPress={() => {
                         if (window.confirm(`作废兑换码 ${code.codePreview}？`)) {
                           void change(async () => { await apiRequest(`/api/admin/billing/codes/${code.id}`, { method: 'DELETE' }) })
                         }
                       }}>作废</Button>
-                    )}</TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableBody>
-          </Table>
-        </div>
+                    ) : <span className="text-default-400">—</span>}
+                  </TableCell>
+                </TableRow>
+              )
+            })}
+          </TableBody>
+        </Table>
       )}
     </div>
   )

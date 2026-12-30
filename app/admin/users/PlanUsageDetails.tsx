@@ -3,12 +3,31 @@
 import { useState, type FormEvent } from 'react'
 import { Button, Chip, Input, Spinner, Table, TableBody, TableCell, TableColumn, TableHeader, TableRow } from '@/lib/heroui-compat'
 import { apiRequest, useAPI } from '@/lib/hooks/useSWR'
-import { dateText, formNumber, NumberField, OrdersTable, PlanChip, PlanSelect, type Order, type Subscription } from '../billing/shared'
+import { formatExpiryInWords, type AiQuotaRemainingView } from '@/lib/services/aiQuota'
+import {
+  dateText, formNumber, NumberField, OrdersTable, PlanChip, PlanSelect, QuotaCell,
+  type Order, type Subscription,
+} from '../billing/shared'
 
 type Daily = {
   dateKey: string; predictCount: number; transformCount: number
   predictPromptTokens: number; predictCompletionTokens: number; transformPromptTokens: number; transformCompletionTokens: number
 }
+
+type UsageSummary = {
+  totalPredict: number
+  totalTransform: number
+  totalTokens: number
+  wordCommits: number
+  spaceWordCommits: number
+  tabWordCommits: number
+  aiShownCount: number
+  aiAcceptedCount: number
+  adoptionRate: number | null
+}
+
+const pct = (rate: number | null | undefined) =>
+  rate === null || rate === undefined ? '—' : `${(rate * 100).toFixed(1)}%`
 
 const QUICK_PLANS = [
   { slug: 'trial', label: '补发 3 天试用', durationDays: 3 },
@@ -37,7 +56,13 @@ export default function PlanUsageDetails({
   compact?: boolean
 }) {
   const url = `/api/admin/users/${userId}`
-  const { data, error, mutate } = useAPI<{ daily: Daily[]; subscription: Subscription; orders: Order[] }>(`${url}/usage`, { keepPreviousData: false })
+  const { data, error, mutate } = useAPI<{
+    daily: Daily[]
+    subscription: Subscription
+    quota: AiQuotaRemainingView
+    usage: UsageSummary
+    orders: Order[]
+  }>(`${url}/usage`, { keepPreviousData: false })
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
   const [message, setMessage] = useState('')
@@ -71,22 +96,60 @@ export default function PlanUsageDetails({
 
   if (error && !data) return <p role="alert">{error.message}</p>
   if (!data) return <Spinner label="加载计划与用量…" />
-  const { subscription } = data
+  const { subscription, quota, usage } = data
+  const expiry = formatExpiryInWords(subscription.expiresAt, subscription.status)
 
   return (
     <div className="space-y-5">
-      {/* Current status */}
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-default-200 bg-background/60 px-4 py-3 text-sm">
-        <PlanChip subscription={subscription} />
-        <span className="text-default-600">到期：{dateText(subscription.expiresAt)}</span>
-        <Chip size="sm" variant="flat" color={subscription.hasUsedTrial ? 'warning' : 'default'}>
-          {subscription.hasUsedTrial
-            ? `已试用过（${dateText(subscription.trialClaimedAt ?? null)}）`
-            : '尚未领取试用'}
-        </Chip>
-        <Chip size="sm" variant="flat" color="secondary">
-          单次额度：联想 剩 {subscription.bonusPredictBalance} / 已用 {subscription.bonusPredictUsed ?? 0} · 润色 剩 {subscription.bonusTransformBalance} / 已用 {subscription.bonusTransformUsed ?? 0}
-        </Chip>
+      {/* Current status + remaining quota meters */}
+      <div className="space-y-4 rounded-xl border border-default-200 bg-background/60 p-4">
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <PlanChip subscription={subscription} />
+          {expiry && <span className="text-default-600 tabular-nums">{expiry}</span>}
+          <Chip size="sm" variant="flat" color={subscription.hasUsedTrial ? 'warning' : 'default'}>
+            {subscription.hasUsedTrial
+              ? `已试用过（${dateText(subscription.trialClaimedAt ?? null)}）`
+              : '尚未领取试用'}
+          </Chip>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 border-t border-default-200/70 pt-3 sm:grid-cols-3">
+          <div>
+            <div className="mb-2 text-xs font-medium text-default-500">今天还剩</div>
+            <QuotaCell pair={quota.today} />
+          </div>
+          <div>
+            <div className="mb-2 text-xs font-medium text-default-500">{quota.period.isTrial ? '试用还剩' : '本月还剩'}</div>
+            <QuotaCell pair={quota.period} />
+          </div>
+          <div>
+            <div className="mb-2 text-xs font-medium text-default-500">额度包还剩</div>
+            <QuotaCell pair={quota.pack} />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-default-200/70 pt-3 text-xs text-default-500 tabular-nums">
+          <div>
+            AI 采用率{' '}
+            <strong className="font-semibold text-foreground">{pct(usage.adoptionRate)}</strong>
+            <span className="ml-1">({usage.aiAcceptedCount.toLocaleString('zh-CN')} / {usage.aiShownCount.toLocaleString('zh-CN')})</span>
+          </div>
+          <div>
+            累计 Token{' '}
+            <strong className="font-semibold text-foreground">{usage.totalTokens.toLocaleString('zh-CN')}</strong>
+          </div>
+          <div>
+            累计调用{' '}
+            <strong className="font-semibold text-foreground">
+              {usage.totalPredict.toLocaleString('zh-CN')} / {usage.totalTransform.toLocaleString('zh-CN')}
+            </strong>
+          </div>
+          <div>
+            输入词数{' '}
+            <strong className="font-semibold text-foreground">{usage.wordCommits.toLocaleString('zh-CN')}</strong>
+            <span className="ml-1">(空 {usage.spaceWordCommits.toLocaleString('zh-CN')} · Tab {usage.tabWordCommits.toLocaleString('zh-CN')})</span>
+          </div>
+        </div>
       </div>
 
       <Input
@@ -100,7 +163,7 @@ export default function PlanUsageDetails({
       {/* 1-Click Quick Allocation */}
       <div className="grid gap-3 md:grid-cols-2">
         <div className="space-y-2.5 rounded-xl border border-default-200 p-4">
-          <div className="text-sm font-semibold text-foreground">一键开通套餐 / 补发试用（单次生效，留后台记录）</div>
+          <div className="text-sm font-semibold text-foreground">一键开通套餐 / 补发试用</div>
           <div className="flex flex-wrap gap-2">
             {QUICK_PLANS.map(item => (
               <Button
@@ -123,7 +186,7 @@ export default function PlanUsageDetails({
         </div>
 
         <div className="space-y-2.5 rounded-xl border border-default-200 p-4">
-          <div className="text-sm font-semibold text-foreground">一键追加单次积分 / 用量包（不限到期日）</div>
+          <div className="text-sm font-semibold text-foreground">一键追加额度包</div>
           <div className="flex flex-wrap gap-2">
             {QUICK_QUOTA_PACKS.map(pack => (
               <Button
@@ -171,7 +234,7 @@ export default function PlanUsageDetails({
           className="space-y-2 rounded-xl border border-default-200 p-3"
           onSubmit={event => submit(event, form => ({
             addBonusPredict: formNumber(form, 'predict'), addBonusTransform: formNumber(form, 'transform'),
-          }), '已追加自定义单次额度')}
+          }), '已追加自定义额度包')}
         >
           <NumberField name="predict" label="自定义增加联想次数" />
           <NumberField name="transform" label="自定义增加润色次数" />
@@ -199,23 +262,30 @@ export default function PlanUsageDetails({
         <>
           <section className="space-y-2">
             <h2 className="font-semibold">近 30 天用量</h2>
-            <div className="overflow-x-auto">
-              <Table aria-label="近 30 天用量">
-                <TableHeader>
-                  <TableColumn>日期</TableColumn><TableColumn>联想次数</TableColumn><TableColumn>润色次数</TableColumn>
-                  <TableColumn>联想 Token</TableColumn><TableColumn>润色 Token</TableColumn>
-                </TableHeader>
-                <TableBody emptyContent="近 30 天无用量">
-                  {data.daily.map(day => (
-                    <TableRow key={day.dateKey}>
-                      <TableCell>{day.dateKey}</TableCell><TableCell>{day.predictCount}</TableCell><TableCell>{day.transformCount}</TableCell>
-                      <TableCell>{day.predictPromptTokens + day.predictCompletionTokens}</TableCell>
-                      <TableCell>{day.transformPromptTokens + day.transformCompletionTokens}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+            <Table aria-label="近 30 天用量" pinLast={false}>
+              <TableHeader>
+                <TableColumn>日期</TableColumn>
+                <TableColumn className="text-right">联想次数</TableColumn>
+                <TableColumn className="text-right">润色次数</TableColumn>
+                <TableColumn className="text-right">联想 Token</TableColumn>
+                <TableColumn className="text-right">润色 Token</TableColumn>
+              </TableHeader>
+              <TableBody emptyContent="近 30 天无用量">
+                {data.daily.map(day => (
+                  <TableRow key={day.dateKey}>
+                    <TableCell className="whitespace-nowrap font-mono text-xs">{day.dateKey}</TableCell>
+                    <TableCell className="whitespace-nowrap text-right tabular-nums">{day.predictCount.toLocaleString('zh-CN')}</TableCell>
+                    <TableCell className="whitespace-nowrap text-right tabular-nums">{day.transformCount.toLocaleString('zh-CN')}</TableCell>
+                    <TableCell className="whitespace-nowrap text-right tabular-nums">
+                      {(day.predictPromptTokens + day.predictCompletionTokens).toLocaleString('zh-CN')}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-right tabular-nums">
+                      {(day.transformPromptTokens + day.transformCompletionTokens).toLocaleString('zh-CN')}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           </section>
           <section className="space-y-2">
             <h2 className="font-semibold">订单历史</h2>

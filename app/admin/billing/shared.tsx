@@ -1,6 +1,7 @@
 'use client'
 
 import { Chip, Table, TableBody, TableCell, TableColumn, TableHeader, TableRow } from '@/lib/heroui-compat'
+import { formatExpiryInWords, type AiQuotaRemainingView, type QuotaMeter, type QuotaPair } from '@/lib/services/aiQuota'
 import type { ReactNode } from 'react'
 
 export const planOptions = {
@@ -27,7 +28,7 @@ export type Subscription = {
   bonusPredictUsed?: number
   bonusTransformUsed?: number
 }
-type Identity = { id: number; name: string | null; nickname: string | null; email?: string | null }
+export type Identity = { id: number; name: string | null; nickname: string | null; email?: string | null }
 export type BillingUser = Identity & {
   email: string | null
   subscription: Subscription
@@ -38,6 +39,7 @@ export type BillingUser = Identity & {
     wordCommits?: number; spaceWordCommits?: number; tabWordCommits?: number
     aiShownCount?: number; aiAcceptedCount?: number; adoptionRate?: number | null
   }
+  aiQuota: AiQuotaRemainingView
 }
 export type Order = {
   orderNo: string
@@ -81,7 +83,79 @@ export function PlanChip({ subscription }: { subscription: Subscription }) {
   return <Chip color={color} variant="flat" size="sm">{label}</Chip>
 }
 
-export const selectClass = 'rounded-md border border-default-300 bg-background px-3 py-2 text-sm'
+export function PlanStatusCell({ subscription }: { subscription: Subscription }) {
+  const expiry = formatExpiryInWords(subscription.expiresAt, subscription.status)
+  return (
+    <div className="flex flex-col items-start gap-1 whitespace-nowrap">
+      <PlanChip subscription={subscription} />
+      {expiry && <span className="text-[11.5px] leading-tight text-default-500 tabular-nums">{expiry}</span>}
+    </div>
+  )
+}
+
+export function UserIdentityCell({ user }: { user: Identity }) {
+  const primary = user.nickname || user.name || `#${user.id}`
+  const secondary = user.nickname && user.name && user.nickname !== user.name
+    ? `@${user.name} · #${user.id}`
+    : `#${user.id}`
+  const fullTitle = user.nickname && user.name && user.nickname !== user.name
+    ? `${user.nickname} (@${user.name}) #${user.id}`
+    : `${primary} (#${user.id})`
+  return (
+    <div className="min-w-0 max-w-[132px] sm:max-w-[200px]" title={fullTitle}>
+      <div className="truncate font-semibold leading-snug text-foreground">{primary}</div>
+      <div className="mt-0.5 truncate text-[11.5px] leading-tight text-default-500 tabular-nums">{secondary}</div>
+    </div>
+  )
+}
+
+function QuotaRow({ label, meter }: { label: string; meter: QuotaMeter }) {
+  if (meter.total <= 0) {
+    return (
+      <div className="grid min-w-[104px] grid-cols-[28px_auto_1fr] items-baseline gap-x-1.5 tabular-nums whitespace-nowrap">
+        <span className="text-[11.5px] text-default-500">{label}</span>
+        <span className="text-sm font-normal text-default-400">—</span>
+      </div>
+    )
+  }
+  const ratio = meter.left / meter.total
+  const pct = Math.max(0, Math.min(100, Math.round(ratio * 100)))
+  const isZero = meter.left <= 0
+  const isLow = !isZero && ratio <= 0.2
+  const numberClass = isZero
+    ? 'text-danger'
+    : isLow
+      ? 'text-warning-600 dark:text-warning'
+      : 'text-foreground'
+  const barClass = isZero
+    ? 'bg-danger'
+    : isLow
+      ? 'bg-warning'
+      : 'bg-primary'
+  return (
+    <div className="grid min-w-[104px] grid-cols-[28px_auto_1fr] items-baseline gap-x-1.5 tabular-nums whitespace-nowrap">
+      <span className="text-[11.5px] text-default-500">{label}</span>
+      <strong className={`text-[14px] font-semibold leading-tight ${numberClass}`}>
+        {meter.left.toLocaleString('zh-CN')}
+      </strong>
+      <span className="text-xs text-default-500">/ {meter.total.toLocaleString('zh-CN')}</span>
+      <div className="col-span-full mt-[3px] h-[3px] overflow-hidden rounded-full bg-default-200/80 dark:bg-default-100">
+        <div className={`h-full rounded-full ${barClass}`} style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  )
+}
+
+export function QuotaCell({ pair }: { pair: QuotaPair }) {
+  return (
+    <div className="space-y-2">
+      <QuotaRow label="联想" meter={pair.predict} />
+      <QuotaRow label="润色" meter={pair.transform} />
+    </div>
+  )
+}
+
+export const selectClass = 'h-10 rounded-md border border-default-200 bg-field px-3 text-sm text-foreground'
 
 export function PlanSelect({ allowFreeTrial = false }: { allowFreeTrial?: boolean }) {
   return (
@@ -144,78 +218,88 @@ const channelNames: Record<string, string> = {
 
 export function OrdersTable({ orders, actions }: { orders: Order[]; actions?: (order: Order) => ReactNode }) {
   return (
-    <div className="overflow-x-auto">
-      <Table aria-label="支付订单">
-        <TableHeader>
-          <TableColumn>订单号 / 类型</TableColumn>
-          <TableColumn>账户人</TableColumn>
-          <TableColumn>内容</TableColumn>
-          <TableColumn>渠道</TableColumn>
-          <TableColumn>金额</TableColumn>
-          <TableColumn>XorPay 回调状态</TableColumn>
-          <TableColumn>备注 / 留言</TableColumn>
-          <TableColumn>订单状态</TableColumn>
-          <TableColumn>时间</TableColumn>
-          {actions ? [<TableColumn key="actions">操作</TableColumn>] : []}
-        </TableHeader>
-        <TableBody emptyContent="暂无订单">
-          {orders.map(order => {
-            const st = orderStatus[order.status] ?? { label: order.status, color: 'default' as const }
-            const xp = order.xorpayStatus ? xorpayStatusLabel[order.xorpayStatus] : null
-            const isSponsor = order.purpose === 'SPONSOR'
-            const isAdminGrant = order.purpose === 'ADMIN_GRANT' || order.channel === 'ADMIN_GRANT'
-            const isTrial = order.purpose === 'TRIAL' || order.channel === 'TRIAL'
-            const displayStatus = isTrial && order.status === 'PAID'
-              ? { label: '已领取', color: 'success' as const }
-              : st
-            return (
-              <TableRow key={order.orderNo}>
-                <TableCell className="whitespace-nowrap">
-                  <div className="flex flex-col gap-1">
-                    <span className="font-mono text-xs">{order.orderNo}</span>
+    <Table aria-label="支付订单">
+      <TableHeader>
+        <TableColumn>订单</TableColumn>
+        <TableColumn>用户</TableColumn>
+        <TableColumn className="text-right">金额 / 渠道</TableColumn>
+        <TableColumn>内容 / 备注</TableColumn>
+        <TableColumn>状态</TableColumn>
+        <TableColumn>时间</TableColumn>
+        {actions ? [<TableColumn key="actions" pin="right">操作</TableColumn>] : []}
+      </TableHeader>
+      <TableBody emptyContent="暂无订单">
+        {orders.map(order => {
+          const st = orderStatus[order.status] ?? { label: order.status, color: 'default' as const }
+          const xp = order.xorpayStatus ? xorpayStatusLabel[order.xorpayStatus] : null
+          const isSponsor = order.purpose === 'SPONSOR'
+          const isAdminGrant = order.purpose === 'ADMIN_GRANT' || order.channel === 'ADMIN_GRANT'
+          const isTrial = order.purpose === 'TRIAL' || order.channel === 'TRIAL'
+          const displayStatus = isTrial && order.status === 'PAID'
+            ? { label: '已领取', color: 'success' as const }
+            : st
+          const contentTitle = isSponsor
+            ? '项目赞助'
+            : (order.plan?.name ?? (isAdminGrant ? '额度 / 订阅调整' : isTrial ? 'Trial' : '—'))
+          const noteText = order.sponsorMessage || order.payerNote || ''
+          return (
+            <TableRow key={order.orderNo}>
+              <TableCell>
+                <div className="min-w-0 max-w-[132px] sm:max-w-[200px]" title={order.orderNo}>
+                  <div className="truncate font-mono text-xs text-foreground">{order.orderNo}</div>
+                  <div className="mt-1">
                     <Chip
                       size="sm"
                       variant="flat"
                       color={isSponsor ? 'secondary' : isAdminGrant ? 'warning' : isTrial ? 'success' : 'primary'}
-                      className="w-fit h-4 text-[10px]"
+                      className="h-5 text-[11px]"
                     >
                       {isSponsor ? '项目赞助' : isAdminGrant ? '后台发放' : isTrial ? '免费体验' : 'AI 订阅'}
                     </Chip>
                   </div>
-                </TableCell>
-                <TableCell>
-                  <div className="flex flex-col">
-                    <span className="text-sm font-medium">{userName(order.user)}</span>
-                    <span className="text-xs text-default-400">ID #{order.user.id}</span>
-                  </div>
-                </TableCell>
-                <TableCell>{isSponsor ? '项目赞助' : (order.plan?.name ?? (isAdminGrant ? '额度 / 订阅调整' : isTrial ? 'Trial' : '—'))}</TableCell>
-                <TableCell className="whitespace-nowrap">{channelNames[order.channel] ?? order.channel}</TableCell>
-                <TableCell className="whitespace-nowrap font-medium">{money(order.amountFen)}</TableCell>
-                <TableCell>
-                  {order.xorpayAoid || xp ? (
-                    <div className="flex flex-col gap-1">
-                      {xp && <Chip size="sm" variant="flat" color={xp.color} className="w-fit h-5 text-[11px]">{xp.label}</Chip>}
-                      {order.xorpayAoid && <span className="font-mono text-[10px] text-default-400">{order.xorpayAoid}</span>}
+                </div>
+              </TableCell>
+              <TableCell>
+                <UserIdentityCell user={order.user} />
+              </TableCell>
+              <TableCell className="whitespace-nowrap text-right tabular-nums">
+                <div className="font-semibold text-foreground">{money(order.amountFen)}</div>
+                <div className="mt-0.5 text-xs text-default-500">{channelNames[order.channel] ?? order.channel}</div>
+              </TableCell>
+              <TableCell>
+                <div className="min-w-[140px] max-w-[260px]">
+                  <div className="truncate text-sm font-medium text-foreground" title={contentTitle}>{contentTitle}</div>
+                  {noteText && (
+                    <div className="mt-0.5 truncate text-xs text-default-500" title={noteText}>
+                      {noteText}
                     </div>
-                  ) : '—'}
-                </TableCell>
-                <TableCell className="min-w-44 max-w-60 break-words text-xs">
-                  {order.sponsorMessage || order.payerNote || '—'}
-                </TableCell>
-                <TableCell className="whitespace-nowrap">
-                  <Chip size="sm" variant="flat" color={displayStatus.color} className="whitespace-nowrap">{displayStatus.label}</Chip>
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-xs">
-                  <div>{dateText(order.createdAt)}</div>
-                  {order.paidAt && <div className="text-success">{isTrial ? '生效：' : '到账：'}{dateText(order.paidAt)}</div>}
-                </TableCell>
-                {actions ? [<TableCell key="actions">{actions(order)}</TableCell>] : []}
-              </TableRow>
-            )
-          })}
-        </TableBody>
-      </Table>
-    </div>
+                  )}
+                </div>
+              </TableCell>
+              <TableCell className="whitespace-nowrap">
+                <div className="flex flex-col items-start gap-1">
+                  <Chip size="sm" variant="flat" color={displayStatus.color}>{displayStatus.label}</Chip>
+                  {(xp || order.xorpayAoid) && (
+                    <span
+                      className="max-w-[150px] truncate font-mono text-[11px] text-default-500"
+                      title={[xp?.label, order.xorpayAoid].filter(Boolean).join(' · ')}
+                    >
+                      {xp?.label ?? order.xorpayAoid}
+                    </span>
+                  )}
+                </div>
+              </TableCell>
+              <TableCell className="whitespace-nowrap text-xs tabular-nums">
+                <div className="text-default-700">{dateText(order.createdAt)}</div>
+                {order.paidAt && (
+                  <div className="mt-0.5 text-success">{isTrial ? '生效 ' : '到账 '}{dateText(order.paidAt)}</div>
+                )}
+              </TableCell>
+              {actions ? [<TableCell key="actions" className="whitespace-nowrap">{actions(order)}</TableCell>] : []}
+            </TableRow>
+          )
+        })}
+      </TableBody>
+    </Table>
   )
 }

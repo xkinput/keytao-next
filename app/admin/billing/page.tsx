@@ -2,11 +2,16 @@
 
 import { useState } from 'react'
 import { Tabs, Tab } from '@heroui/react'
+import { IconDotsVertical } from '@tabler/icons-react'
 import {
-  Button, Card, CardBody, Chip, Input, Spinner, Table, TableBody, TableCell, TableColumn, TableHeader, TableRow,
+  Button, Card, CardBody, Chip, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Input, Spinner,
+  Table, TableBody, TableCell, TableColumn, TableHeader, TableRow,
 } from '@/lib/heroui-compat'
 import { apiRequest, useAPI } from '@/lib/hooks/useSWR'
-import { dateText, matchesUser, money, OrdersTable, PlanChip, selectClass, userName, type BillingUser, type Order } from './shared'
+import {
+  matchesUser, money, OrdersTable, PlanStatusCell, QuotaCell, selectClass, UserIdentityCell, userName,
+  type BillingUser, type Order,
+} from './shared'
 import RedemptionCodes from './RedemptionCodes'
 import PlanUsageDetails from '../users/PlanUsageDetails'
 
@@ -68,10 +73,21 @@ function UsersUsage({ onOverviewChange }: { onOverviewChange: () => Promise<unkn
   if (isLoading) return <Spinner label="加载用量…" />
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end gap-3">
-        <Input className="max-w-xs" label="搜索用户" placeholder="用户 ID、登录名、昵称、邮箱" value={query} onValueChange={setQuery} />
-        <select aria-label="按用量从高到低排序" className={selectClass} value={sort} onChange={event => setSort(event.target.value as keyof typeof sortOptions)}>
-          {Object.entries(sortOptions).map(([key, [label]]) => <option key={key} value={key}>按{label}排序↓</option>)}
+      <div className="flex flex-wrap items-center gap-2.5">
+        <Input
+          aria-label="搜索用户"
+          className="w-full max-w-xs"
+          placeholder="搜索用户"
+          value={query}
+          onValueChange={setQuery}
+        />
+        <select
+          aria-label="按用量从高到低排序"
+          className={selectClass}
+          value={sort}
+          onChange={event => setSort(event.target.value as keyof typeof sortOptions)}
+        >
+          {Object.entries(sortOptions).map(([key, [label]]) => <option key={key} value={key}>按{label}排序 ↓</option>)}
         </select>
       </div>
       {selectedUser && (
@@ -79,7 +95,7 @@ function UsersUsage({ onOverviewChange }: { onOverviewChange: () => Promise<unkn
           <CardBody className="space-y-3 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-base font-semibold">
-                快捷分配：{userName(selectedUser)} · #{selectedUser.id}
+                {userName(selectedUser)} · #{selectedUser.id}
               </div>
               <Button size="sm" variant="light" onPress={() => setSelectedUser(null)}>收起</Button>
             </div>
@@ -91,53 +107,56 @@ function UsersUsage({ onOverviewChange }: { onOverviewChange: () => Promise<unkn
           </CardBody>
         </Card>
       )}
-      <div className="overflow-x-auto">
-        <Table aria-label="用户用量明细">
-          <TableHeader>
-            <TableColumn>用户</TableColumn><TableColumn>订阅计划</TableColumn><TableColumn>到期时间</TableColumn>
-            <TableColumn>单次额度（剩 / 已用）</TableColumn>
-            <TableColumn>今日（联想 / 润色）</TableColumn><TableColumn>本月（联想 / 润色）</TableColumn>
-            <TableColumn>总计（联想 / 润色）</TableColumn><TableColumn>总输入（空格 / Tab）</TableColumn>
-            <TableColumn>AI 采用率（采用 / 展示）</TableColumn><TableColumn>累计估算 Token</TableColumn>
-            <TableColumn>操作</TableColumn>
-          </TableHeader>
-          <TableBody emptyContent="没有符合条件的用户">
-            {users.map(user => (
-              <TableRow key={user.id}>
-                <TableCell>{userName(user)} · #{user.id}</TableCell>
-                <TableCell><PlanChip subscription={user.subscription} /></TableCell>
-                <TableCell>{dateText(user.subscription.expiresAt)}</TableCell>
-                <TableCell className="whitespace-nowrap text-xs font-mono">
-                  <div>联想 {user.subscription.bonusPredictBalance} / 已用 {user.subscription.bonusPredictUsed ?? 0}</div>
-                  <div>润色 {user.subscription.bonusTransformBalance} / 已用 {user.subscription.bonusTransformUsed ?? 0}</div>
+      <Table aria-label="用户用量明细">
+        <TableHeader>
+          <TableColumn>用户</TableColumn>
+          <TableColumn>套餐</TableColumn>
+          <TableColumn>今天还剩</TableColumn>
+          <TableColumn>本月还剩</TableColumn>
+          <TableColumn>额度包还剩</TableColumn>
+          <TableColumn>累计已用</TableColumn>
+          <TableColumn pin="right" aria-label="操作"><span className="sr-only">操作</span></TableColumn>
+        </TableHeader>
+        <TableBody emptyContent="没有符合条件的用户">
+          {users.map(user => {
+            const isSelected = selectedUser?.id === user.id
+            return (
+              <TableRow key={user.id} data-selected={isSelected ? 'true' : undefined}>
+                <TableCell><UserIdentityCell user={user} /></TableCell>
+                <TableCell><PlanStatusCell subscription={user.subscription} /></TableCell>
+                <TableCell><QuotaCell pair={user.aiQuota.today} /></TableCell>
+                <TableCell><QuotaCell pair={user.aiQuota.period} /></TableCell>
+                <TableCell><QuotaCell pair={user.aiQuota.pack} /></TableCell>
+                <TableCell className="whitespace-nowrap tabular-nums">
+                  <div className="space-y-0.5 text-sm leading-snug">
+                    <div>
+                      <span className="mr-1.5 text-[11.5px] text-default-500">联想</span>
+                      <span className="font-semibold text-foreground">{user.aiUsage.totalPredict.toLocaleString('zh-CN')}</span>
+                    </div>
+                    <div>
+                      <span className="mr-1.5 text-[11.5px] text-default-500">润色</span>
+                      <span className="font-semibold text-foreground">{user.aiUsage.totalTransform.toLocaleString('zh-CN')}</span>
+                    </div>
+                    <div className="text-[11.5px] text-default-500">
+                      输入 {(user.aiUsage.wordCommits ?? 0).toLocaleString('zh-CN')} 词
+                    </div>
+                  </div>
                 </TableCell>
-                <TableCell>{user.aiUsage.todayPredict} / {user.aiUsage.todayTransform}</TableCell>
-                <TableCell>{user.aiUsage.monthPredict} / {user.aiUsage.monthTransform}</TableCell>
-                <TableCell>{user.aiUsage.totalPredict} / {user.aiUsage.totalTransform}</TableCell>
-                <TableCell className="whitespace-nowrap text-xs font-mono">
-                  <div>{(user.aiUsage.wordCommits ?? 0).toLocaleString('zh-CN')} 词</div>
-                  <div className="text-default-500">空 {user.aiUsage.spaceWordCommits ?? 0} · Tab {user.aiUsage.tabWordCommits ?? 0}</div>
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-xs font-mono">
-                  <div className="font-semibold">{pct(user.aiUsage.adoptionRate)}</div>
-                  <div className="text-default-500">{user.aiUsage.aiAcceptedCount ?? 0} / {user.aiUsage.aiShownCount ?? 0}</div>
-                </TableCell>
-                <TableCell>{user.aiUsage.totalTokens.toLocaleString('zh-CN')}</TableCell>
-                <TableCell>
+                <TableCell className="whitespace-nowrap">
                   <Button
                     size="sm"
-                    variant={selectedUser?.id === user.id ? 'solid' : 'flat'}
+                    variant={isSelected ? 'solid' : 'flat'}
                     color="primary"
                     onPress={() => setSelectedUser(current => (current?.id === user.id ? null : user))}
                   >
-                    {selectedUser?.id === user.id ? '正在分配' : '分配套餐 / 额度'}
+                    {isSelected ? '收起' : '分配'}
                   </Button>
                 </TableCell>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
+            )
+          })}
+        </TableBody>
+      </Table>
     </div>
   )
 }
@@ -165,23 +184,38 @@ function PaymentOrders({ onChange }: { onChange: () => Promise<unknown> }) {
     <>
       {failure && <p role="alert" className="mb-3 text-danger">{failure}</p>}
       <OrdersTable orders={data?.orders ?? []} actions={order => {
-        if (order.status !== 'PENDING') return '—'
+        if (order.status !== 'PENDING') return <span className="text-default-400">—</span>
         if (order.channel === 'XORPAY_WECHAT' || order.channel === 'XORPAY_ALIPAY') {
           return (
             <Button size="sm" variant="flat" color="primary" isDisabled={busy} onPress={() => action(order, 'sync')}>
-              同步 XorPay 状态
+              同步
             </Button>
           )
         }
         if (order.channel === 'MANUAL_QR') {
           return (
-            <div className="flex gap-2 whitespace-nowrap">
-              <Button size="sm" color="primary" isDisabled={busy} onPress={() => action(order, 'confirm')}>确认到账并开通</Button>
-              <Button size="sm" variant="flat" isDisabled={busy} onPress={() => action(order, 'cancel')}>取消</Button>
+            <div className="inline-flex items-center justify-end gap-1.5">
+              <div className="hidden items-center gap-1.5 sm:inline-flex">
+                <Button size="sm" color="primary" isDisabled={busy} onPress={() => action(order, 'confirm')}>确认</Button>
+                <Button size="sm" variant="flat" isDisabled={busy} onPress={() => action(order, 'cancel')}>取消</Button>
+              </div>
+              <div className="sm:hidden">
+                <Dropdown>
+                  <DropdownTrigger>
+                    <Button isIconOnly size="sm" variant="flat" isDisabled={busy} aria-label="订单操作">
+                      <IconDotsVertical aria-hidden="true" className="h-4 w-4" />
+                    </Button>
+                  </DropdownTrigger>
+                  <DropdownMenu>
+                    <DropdownItem key="confirm" onPress={() => void action(order, 'confirm')}>确认到账并开通</DropdownItem>
+                    <DropdownItem key="cancel" className="text-danger" onPress={() => void action(order, 'cancel')}>取消订单</DropdownItem>
+                  </DropdownMenu>
+                </Dropdown>
+              </div>
             </div>
           )
         }
-        return '—'
+        return <span className="text-default-400">—</span>
       }} />
     </>
   )
@@ -233,38 +267,38 @@ function AiQualityPanel({ aiQuality }: { aiQuality?: Overview['aiQuality'] }) {
           </Card>
         ))}
       </div>
-      <div className="overflow-x-auto">
-        <Table aria-label="近14天输入量与AI采用率趋势">
-          <TableHeader>
-            <TableColumn>日期</TableColumn>
-            <TableColumn>总输入词次</TableColumn>
-            <TableColumn>空格 / Tab 选词</TableColumn>
-            <TableColumn>AI 展示</TableColumn>
-            <TableColumn>AI 采用</TableColumn>
-            <TableColumn>AI 采用率</TableColumn>
-            <TableColumn>AI 贡献占比</TableColumn>
-            <TableColumn>纠错采用率</TableColumn>
-          </TableHeader>
-          <TableBody emptyContent="近14天暂无客户端上报记录">
-            {aiQuality.dailySeries.map(row => (
-              <TableRow key={row.dateKey}>
-                <TableCell className="font-mono text-xs">{row.dateKey}</TableCell>
-                <TableCell className="tabular-nums">{row.wordCommits.toLocaleString('zh-CN')}</TableCell>
-                <TableCell className="whitespace-nowrap font-mono text-xs">
-                  {row.spaceWordCommits.toLocaleString('zh-CN')} / {row.tabWordCommits.toLocaleString('zh-CN')}
-                </TableCell>
-                <TableCell className="tabular-nums">{row.aiShownCount.toLocaleString('zh-CN')}</TableCell>
-                <TableCell className="tabular-nums">{row.aiAcceptedCount.toLocaleString('zh-CN')}</TableCell>
-                <TableCell className="font-semibold tabular-nums">{pct(row.adoptionRate)}</TableCell>
-                <TableCell className="tabular-nums">{pct(row.aiContributionRate)}</TableCell>
-                <TableCell className="whitespace-nowrap font-mono text-xs">
-                  {pct(row.correctionAdoptionRate)} ({row.aiCorrectionAcceptedCount}/{row.aiCorrectionShownCount})
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
+      <Table aria-label="近14天输入量与AI采用率趋势" pinLast={false}>
+        <TableHeader>
+          <TableColumn>日期</TableColumn>
+          <TableColumn className="text-right">输入词数</TableColumn>
+          <TableColumn className="text-right">AI 展示</TableColumn>
+          <TableColumn className="text-right">AI 采用</TableColumn>
+          <TableColumn className="text-right">采用率</TableColumn>
+          <TableColumn className="text-right">贡献占比</TableColumn>
+          <TableColumn className="text-right">纠错采用率</TableColumn>
+        </TableHeader>
+        <TableBody emptyContent="近14天暂无客户端上报记录">
+          {aiQuality.dailySeries.map(row => (
+            <TableRow key={row.dateKey}>
+              <TableCell className="whitespace-nowrap font-mono text-xs">{row.dateKey}</TableCell>
+              <TableCell className="whitespace-nowrap text-right tabular-nums">
+                <div className="font-medium text-foreground">{row.wordCommits.toLocaleString('zh-CN')}</div>
+                <div className="text-[11px] text-default-500">
+                  空 {row.spaceWordCommits.toLocaleString('zh-CN')} · Tab {row.tabWordCommits.toLocaleString('zh-CN')}
+                </div>
+              </TableCell>
+              <TableCell className="whitespace-nowrap text-right tabular-nums">{row.aiShownCount.toLocaleString('zh-CN')}</TableCell>
+              <TableCell className="whitespace-nowrap text-right tabular-nums">{row.aiAcceptedCount.toLocaleString('zh-CN')}</TableCell>
+              <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums">{pct(row.adoptionRate)}</TableCell>
+              <TableCell className="whitespace-nowrap text-right tabular-nums">{pct(row.aiContributionRate)}</TableCell>
+              <TableCell className="whitespace-nowrap text-right tabular-nums">
+                <div>{pct(row.correctionAdoptionRate)}</div>
+                <div className="text-[11px] text-default-500">{row.aiCorrectionAcceptedCount} / {row.aiCorrectionShownCount}</div>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
     </div>
   )
 }
@@ -293,12 +327,14 @@ export default function BillingPage() {
         ))}
       </div>
       <Tabs defaultSelectedKey="quality">
-        <Tabs.List aria-label="AI 订阅后台">
-          <Tab id="quality">AI 准确度与采用率<Tabs.Indicator /></Tab>
-          <Tab id="usage">用户用量明细<Tabs.Indicator /></Tab>
-          <Tab id="orders">支付订单<Tabs.Indicator /></Tab>
-          <Tab id="codes">兑换码管理<Tabs.Indicator /></Tab>
-        </Tabs.List>
+        <div className="overflow-x-auto pb-0.5">
+          <Tabs.List aria-label="AI 订阅后台" className="min-w-[460px]">
+            <Tab id="quality" className="whitespace-nowrap">AI 准确度与采用率<Tabs.Indicator /></Tab>
+            <Tab id="usage" className="whitespace-nowrap">用户用量明细<Tabs.Indicator /></Tab>
+            <Tab id="orders" className="whitespace-nowrap">支付订单<Tabs.Indicator /></Tab>
+            <Tab id="codes" className="whitespace-nowrap">兑换码管理<Tabs.Indicator /></Tab>
+          </Tabs.List>
+        </div>
         <Tabs.Panel id="quality" className="pt-4"><AiQualityPanel aiQuality={data?.aiQuality} /></Tabs.Panel>
         <Tabs.Panel id="usage" className="pt-4"><UsersUsage onOverviewChange={() => mutate()} /></Tabs.Panel>
         <Tabs.Panel id="orders" className="pt-4"><PaymentOrders onChange={() => mutate()} /></Tabs.Panel>
