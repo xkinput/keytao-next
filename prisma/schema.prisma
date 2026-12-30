@@ -147,6 +147,7 @@ model User {
   marketItems MarketItem[] @relation("UserMarketItems")
   marketReports MarketReport[] @relation("UserMarketReports")
   marketDownloads MarketDownload[] @relation("UserMarketDownloads")
+  marketFiles MarketFile[] @relation("UserMarketFiles")
 
   @@map("users")
 }
@@ -807,6 +808,7 @@ model CorpusFrequency {
 enum MarketItemKind {
   theme
   keyboard
+  scheme
 }
 
 enum MarketItemStatus {
@@ -829,6 +831,8 @@ model MarketItem {
   kind          MarketItemKind
   name          String
   description   String           @default("")
+  source        String?          @db.Text
+  schemeMeta    Json?
   formatVersion Int
   content       String           @db.Text
   contentHash   String
@@ -842,6 +846,7 @@ model MarketItem {
 
   reports       MarketReport[]
   downloads     MarketDownload[]
+  file          MarketFile?
 
   @@unique([userId, kind, contentHash])
   @@index([status, kind, publishedAt(sort: Desc), id(sort: Desc)])
@@ -881,4 +886,20 @@ model MarketReport {
   @@index([itemId, handled, reporterKey])
   @@index([handled, createAt(sort: Desc)])
   @@map("market_reports")
+}
+
+model MarketFile {
+  id         String      @id
+  userId     Int?
+  user       User?       @relation("UserMarketFiles", fields: [userId], references: [id], onDelete: SetNull)
+  itemId     String?     @unique
+  item       MarketItem? @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  size       Int
+  sha256     String
+  storageKey String      @unique
+  createAt   DateTime    @default(now())
+
+  @@index([itemId, createAt])
+  @@index([userId, itemId, createAt])
+  @@map("market_files")
 }
