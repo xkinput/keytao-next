@@ -1,22 +1,25 @@
-import { verifyToken, type FileToken } from './token'
+import { isMarketKey, verifyToken, type FileToken } from './token'
 
 export interface ObjectMetadata {
   size: number
   checksums: { sha256?: ArrayBuffer }
 }
 
+export interface R2BucketBinding {
+  head(key: string): Promise<ObjectMetadata | null>
+  get(key: string): Promise<(ObjectMetadata & { body: ReadableStream<Uint8Array> }) | null>
+  put(key: string, body: ReadableStream<Uint8Array>, options: {
+    sha256: string
+    httpMetadata: { contentType: string }
+    onlyIf?: { etagDoesNotMatch: string }
+  }): Promise<ObjectMetadata | null>
+  delete(key: string): Promise<void>
+}
+
 export interface Env {
   FILES_SIGNING_SECRET: string
-  BUCKET: {
-    head(key: string): Promise<ObjectMetadata | null>
-    get(key: string): Promise<(ObjectMetadata & { body: ReadableStream<Uint8Array> }) | null>
-    put(key: string, body: ReadableStream<Uint8Array>, options: {
-      sha256: string
-      httpMetadata: { contentType: string }
-      onlyIf?: { etagDoesNotMatch: string }
-    }): Promise<ObjectMetadata | null>
-    delete(key: string): Promise<void>
-  }
+  BUCKET: R2BucketBinding
+  CDN?: R2BucketBinding
 }
 
 const routes: Record<string, { method: string; op: FileToken['op'] }> = {
@@ -24,6 +27,17 @@ const routes: Record<string, { method: string; op: FileToken['op'] }> = {
   '/d': { method: 'GET', op: 'get' },
   '/internal/head': { method: 'POST', op: 'head' },
   '/internal/delete': { method: 'POST', op: 'delete' },
+  '/internal/publish': { method: 'POST', op: 'publish' },
+  '/internal/unpublish': { method: 'POST', op: 'unpublish' },
+}
+
+function contentTypeForKey(key: string): string {
+  return key.endsWith('.json') ? 'application/json; charset=utf-8' : 'application/zip'
+}
+
+function sha256Hex(checksums: { sha256?: ArrayBuffer }): string | null {
+  if (!checksums.sha256 || checksums.sha256.byteLength !== 32) return null
+  return Array.from(new Uint8Array(checksums.sha256), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
 function contentDisposition(filename: string) {
@@ -33,8 +47,33 @@ function contentDisposition(filename: string) {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`
 }
 
+async function transferObject(key: string, from: R2BucketBinding, to: R2BucketBinding): Promise<Response> {
+  if (await to.head(key)) {
+    // Already present in destination: clean up any leftover copy in source.
+    await from.delete(key)
+    return new Response(null, { status: 204 })
+  }
+  const source = await from.get(key)
+  if (!source) return new Response('Not found', { status: 404 })
+  const sha256 = sha256Hex(source.checksums)
+  if (!sha256) {
+    await source.body.cancel().catch(() => {})
+    return new Response('Missing object checksum', { status: 502 })
+  }
+  const written = await to.put(key, source.body, {
+    sha256,
+    httpMetadata: { contentType: contentTypeForKey(key) },
+    onlyIf: { etagDoesNotMatch: '*' },
+  })
+  if (!written && !(await to.head(key))) {
+    return new Response('Object copy failed', { status: 502 })
+  }
+  await from.delete(key)
+  return new Response(null, { status: 204 })
+}
+
 async function handleRequest(request: Request, env: Env): Promise<Response> {
-  const match = /^(\/u|\/d|\/internal\/head|\/internal\/delete)\/([^/]+)$/.exec(new URL(request.url).pathname)
+  const match = /^(\/u|\/d|\/internal\/head|\/internal\/delete|\/internal\/publish|\/internal\/unpublish)\/([^/]+)$/.exec(new URL(request.url).pathname)
   if (!match || request.method !== routes[match[1]].method) return new Response('Not found', { status: 404 })
   if (!env.FILES_SIGNING_SECRET?.trim()) return new Response('Storage is not configured', { status: 503 })
   const token = await verifyToken(match[2], env.FILES_SIGNING_SECRET, routes[match[1]].op)
@@ -49,7 +88,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       if (!request.body) return new Response('Missing body', { status: 400 })
       if (await env.BUCKET.head(token.key)) return new Response('Object already exists', { status: 409 })
       const object = await env.BUCKET.put(token.key, request.body, {
-        sha256: token.sha256, httpMetadata: { contentType: 'application/zip' },
+        sha256: token.sha256, httpMetadata: { contentType: contentTypeForKey(token.key) },
         onlyIf: { etagDoesNotMatch: '*' },
       })
       if (!object) return new Response('Object already exists', { status: 409 })
@@ -59,7 +98,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       const object = await env.BUCKET.get(token.key)
       if (!object) return new Response('Not found', { status: 404 })
       return new Response(object.body, { headers: {
-        'Content-Type': 'application/zip',
+        'Content-Type': contentTypeForKey(token.key),
         'Content-Length': String(object.size),
         'Content-Disposition': contentDisposition(token.filename),
       } })
@@ -67,12 +106,25 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     case 'head': {
       const object = await env.BUCKET.head(token.key)
       if (!object) return new Response('Not found', { status: 404 })
-      if (!object.checksums.sha256) return new Response('Missing object checksum', { status: 502 })
-      const sha256 = Array.from(new Uint8Array(object.checksums.sha256), byte => byte.toString(16).padStart(2, '0')).join('')
+      const sha256 = sha256Hex(object.checksums)
+      if (!sha256) return new Response('Missing object checksum', { status: 502 })
       return Response.json({ size: object.size, sha256 })
     }
+    case 'publish': {
+      if (!env.CDN) return new Response('Storage is not configured', { status: 503 })
+      return await transferObject(token.key, env.BUCKET, env.CDN)
+    }
+    case 'unpublish': {
+      if (!env.CDN) return new Response('Storage is not configured', { status: 503 })
+      return await transferObject(token.key, env.CDN, env.BUCKET)
+    }
     case 'delete':
-      await env.BUCKET.delete(token.key)
+      if (isMarketKey(token.key)) {
+        if (!env.CDN) return new Response('Storage is not configured', { status: 503 })
+        await Promise.all([env.BUCKET.delete(token.key), env.CDN.delete(token.key)])
+      } else {
+        await env.BUCKET.delete(token.key)
+      }
       return new Response(null, { status: 204 })
   }
 }
@@ -86,6 +138,7 @@ const worker = {
       response = new Response('Storage request failed', { status: 502 })
     }
     response.headers.set('Cache-Control', 'private, no-store')
+    response.headers.set('X-Content-Type-Options', 'nosniff')
     return response
   },
 }

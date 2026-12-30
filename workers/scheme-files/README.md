@@ -1,10 +1,12 @@
 # Scheme files Worker
 
 `keytao.rea.ink` remains the API entry on Vercel with DNS-only DNS records.
-All package uploads and downloads use `files.keytao.rea.ink`, the Worker's
-custom domain. The Worker accesses the existing `keytao-scheme-packages` R2
-bucket through the `BUCKET` binding. No S3 endpoint or S3 API credentials are
-used. There are no CORS endpoints.
+All package uploads, private downloads, and internal market file transitions use
+`files.keytao.rea.ink`, the Worker's custom domain. The Worker accesses the
+private `keytao-scheme-packages` R2 bucket through the `BUCKET` binding and the
+public `keytao-public-cdn` R2 bucket through the `CDN` binding (guarded strictly
+to `market/` keys). No S3 endpoint or S3 API credentials are used. There are no
+CORS endpoints.
 
 ## Shared token contract
 
@@ -27,27 +29,47 @@ examines all 32 signature bytes without an early exit. Claims are:
 | `GET /d/<token>` | `{op:"get", key, filename, exp}` |
 | `POST /internal/head/<token>` | `{op:"head", key, exp}` |
 | `POST /internal/delete/<token>` | `{op:"delete", key, exp}` |
+| `POST /internal/publish/<token>` | `{op:"publish", key, exp}` (`market/` keys only) |
+| `POST /internal/unpublish/<token>` | `{op:"unpublish", key, exp}` (`market/` keys only) |
 
 `exp` is an integer Unix timestamp in seconds and must be strictly later than
-the current second. The API issues tokens valid for 600 seconds. Keys must
-match `^scheme-packages/\d+/[0-9a-f-]{36}\.zip$`. Upload size is a positive
-safe integer; SHA-256 is 64 lowercase hex characters. Download filenames are
-strings and are escaped for `Content-Disposition`. Tokens are bearer
-capabilities; avoid logging their URLs.
+the current second. The API issues tokens valid for 600 seconds. Keys must match
+either the legacy user package pattern `^scheme-packages/\d+/[0-9a-f-]{36}\.zip$`
+or one of the market patterns:
 
-Uploads require `Content-Length` equal to the signed size, reject a missing
-length or any `Transfer-Encoding`, and stream the original request body into
-R2 with the declared `sha256` and ZIP content type. An existing key returns
-409. In addition to the existence check, `onlyIf: {etagDoesNotMatch: "*"}`
-prevents concurrent requests from overwriting a key. Successful writes return
-201; a checksum rejected by R2 cannot produce a successful response.
+- `market/themes/<uuid>.json` (max 64 KiB)
+- `market/keyboards/<uuid>.json` (max 256 KiB)
+- `market/schemes/<uuid>.zip` (max 30 MiB)
 
-Downloads stream R2's body with ZIP content type, object length and attachment
-filename. Missing downloads or head objects return 404. Head returns JSON
-`{size, sha256}`, using the stored R2 checksum; a missing checksum fails closed.
-Delete returns 204, including when the key is absent. Invalid authorization
-returns 403; unsupported paths or methods return 404. Responses use
-`Cache-Control: private, no-store`.
+Upload size is a positive safe integer (and within the market size cap when the
+key is under `market/`); SHA-256 is 64 lowercase hex characters. Download
+filenames are strings and are escaped for `Content-Disposition`. Tokens are
+bearer capabilities; avoid logging their URLs.
+
+Uploads (`PUT /u/<token>`) write to `BUCKET`, require `Content-Length` equal to
+the signed size, reject a missing length or any `Transfer-Encoding`, and stream
+the original request body into R2 with the declared `sha256` and content type
+inferred from the key ending (`application/json; charset=utf-8` for `.json`,
+`application/zip` for `.zip`). An existing key returns 409. In addition to the
+existence check, `onlyIf: {etagDoesNotMatch: "*"}` prevents concurrent requests
+from overwriting a key. Successful writes return 201; a checksum rejected by R2
+cannot produce a successful response.
+
+Downloads (`GET /d/<token>`) stream `BUCKET`'s body with content type by ending,
+object length and attachment filename. Missing downloads or head objects return
+404. Head returns JSON `{size, sha256}` from `BUCKET`, using the stored R2
+checksum; a missing checksum fails closed.
+
+For `market/` keys, `publish` streams the object from `BUCKET` to `CDN` with its
+verified SHA-256 and content type and removes it from `BUCKET` only after `CDN`
+accepts the write; `unpublish` does the reverse. Both are idempotent (already in
+destination → cleans up any leftover in source and returns 204; absent from both
+→ 404) and never leave the object in neither bucket. `delete` returns 204
+idempotently and removes `market/` keys from both `BUCKET` and `CDN` (legacy
+keys delete from `BUCKET` only). No key outside the `market/` patterns can touch
+`CDN`. Invalid authorization returns 403; unsupported paths or methods return
+404. Responses use `Cache-Control: private, no-store` and
+`X-Content-Type-Options: nosniff`.
 
 ## Deployment
 

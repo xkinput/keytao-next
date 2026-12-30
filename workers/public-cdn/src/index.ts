@@ -47,7 +47,11 @@ const MUTABLE_MANIFEST_KEYS = new Set([
 ])
 
 const MANIFEST_CACHE_CONTROL = 'public, max-age=300, s-maxage=300, stale-while-revalidate=600'
+const MARKET_CACHE_CONTROL = 'public, max-age=3600, s-maxage=3600'
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, s-maxage=31536000, immutable'
+
+const MARKET_KEY_PATTERN =
+  /^market\/(?:(?:themes|keyboards)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json|schemes\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.zip)$/
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -92,7 +96,7 @@ export function normalizeObjectKey(pathname: string): string | null {
   ) {
     return null
   }
-  if (!key.startsWith('releases/app/') && !key.startsWith('schemes/')) {
+  if (!key.startsWith('releases/app/') && !key.startsWith('schemes/') && !MARKET_KEY_PATTERN.test(key)) {
     return null
   }
   return key
@@ -170,10 +174,13 @@ export function parseRangeHeader(value: string | null): ParsedRange {
 function buildObjectHeaders(key: string, meta: R2ObjectMeta): Headers {
   const headers = new Headers()
   const isManifest = MUTABLE_MANIFEST_KEYS.has(key)
-  headers.set('Content-Type', meta.httpMetadata?.contentType || inferContentType(key))
+  const isMarket = key.startsWith('market/')
+  headers.set('Content-Type', isMarket ? inferContentType(key) : meta.httpMetadata?.contentType || inferContentType(key))
   headers.set(
     'Cache-Control',
-    meta.httpMetadata?.cacheControl || (isManifest ? MANIFEST_CACHE_CONTROL : IMMUTABLE_CACHE_CONTROL)
+    isMarket
+      ? MARKET_CACHE_CONTROL
+      : meta.httpMetadata?.cacheControl || (isManifest ? MANIFEST_CACHE_CONTROL : IMMUTABLE_CACHE_CONTROL)
   )
   headers.set('Accept-Ranges', 'bytes')
   if (meta.httpEtag) {
@@ -192,7 +199,10 @@ function buildObjectHeaders(key: string, meta: R2ObjectMeta): Headers {
   }
   if (!isManifest && !key.toLowerCase().endsWith('.json')) {
     const basename = key.slice(key.lastIndexOf('/') + 1)
-    headers.set('Content-Disposition', meta.httpMetadata?.contentDisposition || contentDisposition(basename))
+    headers.set(
+      'Content-Disposition',
+      isMarket ? contentDisposition(basename) : meta.httpMetadata?.contentDisposition || contentDisposition(basename)
+    )
   }
   return headers
 }

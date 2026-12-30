@@ -8,3 +8,7 @@ routes = [{ pattern = "files.keytao.rea.ink", custom_domain = true }]
 [[r2_buckets]]
 binding = "BUCKET"
 bucket_name = "keytao-scheme-packages"
+
+[[r2_buckets]]
+binding = "CDN"
+bucket_name = "keytao-public-cdn"

@@ -1,0 +1,293 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import worker, { type Env, type R2BucketBinding } from './index'
+import {
+  MARKET_KEYBOARD_MAX_FILE_BYTES,
+  MARKET_SCHEME_MAX_FILE_BYTES,
+  MARKET_THEME_MAX_FILE_BYTES,
+  signToken,
+  verifyToken,
+  type FileToken,
+} from './token'
+
+const secret = 'unit-test-files-secret'
+const uuid = '12345678-1234-1234-1234-123456789abc'
+const themeKey = `market/themes/${uuid}.json`
+const keyboardKey = `market/keyboards/${uuid}.json`
+const schemeKey = `market/schemes/${uuid}.zip`
+const legacyKey = `scheme-packages/7/${uuid}.zip`
+const sha256 = 'a'.repeat(64)
+const checksum = new Uint8Array(32).fill(0xaa).buffer
+const exp = 1_794_355_800
+const now = 1_794_355_200
+
+function createMockBucket(): R2BucketBinding & {
+  head: ReturnType<typeof vi.fn>
+  get: ReturnType<typeof vi.fn>
+  put: ReturnType<typeof vi.fn>
+  delete: ReturnType<typeof vi.fn>
+} {
+  return {
+    head: vi.fn(),
+    get: vi.fn(),
+    put: vi.fn(),
+    delete: vi.fn(),
+  }
+}
+
+let bucket: ReturnType<typeof createMockBucket>
+let cdn: ReturnType<typeof createMockBucket>
+let env: Env
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-11-11T00:00:00Z'))
+  bucket = createMockBucket()
+  cdn = createMockBucket()
+  bucket.head.mockResolvedValue(null)
+  cdn.head.mockResolvedValue(null)
+  bucket.put.mockResolvedValue({ size: 2, checksums: { sha256: checksum } })
+  cdn.put.mockResolvedValue({ size: 2, checksums: { sha256: checksum } })
+  env = { FILES_SIGNING_SECRET: secret, BUCKET: bucket, CDN: cdn }
+})
+
+afterEach(() => vi.useRealTimers())
+
+describe('scheme files Worker market support', () => {
+  it('validates market key patterns and per-kind put size limits in tokens', async () => {
+    for (const [key, maxSize] of [
+      [themeKey, MARKET_THEME_MAX_FILE_BYTES],
+      [keyboardKey, MARKET_KEYBOARD_MAX_FILE_BYTES],
+      [schemeKey, MARKET_SCHEME_MAX_FILE_BYTES],
+    ] as const) {
+      const okPayload: FileToken = { op: 'put', key, size: maxSize, sha256, exp }
+      const token = await signToken(okPayload, secret)
+      expect(await verifyToken(token, secret, 'put', now)).toEqual(okPayload)
+
+      await expect(
+        signToken({ op: 'put', key, size: maxSize + 1, sha256, exp }, secret),
+      ).rejects.toThrow('Invalid file token claims')
+    }
+
+    // Disallowed keys and mismatched extensions are rejected.
+    for (const badKey of [
+      `market/themes/${uuid}.zip`,
+      `market/keyboards/${uuid}.zip`,
+      `market/schemes/${uuid}.json`,
+      `market/other/${uuid}.json`,
+      `market/themes/not-a-uuid.json`,
+      `releases/app/v1/app.dmg`,
+    ]) {
+      await expect(
+        signToken({ op: 'publish', key: badKey, exp }, secret),
+      ).rejects.toThrow('Invalid file token claims')
+    }
+
+    // publish and unpublish are strictly rejected for legacy scheme-packages keys.
+    await expect(signToken({ op: 'publish', key: legacyKey, exp }, secret)).rejects.toThrow(
+      'Invalid file token claims',
+    )
+    await expect(signToken({ op: 'unpublish', key: legacyKey, exp }, secret)).rejects.toThrow(
+      'Invalid file token claims',
+    )
+  })
+
+  it('uploads market JSON to BUCKET with application/json content type and market ZIP with application/zip', async () => {
+    const jsonToken = await signToken({ op: 'put', key: themeKey, size: 2, sha256, exp }, secret)
+    const jsonReq = new Request(`https://files.keytao.rea.ink/u/${jsonToken}`, {
+      method: 'PUT',
+      body: '{}',
+      headers: { 'Content-Length': '2' },
+    })
+    const jsonRes = await worker.fetch(jsonReq, env)
+    expect(jsonRes.status).toBe(201)
+    expect(bucket.put).toHaveBeenCalledWith(themeKey, jsonReq.body, {
+      sha256,
+      httpMetadata: { contentType: 'application/json; charset=utf-8' },
+      onlyIf: { etagDoesNotMatch: '*' },
+    })
+    expect(cdn.put).not.toHaveBeenCalled()
+
+    const zipToken = await signToken({ op: 'put', key: schemeKey, size: 3, sha256, exp }, secret)
+    const zipReq = new Request(`https://files.keytao.rea.ink/u/${zipToken}`, {
+      method: 'PUT',
+      body: 'zip',
+      headers: { 'Content-Length': '3' },
+    })
+    const zipRes = await worker.fetch(zipReq, env)
+    expect(zipRes.status).toBe(201)
+    expect(bucket.put).toHaveBeenCalledWith(schemeKey, zipReq.body, {
+      sha256,
+      httpMetadata: { contentType: 'application/zip' },
+      onlyIf: { etagDoesNotMatch: '*' },
+    })
+  })
+
+  it('publish streams body from BUCKET to CDN with sha256 and deletes from BUCKET only after CDN accepts', async () => {
+    const stream = new Response('zip-payload').body!
+    const callOrder: string[] = []
+    bucket.get.mockResolvedValue({ size: 11, checksums: { sha256: checksum }, body: stream })
+    cdn.put.mockImplementation(async () => {
+      callOrder.push('cdn.put')
+      return { size: 11, checksums: { sha256: checksum } }
+    })
+    bucket.delete.mockImplementation(async () => {
+      callOrder.push('bucket.delete')
+    })
+
+    const token = await signToken({ op: 'publish', key: schemeKey, exp }, secret)
+    const res = await worker.fetch(
+      new Request(`https://files.keytao.rea.ink/internal/publish/${token}`, { method: 'POST' }),
+      env,
+    )
+    expect(res.status).toBe(204)
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store')
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    // Verifies streaming: exact ReadableStream instance forwarded to CDN.put.
+    expect(cdn.put).toHaveBeenCalledWith(schemeKey, stream, {
+      sha256,
+      httpMetadata: { contentType: 'application/zip' },
+      onlyIf: { etagDoesNotMatch: '*' },
+    })
+    expect(callOrder).toEqual(['cdn.put', 'bucket.delete'])
+  })
+
+  it('publish does not delete from BUCKET when CDN write fails', async () => {
+    bucket.get.mockResolvedValue({
+      size: 2,
+      checksums: { sha256: checksum },
+      body: new Response('{}').body!,
+    })
+    cdn.put.mockRejectedValue(new Error('R2 checksum mismatch'))
+
+    const token = await signToken({ op: 'publish', key: themeKey, exp }, secret)
+    const res = await worker.fetch(
+      new Request(`https://files.keytao.rea.ink/internal/publish/${token}`, { method: 'POST' }),
+      env,
+    )
+    expect(res.status).toBe(502)
+    expect(bucket.delete).not.toHaveBeenCalled()
+  })
+
+  it('publish is idempotent when already in CDN and returns 404 when absent from both', async () => {
+    const token = await signToken({ op: 'publish', key: keyboardKey, exp }, secret)
+    const req = () =>
+      new Request(`https://files.keytao.rea.ink/internal/publish/${token}`, { method: 'POST' })
+
+    // Absent from both -> 404
+    bucket.get.mockResolvedValue(null)
+    cdn.head.mockResolvedValue(null)
+    expect((await worker.fetch(req(), env)).status).toBe(404)
+
+    // Already in CDN -> cleans up any leftover in BUCKET and returns 204
+    cdn.head.mockResolvedValue({ size: 2, checksums: { sha256: checksum } })
+    const res = await worker.fetch(req(), env)
+    expect(res.status).toBe(204)
+    expect(cdn.put).not.toHaveBeenCalled()
+    expect(bucket.delete).toHaveBeenCalledWith(keyboardKey)
+  })
+
+  it('unpublish streams from CDN to BUCKET and removes from CDN only after acceptance', async () => {
+    const stream = new Response('zip').body!
+    const callOrder: string[] = []
+    cdn.get.mockResolvedValue({ size: 3, checksums: { sha256: checksum }, body: stream })
+    bucket.put.mockImplementation(async () => {
+      callOrder.push('bucket.put')
+      return { size: 3, checksums: { sha256: checksum } }
+    })
+    cdn.delete.mockImplementation(async () => {
+      callOrder.push('cdn.delete')
+    })
+
+    const token = await signToken({ op: 'unpublish', key: schemeKey, exp }, secret)
+    const res = await worker.fetch(
+      new Request(`https://files.keytao.rea.ink/internal/unpublish/${token}`, { method: 'POST' }),
+      env,
+    )
+    expect(res.status).toBe(204)
+    expect(bucket.put).toHaveBeenCalledWith(schemeKey, stream, {
+      sha256,
+      httpMetadata: { contentType: 'application/zip' },
+      onlyIf: { etagDoesNotMatch: '*' },
+    })
+    expect(callOrder).toEqual(['bucket.put', 'cdn.delete'])
+
+    // Idempotent when already in BUCKET
+    bucket.head.mockResolvedValue({ size: 3, checksums: { sha256: checksum } })
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://files.keytao.rea.ink/internal/unpublish/${token}`, { method: 'POST' }),
+          env,
+        )
+      ).status,
+    ).toBe(204)
+    expect(cdn.delete).toHaveBeenCalledTimes(2)
+
+    // Absent from both -> 404
+    bucket.head.mockResolvedValue(null)
+    cdn.get.mockResolvedValue(null)
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://files.keytao.rea.ink/internal/unpublish/${token}`, { method: 'POST' }),
+          env,
+        )
+      ).status,
+    ).toBe(404)
+  })
+
+  it('delete removes market keys from both buckets, while legacy keys only touch BUCKET', async () => {
+    const marketToken = await signToken({ op: 'delete', key: schemeKey, exp }, secret)
+    const res1 = await worker.fetch(
+      new Request(`https://files.keytao.rea.ink/internal/delete/${marketToken}`, { method: 'POST' }),
+      env,
+    )
+    expect(res1.status).toBe(204)
+    expect(bucket.delete).toHaveBeenCalledWith(schemeKey)
+    expect(cdn.delete).toHaveBeenCalledWith(schemeKey)
+
+    vi.clearAllMocks()
+    const legacyToken = await signToken({ op: 'delete', key: legacyKey, exp }, secret)
+    const res2 = await worker.fetch(
+      new Request(`https://files.keytao.rea.ink/internal/delete/${legacyToken}`, { method: 'POST' }),
+      env,
+    )
+    expect(res2.status).toBe(204)
+    expect(bucket.delete).toHaveBeenCalledWith(legacyKey)
+    expect(cdn.delete).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 503 when CDN binding is missing on market CDN operations', async () => {
+    const envWithoutCdn: Env = { FILES_SIGNING_SECRET: secret, BUCKET: bucket }
+    const pubToken = await signToken({ op: 'publish', key: themeKey, exp }, secret)
+    const unpubToken = await signToken({ op: 'unpublish', key: themeKey, exp }, secret)
+    const delToken = await signToken({ op: 'delete', key: themeKey, exp }, secret)
+
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://files.keytao.rea.ink/internal/publish/${pubToken}`, { method: 'POST' }),
+          envWithoutCdn,
+        )
+      ).status,
+    ).toBe(503)
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://files.keytao.rea.ink/internal/unpublish/${unpubToken}`, {
+            method: 'POST',
+          }),
+          envWithoutCdn,
+        )
+      ).status,
+    ).toBe(503)
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://files.keytao.rea.ink/internal/delete/${delToken}`, { method: 'POST' }),
+          envWithoutCdn,
+        )
+      ).status,
+    ).toBe(503)
+  })
+})
