@@ -1,6 +1,6 @@
 # Scheme files Worker
 
-`keytao.rea.ink` remains the API entry on Vercel with DNS-only DNS records.
+`keytao.rea.ink` runs `keytao-next` on ECS behind Caddy with DNS-only DNS records.
 All package uploads, private downloads, and internal market file transitions use
 `files.keytao.rea.ink`, the Worker's custom domain. The Worker accesses the
 private `keytao-scheme-packages` R2 bucket through the `BUCKET` binding and the
@@ -10,8 +10,8 @@ CORS endpoints.
 
 ## Shared token contract
 
-The shared implementation is `src/token.ts`. Vercel uses its payload encoder
-and Node `createHmac`; the Worker uses WebCrypto HMAC-SHA256. A token is:
+The shared implementation is `src/token.ts`. The `keytao-next` server uses its
+payload encoder and Node `createHmac`; the Worker uses WebCrypto HMAC-SHA256. A token is:
 
 ```text
 base64url(UTF8(JSON.stringify(claims))).lowercaseHex(HMAC-SHA256(secret, encodedPayload))
@@ -50,15 +50,16 @@ Uploads (`PUT /u/<token>`) write to `BUCKET`, require `Content-Length` equal to
 the signed size, reject a missing length or any `Transfer-Encoding`, and stream
 the original request body into R2 with the declared `sha256` and content type
 inferred from the key ending (`application/json; charset=utf-8` for `.json`,
-`application/zip` for `.zip`). An existing key returns 409. In addition to the
+`application/zip` for `.zip`). An existing key in `BUCKET` (or in `CDN` for
+`market/` keys) returns 409. In addition to the
 existence check, `onlyIf: {etagDoesNotMatch: "*"}` prevents concurrent requests
 from overwriting a key. Successful writes return 201; a checksum rejected by R2
 cannot produce a successful response.
 
 Downloads (`GET /d/<token>`) stream `BUCKET`'s body with content type by ending,
 object length and attachment filename. Missing downloads or head objects return
-404. Head returns JSON `{size, sha256}` from `BUCKET`, using the stored R2
-checksum; a missing checksum fails closed.
+404. Head returns JSON `{size, sha256}` from `BUCKET` (falling back to `CDN`
+for `market/` keys), using the stored R2 checksum; a missing checksum fails closed.
 
 For `market/` keys, `publish` streams the object from `BUCKET` to `CDN` with its
 verified SHA-256 and content type and removes it from `BUCKET` only after `CDN`
@@ -84,9 +85,14 @@ wrangler secret put FILES_SIGNING_SECRET
 
 The secret command prompts for the value; do not put it in command arguments.
 The Worker returns 503 between the initial deployment and setting the secret.
-Set Vercel's `FILES_SIGNING_SECRET` to exactly the same value and
-`FILES_BASE_URL=https://files.keytao.rea.ink` (the default), then redeploy the
-Vercel application. Keep `keytao.rea.ink` on Vercel/DNS-only; the custom-domain
+`FILES_SIGNING_SECRET` lives in two places and must match identically:
+1. The Cloudflare Worker (`wrangler secret put FILES_SIGNING_SECRET` on `keytao-scheme-files`).
+2. The ECS server environment file `/opt/keytao/deploy/.env.app` (with optional
+   `FILES_BASE_URL=https://files.keytao.rea.ink` and
+   `CDN_PUBLIC_BASE_URL=https://dl.keytao.rea.ink`), then recreate `keytao-next`
+   via `/opt/keytao/deploy/update.sh`.
+
+Keep `keytao.rea.ink` DNS-only (Grey Cloud) pointing at ECS; the custom-domain
 route in `wrangler.toml` configures only `files.keytao.rea.ink`. Neither the
 R2 public endpoint nor S3 credentials are needed.
 

@@ -20,6 +20,7 @@ Keep `rea.ink` on Cloudflare:
 1. Provision Docker + 2 GiB swap on the new Linux host.
 2. Copy `deploy/` (or clone repo) into `/opt/keytao/deploy`.
 3. Create `.env` (from `.env.example`) and `.env.app` (application secrets without `DATABASE_URL`).
+   - For market CDN files and scheme packages, set `FILES_SIGNING_SECRET` in ECS `/opt/keytao/deploy/.env.app` to the same value configured via `wrangler secret put FILES_SIGNING_SECRET` on the Cloudflare `keytao-scheme-files` Worker (optional overrides: `FILES_BASE_URL`, `CDN_PUBLIC_BASE_URL`). Never commit real values.
 4. Start PostgreSQL and restore the latest dump from `./backups/`:
    ```bash
    docker compose up -d postgres pg-backup
