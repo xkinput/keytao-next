@@ -897,9 +897,10 @@ model MarketFile {
   size       Int
   sha256     String
   storageKey String      @unique
-  createAt   DateTime    @default(now())
+  inPublic   Boolean     @default(false)
+  createAt   DateTime    @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')"))
 
-  @@index([itemId, createAt])
+  @@index([itemId, inPublic, createAt])
   @@index([userId, itemId, createAt])
   @@map("market_files")
 }

@@ -13,7 +13,8 @@ CREATE TABLE "market_files" (
     "size" INTEGER NOT NULL,
     "sha256" TEXT NOT NULL,
     "storageKey" TEXT NOT NULL,
-    "createAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "inPublic" BOOLEAN NOT NULL DEFAULT false,
+    "createAt" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
 
     CONSTRAINT "market_files_pkey" PRIMARY KEY ("id")
 );
@@ -25,7 +26,7 @@ CREATE UNIQUE INDEX "market_files_itemId_key" ON "market_files"("itemId");
 CREATE UNIQUE INDEX "market_files_storageKey_key" ON "market_files"("storageKey");
 
 -- CreateIndex
-CREATE INDEX "market_files_itemId_createAt_idx" ON "market_files"("itemId", "createAt");
+CREATE INDEX "market_files_itemId_inPublic_createAt_idx" ON "market_files"("itemId", "inPublic", "createAt");
 
 -- CreateIndex
 CREATE INDEX "market_files_userId_itemId_createAt_idx" ON "market_files"("userId", "itemId", "createAt");
