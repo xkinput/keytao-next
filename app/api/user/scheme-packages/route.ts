@@ -10,9 +10,10 @@ import {
   type CloudPackageKind,
 } from '@/lib/cloudLimits'
 import { readLimitedJson } from '@/lib/limitedJsonBody'
-import { deleteObject, presignPut } from '@/lib/objectStorage'
+import { presignPut } from '@/lib/objectStorage'
 import {
   cloudLimitErrorMessage,
+  enqueueStorageDeletions,
   isJsonObject,
   lockSchemePackages,
   MAX_PENDING_PACKAGES,
@@ -21,6 +22,8 @@ import {
   schemePackageSelect,
   schemeSyncError,
   schemeSyncSession,
+  sweepDueStorageDeletions,
+  uploadWindowEnd,
 } from '@/lib/schemeSync'
 
 function parseQueryKind(request: NextRequest): CloudPackageKind | null {
@@ -80,20 +83,29 @@ export async function POST(request: NextRequest) {
     const trimmedKey = schemeKey.trim()
     const trimmedName = name.trim()
 
-    return await prisma.$transaction(async tx => {
+    const resultResponse = await prisma.$transaction(async tx => {
       await lockSchemePackages(tx, session.id)
       const expiredWhere = {
         userId: session.id,
         status: 'PENDING' as const,
         createAt: { lt: new Date(Date.now() - PACKAGE_UPLOAD_RETENTION_MS) },
       }
-      const expired = await tx.schemePackage.findMany({ where: expiredWhere, select: { storageKey: true } })
-      const cleanup = await Promise.allSettled(expired.map(record => deleteObject(record.storageKey)))
-      const failed = cleanup.find(result => result.status === 'rejected')
-      if (failed?.status === 'rejected') throw failed.reason
-      await tx.schemePackage.deleteMany({
+      const expired = await tx.schemePackage.findMany({
         where: expiredWhere,
+        select: { id: true, storageKey: true, createAt: true },
       })
+      if (expired.length > 0) {
+        await enqueueStorageDeletions(
+          tx,
+          expired.map(record => ({
+            storageKey: record.storageKey,
+            deleteAfter: uploadWindowEnd(record.createAt),
+          })),
+        )
+        await tx.schemePackage.deleteMany({
+          where: { id: { in: expired.map(record => record.id) } },
+        })
+      }
 
       const [pending, readyRows, { limits }] = await Promise.all([
         tx.schemePackage.count({ where: { userId: session.id, status: 'PENDING' } }),
@@ -152,6 +164,9 @@ export async function POST(request: NextRequest) {
         { status: 201, headers: NO_STORE_HEADERS },
       )
     }, { timeout: 15_000 })
+
+    await sweepDueStorageDeletions().catch(() => undefined)
+    return resultResponse
   } catch (error) {
     return schemeSyncError(error)
   }

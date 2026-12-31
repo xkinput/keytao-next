@@ -1,13 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { deleteObject, presignGet } from '@/lib/objectStorage'
+import { presignGet } from '@/lib/objectStorage'
 import {
+  enqueueStorageDeletions,
   lockSchemePackages,
   NO_STORE_HEADERS,
-  PACKAGE_UPLOAD_RETENTION_MS,
   parseSchemePackageId,
   schemeSyncError,
   schemeSyncSession,
+  sweepDueStorageDeletions,
+  uploadWindowEnd,
 } from '@/lib/schemeSync'
 
 export async function GET(
@@ -42,20 +44,31 @@ export async function DELETE(
     const id = parseSchemePackageId((await params).id)
     if (id === null) return NextResponse.json({ error: '方案包不存在' }, { status: 404, headers: NO_STORE_HEADERS })
 
-    return await prisma.$transaction(async tx => {
+    const outcome = await prisma.$transaction(async tx => {
       await lockSchemePackages(tx, session.id)
       const record = await tx.schemePackage.findUnique({ where: { id } })
       if (!record || record.userId !== session.id) {
-        return NextResponse.json({ error: '方案包不存在' }, { status: 404, headers: NO_STORE_HEADERS })
+        return {
+          response: NextResponse.json({ error: '方案包不存在' }, { status: 404, headers: NO_STORE_HEADERS }),
+          shouldSweep: false,
+        }
       }
-      // READY packages also retain a reusable PUT URL until the upload window expires.
-      if (record.createAt.getTime() >= Date.now() - PACKAGE_UPLOAD_RETENTION_MS) {
-        return NextResponse.json({ error: '上传保护期尚未结束，请稍后再删除方案包' }, { status: 409, headers: NO_STORE_HEADERS })
-      }
-      await deleteObject(record.storageKey)
+      await enqueueStorageDeletions(tx, [{
+        storageKey: record.storageKey,
+        deleteAfter: uploadWindowEnd(record.createAt),
+      }])
       await tx.schemePackage.delete({ where: { id } })
-      return NextResponse.json({ success: true }, { headers: NO_STORE_HEADERS })
+      return {
+        response: NextResponse.json({ success: true }, { headers: NO_STORE_HEADERS }),
+        shouldSweep: true,
+      }
     }, { timeout: 15_000 })
+
+    if (outcome.shouldSweep) {
+      await sweepDueStorageDeletions().catch(() => undefined)
+    }
+
+    return outcome.response
   } catch (error) {
     return schemeSyncError(error, 502)
   }

@@ -18,8 +18,19 @@ CREATE TABLE "user_input_memories" (
     CONSTRAINT "user_input_memories_pkey" PRIMARY KEY ("userId")
 );
 
+-- CreateTable
+CREATE TABLE "storage_deletions" (
+    "storageKey" TEXT NOT NULL,
+    "deleteAfter" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "storage_deletions_pkey" PRIMARY KEY ("storageKey")
+);
+
 -- CreateIndex
 CREATE INDEX "scheme_packages_userId_kind_status_idx" ON "scheme_packages"("userId", "kind", "status");
+
+-- CreateIndex
+CREATE INDEX "storage_deletions_deleteAfter_idx" ON "storage_deletions"("deleteAfter");
 
 -- AddForeignKey
 ALTER TABLE "user_input_memories"

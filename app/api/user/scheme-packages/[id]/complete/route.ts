@@ -6,15 +6,18 @@ import {
   packageLimitForKind,
 } from '@/lib/cloudLimits'
 import { InvalidJsonBodyError, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
-import { deleteObject, headObject } from '@/lib/objectStorage'
+import { headObject } from '@/lib/objectStorage'
 import {
   cloudLimitErrorMessage,
+  enqueueStorageDeletions,
   isJsonObject,
   lockSchemePackages,
   NO_STORE_HEADERS,
   parseSchemePackageId,
   schemeSyncError,
   schemeSyncSession,
+  sweepDueStorageDeletions,
+  uploadWindowEnd,
 } from '@/lib/schemeSync'
 
 const MAX_COMPLETE_BODY_BYTES = 4 * 1024
@@ -100,24 +103,33 @@ export async function POST(
       if (!record || record.userId !== session.id) {
         return {
           response: NextResponse.json({ error: '方案包不存在' }, { status: 404, headers: NO_STORE_HEADERS }),
-          replacedStorageKeys: [] as string[],
+          shouldSweep: false,
         }
       }
       if (record.status === 'READY') {
         return {
           response: NextResponse.json({ id, status: 'READY' }, { headers: NO_STORE_HEADERS }),
-          replacedStorageKeys: [] as string[],
+          shouldSweep: false,
         }
       }
+
+      const discardPending = async () => {
+        await enqueueStorageDeletions(tx, [{
+          storageKey: record.storageKey,
+          deleteAfter: uploadWindowEnd(record.createAt),
+        }])
+        await tx.schemePackage.delete({ where: { id } })
+      }
+
       const object = await headObject(record.storageKey)
       if (!object || object.size !== record.size || object.sha256 !== record.sha256) {
-        if (object) await deleteObject(record.storageKey)
+        await discardPending()
         return {
           response: NextResponse.json(
             { error: '方案包大小或校验和不匹配，请重新上传' },
             { status: 400, headers: NO_STORE_HEADERS },
           ),
-          replacedStorageKeys: [] as string[],
+          shouldSweep: true,
         }
       }
 
@@ -125,7 +137,7 @@ export async function POST(
       const [readyRows, { limits }] = await Promise.all([
         tx.schemePackage.findMany({
           where: { userId: session.id, kind, status: 'READY' },
-          select: { id: true, schemeKey: true, storageKey: true },
+          select: { id: true, schemeKey: true, storageKey: true, createAt: true },
           orderBy: [{ createAt: 'desc' }, { id: 'desc' }],
         }),
         getUserCloudLimits(session.id, tx),
@@ -140,66 +152,77 @@ export async function POST(
         const currentId = existingForKey[0]?.id ?? null
         const expectedReplaces = replaces === undefined ? null : replaces
         if (currentId !== expectedReplaces) {
+          await discardPending()
           return {
             response: NextResponse.json(
               { error: '云端已有更新版本，请先刷新后再试', currentId },
               { status: 409, headers: NO_STORE_HEADERS },
             ),
-            replacedStorageKeys: [] as string[],
+            shouldSweep: true,
           }
         }
         if (currentId === null && used >= limit) {
+          await discardPending()
           return {
             response: NextResponse.json(
               { error: cloudLimitErrorMessage(kind, limit), code: 'cloud_limit', kind, used, limit },
               { status: 403, headers: NO_STORE_HEADERS },
             ),
-            replacedStorageKeys: [] as string[],
+            shouldSweep: true,
           }
         }
 
         await tx.schemePackage.update({ where: { id }, data: { status: 'READY' } })
         if (existingForKey.length > 0) {
+          await enqueueStorageDeletions(
+            tx,
+            existingForKey.map(row => ({
+              storageKey: row.storageKey,
+              deleteAfter: uploadWindowEnd(row.createAt),
+            })),
+          )
           await tx.schemePackage.deleteMany({
             where: { id: { in: existingForKey.map(row => row.id) } },
           })
         }
         return {
           response: NextResponse.json({ id, status: 'READY' }, { headers: NO_STORE_HEADERS }),
-          replacedStorageKeys: existingForKey.map(row => row.storageKey),
+          shouldSweep: true,
         }
       }
 
       if (!distinctKeys.has(record.schemeKey) && used >= limit) {
+        await discardPending()
         return {
           response: NextResponse.json(
             { error: cloudLimitErrorMessage('scheme', limit), code: 'cloud_limit', kind: 'scheme', used, limit },
             { status: 403, headers: NO_STORE_HEADERS },
           ),
-          replacedStorageKeys: [] as string[],
+          shouldSweep: true,
         }
       }
 
       const maxVersions = maxStoredSchemeVersions(limit, used)
       if (readyRows.length >= maxVersions) {
+        await discardPending()
         return {
           response: NextResponse.json(
             { error: `每个用户当前最多保存 ${maxVersions} 个方案历史版本` },
             { status: 400, headers: NO_STORE_HEADERS },
           ),
-          replacedStorageKeys: [] as string[],
+          shouldSweep: true,
         }
       }
 
       await tx.schemePackage.update({ where: { id }, data: { status: 'READY' } })
       return {
         response: NextResponse.json({ id, status: 'READY' }, { headers: NO_STORE_HEADERS }),
-        replacedStorageKeys: [] as string[],
+        shouldSweep: true,
       }
     }, { timeout: 25_000 })
 
-    if (outcome.replacedStorageKeys.length > 0) {
-      await Promise.allSettled(outcome.replacedStorageKeys.map(storageKey => deleteObject(storageKey)))
+    if (outcome.shouldSweep) {
+      await sweepDueStorageDeletions().catch(() => undefined)
     }
 
     return outcome.response

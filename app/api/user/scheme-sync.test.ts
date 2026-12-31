@@ -17,6 +17,10 @@ const mocks = vi.hoisted(() => ({
     count: vi.fn(), create: vi.fn(), update: vi.fn(),
     delete: vi.fn(), deleteMany: vi.fn(),
   },
+  storageDeletions: {
+    createMany: vi.fn(),
+    deleteMany: vi.fn(),
+  },
   queryRaw: vi.fn(),
   transaction: vi.fn(),
 }))
@@ -39,6 +43,7 @@ vi.mock('@/lib/prisma', () => ({
     schemeProfile: mocks.profile,
     userSubscription: mocks.subscription,
     schemePackage: mocks.packages,
+    storageDeletion: mocks.storageDeletions,
     $queryRaw: mocks.queryRaw,
     $transaction: mocks.transaction,
   },
@@ -125,13 +130,20 @@ beforeEach(() => {
   mocks.packages.update.mockResolvedValue({ ...pendingPackage, status: 'READY' })
   mocks.packages.delete.mockResolvedValue(pendingPackage)
   mocks.packages.deleteMany.mockResolvedValue({ count: 0 })
-  mocks.queryRaw.mockResolvedValue([{ id: USER_ID }])
+  mocks.storageDeletions.createMany.mockResolvedValue({ count: 0 })
+  mocks.storageDeletions.deleteMany.mockResolvedValue({ count: 0 })
+  mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+    const sql = strings.join(' ')
+    if (sql.includes('FROM "users"')) return [{ id: USER_ID }]
+    return []
+  })
   mocks.transaction.mockImplementation(async (operation: unknown) => {
     if (typeof operation === 'function') {
       return operation({
         schemeProfile: mocks.profile,
         userSubscription: mocks.subscription,
         schemePackage: mocks.packages,
+        storageDeletion: mocks.storageDeletions,
         $queryRaw: mocks.queryRaw,
       })
     }
@@ -336,25 +348,13 @@ describe('scheme package metadata', () => {
     expect(mocks.presignPut).not.toHaveBeenCalled()
   })
 
-  it('drops stale PENDING metadata before counting quotas under a per-user lock', async () => {
-    const { POST } = await import('./scheme-packages/route')
-    const res = await POST(request('POST', packageMetadata))
-    expect(res.status).toBe(201)
-    expect(mocks.transaction).toHaveBeenCalled()
-    expect(mocks.queryRaw).toHaveBeenCalled()
-    expect(mocks.packages.deleteMany).toHaveBeenCalledWith({ where: {
-      userId: USER_ID, status: 'PENDING', createAt: { lt: expect.any(Date) },
-    } })
-    const cutoff = mocks.packages.deleteMany.mock.calls[0][0].where.createAt.lt
-    expect(cutoff).toEqual(new Date('2026-11-11T00:50:00Z'))
-    expect(mocks.packages.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(mocks.packages.count.mock.invocationCallOrder[0])
-  })
-
-  it('deletes expired uploads before dropping their metadata', async () => {
+  it('moves stale PENDING metadata to storage_deletions before counting quotas under a per-user lock', async () => {
+    const expiredAt = new Date('2026-11-11T00:49:59.999Z')
+    const expiredOther = new Date('2026-11-11T00:49:00Z')
     const records = [
-      { storageKey: pendingPackage.storageKey, createAt: new Date('2026-11-11T00:49:59.999Z') },
-      { storageKey: 'scheme-packages/7/another.zip', createAt: new Date('2026-11-11T00:49:00Z') },
-      { storageKey: 'scheme-packages/7/at-cutoff.zip', createAt: new Date('2026-11-11T00:50:00Z') },
+      { id: 101, storageKey: pendingPackage.storageKey, createAt: expiredAt },
+      { id: 102, storageKey: 'scheme-packages/7/another.zip', createAt: expiredOther },
+      { id: 103, storageKey: 'scheme-packages/7/at-cutoff.zip', createAt: new Date('2026-11-11T00:50:00Z') },
       pendingPackage,
     ]
     mocks.packages.findMany.mockImplementation(async ({ where }) =>
@@ -364,28 +364,39 @@ describe('scheme package metadata', () => {
     const { POST } = await import('./scheme-packages/route')
     const res = await POST(request('POST', packageMetadata))
     expect(res.status).toBe(201)
+    expect(mocks.transaction).toHaveBeenCalled()
+    expect(mocks.queryRaw).toHaveBeenCalled()
     expect(mocks.packages.findMany).toHaveBeenCalledWith({
-      where: { userId: USER_ID, status: 'PENDING', createAt: { lt: expect.any(Date) } },
-      select: { storageKey: true },
+      where: { userId: USER_ID, status: 'PENDING', createAt: { lt: new Date('2026-11-11T00:50:00Z') } },
+      select: { id: true, storageKey: true, createAt: true },
     })
-    expect(mocks.deleteObject).toHaveBeenCalledWith(pendingPackage.storageKey)
-    expect(mocks.deleteObject).toHaveBeenCalledWith('scheme-packages/7/another.zip')
-    expect(mocks.deleteObject).toHaveBeenCalledTimes(2)
-    for (const order of mocks.deleteObject.mock.invocationCallOrder) {
-      expect(order).toBeLessThan(mocks.packages.deleteMany.mock.invocationCallOrder[0])
-    }
-    expect(mocks.packages.findMany.mock.calls[0][0].where).toEqual(mocks.packages.deleteMany.mock.calls[0][0].where)
+    expect(mocks.storageDeletions.createMany).toHaveBeenCalledWith({
+      data: [
+        { storageKey: pendingPackage.storageKey, deleteAfter: new Date(expiredAt.getTime() + 660_000) },
+        { storageKey: 'scheme-packages/7/another.zip', deleteAfter: new Date(expiredOther.getTime() + 660_000) },
+      ],
+      skipDuplicates: true,
+    })
+    expect(mocks.packages.deleteMany).toHaveBeenCalledWith({ where: { id: { in: [101, 102] } } })
+    expect(mocks.storageDeletions.createMany.mock.invocationCallOrder[0]).toBeLessThan(mocks.packages.deleteMany.mock.invocationCallOrder[0])
+    expect(mocks.packages.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(mocks.packages.count.mock.invocationCallOrder[0])
     expect(mocks.queryRaw.mock.invocationCallOrder[0]).toBeLessThan(mocks.packages.findMany.mock.invocationCallOrder[0])
   })
 
-  it('keeps expired upload metadata when storage cleanup fails', async () => {
-    mocks.packages.findMany.mockResolvedValue([{ storageKey: pendingPackage.storageKey }])
+  it('still returns 201 and keeps due keys queued when post-commit storage sweep fails', async () => {
+    mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      const sql = strings.join(' ')
+      if (sql.includes('FROM "users"')) return [{ id: USER_ID }]
+      if (sql.includes('FROM "storage_deletions"')) return [{ storageKey: pendingPackage.storageKey }]
+      return []
+    })
     mocks.deleteObject.mockRejectedValue(new Error('Storage unavailable'))
     const { POST } = await import('./scheme-packages/route')
     const res = await POST(request('POST', packageMetadata))
-    expect(res.status).toBeGreaterThanOrEqual(500)
-    expect(mocks.packages.deleteMany).not.toHaveBeenCalled()
-    expect(mocks.packages.create).not.toHaveBeenCalled()
+    expect(res.status).toBe(201)
+    expect(mocks.packages.create).toHaveBeenCalled()
+    expect(mocks.deleteObject).toHaveBeenCalledWith(pendingPackage.storageKey)
+    expect(mocks.storageDeletions.deleteMany).not.toHaveBeenCalled()
   })
 })
 
@@ -398,11 +409,11 @@ describe('scheme package completion and ownership', () => {
     expect(mocks.packages.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 12 }, data: { status: 'READY' } }))
   })
 
-  it('enforces the distinct-key plan quota again when completing pending uploads', async () => {
+  it('enforces the distinct-key plan quota again when completing pending uploads and drops the PENDING row immediately', async () => {
     mocks.packages.findMany.mockResolvedValue([
-      { id: 1, schemeKey: 's1', storageKey: 'scheme-packages/7/1.zip' },
-      { id: 2, schemeKey: 's2', storageKey: 'scheme-packages/7/2.zip' },
-      { id: 3, schemeKey: 's3', storageKey: 'scheme-packages/7/3.zip' },
+      { id: 1, schemeKey: 's1', storageKey: 'scheme-packages/7/1.zip', createAt: CREATED_AT },
+      { id: 2, schemeKey: 's2', storageKey: 'scheme-packages/7/2.zip', createAt: CREATED_AT },
+      { id: 3, schemeKey: 's3', storageKey: 'scheme-packages/7/3.zip', createAt: CREATED_AT },
     ])
     const { POST } = await import('./scheme-packages/[id]/complete/route')
     const res = await POST(request('POST', undefined, '/12/complete'), context())
@@ -415,65 +426,73 @@ describe('scheme package completion and ownership', () => {
       limit: 3,
     })
     expect(mocks.packages.update).not.toHaveBeenCalled()
+    expect(mocks.packages.delete).toHaveBeenCalledWith({ where: { id: 12 } })
+    expect(mocks.storageDeletions.createMany).toHaveBeenCalledWith({
+      data: [{ storageKey: pendingPackage.storageKey, deleteAfter: new Date(CREATED_AT.getTime() + 660_000) }],
+      skipDuplicates: true,
+    })
   })
 
-  it('enforces the stored scheme version cap again when completing pending uploads', async () => {
+  it('enforces the stored scheme version cap again when completing pending uploads and drops the PENDING row immediately', async () => {
     mocks.packages.findMany.mockResolvedValue(
       Array.from({ length: 20 }, (_, i) => ({
         id: i + 100,
         schemeKey: pendingPackage.schemeKey,
         storageKey: `scheme-packages/7/${i}.zip`,
+        createAt: CREATED_AT,
       })),
     )
     const { POST } = await import('./scheme-packages/[id]/complete/route')
     const res = await POST(request('POST', undefined, '/12/complete'), context())
     expect(res.status).toBe(400)
     expect(mocks.packages.update).not.toHaveBeenCalled()
+    expect(mocks.packages.delete).toHaveBeenCalledWith({ where: { id: 12 } })
+    expect(mocks.storageDeletions.createMany).toHaveBeenCalledWith({
+      data: [{ storageKey: pendingPackage.storageKey, deleteAfter: new Date(CREATED_AT.getTime() + 660_000) }],
+      skipDuplicates: true,
+    })
   })
 
-  it('deletes a mismatched object but keeps PENDING metadata while its PUT URL is valid', async () => {
+  it('removes PENDING metadata and queues deferred storage deletion on size mismatch', async () => {
     mocks.headObject.mockResolvedValue({ size: 1025, sha256: SHA256 })
     const { POST } = await import('./scheme-packages/[id]/complete/route')
     const res = await POST(request('POST', undefined, '/12/complete'), context())
     expect(res.status).toBe(400)
-    expect(mocks.deleteObject).toHaveBeenCalledWith(pendingPackage.storageKey)
-    expect(mocks.packages.delete).not.toHaveBeenCalled()
-    expect(mocks.packages.deleteMany).not.toHaveBeenCalled()
+    expect(mocks.deleteObject).not.toHaveBeenCalled()
+    expect(mocks.packages.delete).toHaveBeenCalledWith({ where: { id: 12 } })
+    expect(mocks.storageDeletions.createMany).toHaveBeenCalledWith({
+      data: [{ storageKey: pendingPackage.storageKey, deleteAfter: new Date(CREATED_AT.getTime() + 660_000) }],
+      skipDuplicates: true,
+    })
     expect(mocks.packages.update).not.toHaveBeenCalled()
   })
 
-  it('deletes an object with a mismatched checksum but keeps its PENDING metadata', async () => {
+  it('removes PENDING metadata and queues deferred storage deletion on checksum mismatch', async () => {
     mocks.headObject.mockResolvedValue({ size: pendingPackage.size, sha256: 'b'.repeat(64) })
     const { POST } = await import('./scheme-packages/[id]/complete/route')
     const res = await POST(request('POST', undefined, '/12/complete'), context())
     expect(res.status).toBe(400)
-    expect(mocks.deleteObject).toHaveBeenCalledWith(pendingPackage.storageKey)
-    expect(mocks.packages.delete).not.toHaveBeenCalled()
-    expect(mocks.packages.deleteMany).not.toHaveBeenCalled()
+    expect(mocks.deleteObject).not.toHaveBeenCalled()
+    expect(mocks.packages.delete).toHaveBeenCalledWith({ where: { id: 12 } })
+    expect(mocks.storageDeletions.createMany).toHaveBeenCalledWith({
+      data: [{ storageKey: pendingPackage.storageKey, deleteAfter: new Date(CREATED_AT.getTime() + 660_000) }],
+      skipDuplicates: true,
+    })
     expect(mocks.packages.update).not.toHaveBeenCalled()
   })
 
-  it('keeps PENDING metadata when completion runs before the PUT finishes', async () => {
+  it('removes PENDING metadata and queues deferred storage deletion when object is missing', async () => {
     mocks.headObject.mockResolvedValue(null)
     const { POST } = await import('./scheme-packages/[id]/complete/route')
     const res = await POST(request('POST', undefined, '/12/complete'), context())
     expect(res.status).toBe(400)
     expect(mocks.deleteObject).not.toHaveBeenCalled()
-    expect(mocks.packages.delete).not.toHaveBeenCalled()
-    expect(mocks.packages.deleteMany).not.toHaveBeenCalled()
+    expect(mocks.packages.delete).toHaveBeenCalledWith({ where: { id: 12 } })
+    expect(mocks.storageDeletions.createMany).toHaveBeenCalledWith({
+      data: [{ storageKey: pendingPackage.storageKey, deleteAfter: new Date(CREATED_AT.getTime() + 660_000) }],
+      skipDuplicates: true,
+    })
     expect(mocks.packages.update).not.toHaveBeenCalled()
-  })
-
-  it('allows a delayed PUT to complete using the preserved PENDING row', async () => {
-    let record: typeof pendingPackage | null = { ...pendingPackage }
-    mocks.packages.findUnique.mockImplementation(async () => record)
-    mocks.packages.delete.mockImplementation(async () => { record = null })
-    mocks.headObject.mockResolvedValueOnce(null).mockResolvedValueOnce({ size: pendingPackage.size, sha256: SHA256 })
-    const { POST } = await import('./scheme-packages/[id]/complete/route')
-
-    expect((await POST(request('POST', undefined, '/12/complete'), context())).status).toBe(400)
-    expect((await POST(request('POST', undefined, '/12/complete'), context())).status).toBe(200)
-    expect(mocks.packages.update).toHaveBeenCalledWith({ where: { id: 12 }, data: { status: 'READY' } })
   })
 
   it.each(routeCases.filter(route => ['complete POST', 'package GET', 'package DELETE'].includes(route.name)))('$name hides packages owned by another user', async ({ invoke }) => {
@@ -516,44 +535,44 @@ describe('scheme package completion and ownership', () => {
     expect(mocks.presignGet).toHaveBeenCalledWith(pendingPackage.storageKey, expect.any(String))
   })
 
-  it.each(['PENDING', 'READY'].flatMap(status => [0, 600_000, 659_999, 660_000].map(ageMs => ({ status, ageMs }))))(
-    'rejects deletion of a $status package at age $ageMs ms while its PUT URL may still be used', async ({ status, ageMs }) => {
-      mocks.packages.findUnique.mockResolvedValue({ ...pendingPackage, status, createAt: new Date(Date.now() - ageMs) })
-      const { DELETE } = await import('./scheme-packages/[id]/route')
-      const res = await DELETE(request('DELETE', undefined, '/12'), context())
-      expect(res.status).toBe(409)
-      expect(await res.json()).toEqual({ error: expect.any(String) })
-      expect(mocks.deleteObject).not.toHaveBeenCalled()
-      expect(mocks.packages.delete).not.toHaveBeenCalled()
-      expect(mocks.packages.deleteMany).not.toHaveBeenCalled()
-    }
-  )
-
-  it.each(['PENDING', 'READY'])('deletes storage before deleting expired %s metadata', async status => {
-    mocks.packages.findUnique.mockResolvedValue({ ...pendingPackage, status, createAt: new Date(Date.now() - 660_001) })
+  it.each(['PENDING', 'READY'])('deletes %s metadata and queues storage deletion for the end of its upload window', async status => {
+    const createAt = new Date(Date.now() - 10_000)
+    mocks.packages.findUnique.mockResolvedValue({ ...pendingPackage, status, createAt })
     const { DELETE } = await import('./scheme-packages/[id]/route')
     const res = await DELETE(request('DELETE', undefined, '/12'), context())
     expect(res.status).toBe(200)
-    expect(mocks.deleteObject).toHaveBeenCalledWith(pendingPackage.storageKey)
+    expect(mocks.storageDeletions.createMany).toHaveBeenCalledWith({
+      data: [{ storageKey: pendingPackage.storageKey, deleteAfter: new Date(createAt.getTime() + 660_000) }],
+      skipDuplicates: true,
+    })
     expect(mocks.packages.delete).toHaveBeenCalledWith({ where: { id: 12 } })
-    expect(mocks.deleteObject.mock.invocationCallOrder[0]).toBeLessThan(mocks.packages.delete.mock.invocationCallOrder[0])
+    expect(mocks.storageDeletions.createMany.mock.invocationCallOrder[0]).toBeLessThan(mocks.packages.delete.mock.invocationCallOrder[0])
+    expect(mocks.deleteObject).not.toHaveBeenCalled()
   })
 
-  it('preserves metadata when deleting storage fails', async () => {
-    mocks.packages.findUnique.mockResolvedValue({ ...pendingPackage, createAt: new Date(Date.now() - 660_001) })
+  it('sweeps due storage deletions after DELETE commits and keeps failed keys in storage_deletions', async () => {
+    const createAt = new Date(Date.now() - 660_001)
+    mocks.packages.findUnique.mockResolvedValue({ ...pendingPackage, status: 'READY', createAt })
+    mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      const sql = strings.join(' ')
+      if (sql.includes('FROM "users"')) return [{ id: USER_ID }]
+      if (sql.includes('FROM "storage_deletions"')) return [{ storageKey: pendingPackage.storageKey }]
+      return []
+    })
     mocks.deleteObject.mockRejectedValue(new Error('Storage unavailable'))
     const { DELETE } = await import('./scheme-packages/[id]/route')
     const res = await DELETE(request('DELETE', undefined, '/12'), context())
-    expect(res.status).toBeGreaterThanOrEqual(500)
-    expect(mocks.packages.delete).not.toHaveBeenCalled()
+    expect(res.status).toBe(200)
+    expect(mocks.packages.delete).toHaveBeenCalledWith({ where: { id: 12 } })
+    expect(mocks.deleteObject).toHaveBeenCalledWith(pendingPackage.storageKey)
+    expect(mocks.storageDeletions.deleteMany).not.toHaveBeenCalled()
   })
 
-  it('preserves metadata when mismatch cleanup fails', async () => {
-    mocks.headObject.mockResolvedValue({ size: 1, sha256: SHA256 })
-    mocks.deleteObject.mockRejectedValue(new Error('Storage unavailable'))
+  it('returns 502 and preserves PENDING row when headObject fails transiently', async () => {
+    mocks.headObject.mockRejectedValue(new Error('Storage unavailable'))
     const { POST } = await import('./scheme-packages/[id]/complete/route')
     const res = await POST(request('POST', undefined, '/12/complete'), context())
-    expect(res.status).toBeGreaterThanOrEqual(500)
+    expect(res.status).toBe(502)
     expect(mocks.packages.delete).not.toHaveBeenCalled()
     expect(mocks.packages.update).not.toHaveBeenCalled()
   })

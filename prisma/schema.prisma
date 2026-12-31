@@ -523,6 +523,14 @@ model SchemePackage {
   @@map("scheme_packages")
 }
 
+model StorageDeletion {
+  storageKey  String   @id
+  deleteAfter DateTime
+
+  @@index([deleteAfter])
+  @@map("storage_deletions")
+}
+
 model UserInputMemory {
   userId    Int       @id
   revision  Int       @default(0)
