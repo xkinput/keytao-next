@@ -39,11 +39,45 @@ export async function inputMemorySession(scope = 'input-memory') {
   return { session }
 }
 
-export function inputMemoryError(error: unknown, status = 500) {
+export const INPUT_MEMORY_MAX_USER_CONCURRENT_PUTS = 1
+export const INPUT_MEMORY_MAX_PROCESS_CONCURRENT_PUTS = 4
+export const INPUT_MEMORY_CONCURRENCY_RETRY_AFTER_SEC = 2
+
+const activePutsByUser = new Map<number, number>()
+let activeProcessPuts = 0
+
+export function acquireInputMemoryPutSlot(userId: number): boolean {
+  const userActive = activePutsByUser.get(userId) ?? 0
+  if (
+    userActive >= INPUT_MEMORY_MAX_USER_CONCURRENT_PUTS
+    || activeProcessPuts >= INPUT_MEMORY_MAX_PROCESS_CONCURRENT_PUTS
+  ) {
+    return false
+  }
+  activePutsByUser.set(userId, userActive + 1)
+  activeProcessPuts += 1
+  return true
+}
+
+export function releaseInputMemoryPutSlot(userId: number): void {
+  const userActive = activePutsByUser.get(userId) ?? 0
+  if (userActive <= 1) {
+    activePutsByUser.delete(userId)
+  } else {
+    activePutsByUser.set(userId, userActive - 1)
+  }
+  activeProcessPuts = Math.max(0, activeProcessPuts - 1)
+}
+
+export function inputMemoryError(
+  error: unknown,
+  status = 500,
+  fallbackMessage = '输入记忆同步失败，请稍后重试',
+) {
   if (error instanceof AuthInfrastructureError) {
     return noStoreJson({ error: '认证服务暂不可用' }, { status: 503 })
   }
-  return noStoreJson({ error: '输入记忆同步失败，请稍后重试' }, { status })
+  return noStoreJson({ error: fallbackMessage }, { status })
 }
 
 export interface InputMemoryMetaPayload {

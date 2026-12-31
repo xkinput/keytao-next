@@ -36,6 +36,6 @@ export async function GET() {
       schemes: { used: schemesUsed, limit: limits.schemes },
     })
   } catch (error) {
-    return inputMemoryError(error)
+    return inputMemoryError(error, 500, '获取云同步用量失败，请稍后重试')
   }
 }

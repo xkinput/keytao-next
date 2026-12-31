@@ -5,6 +5,8 @@ export const MAX_GZIP_BYTES = 4 * 1024 * 1024
 export const MAX_TEXT_BYTES = 16 * 1024 * 1024
 export const MAX_LINE_BYTES = 1024
 export const MAX_MARKS = 5_000
+export const MAX_DICT_TICKS = 256
+export const DEFAULT_BODY_READ_TIMEOUT_MS = 15_000
 
 const WRITE_CHUNK_BYTES = 16 * 1024
 const EMPTY_BUFFER = Buffer.alloc(0)
@@ -17,6 +19,7 @@ const NON_NEG_FLOAT_PATTERN = /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/
 export type InputMemoryFormatReason =
   | 'empty_body'
   | 'gzip_too_large'
+  | 'body_timeout'
   | 'invalid_gzip'
   | 'text_too_large'
   | 'line_too_long'
@@ -30,6 +33,7 @@ export type InputMemoryFormatReason =
   | 'duplicate_line'
   | 'duplicate_key'
   | 'too_many_marks'
+  | 'too_many_ticks'
 
 export class InputMemoryFormatError extends Error {
   readonly reason: InputMemoryFormatReason
@@ -41,11 +45,28 @@ export class InputMemoryFormatError extends Error {
   }
 }
 
+export class InputMemoryEntryLimitError extends Error {
+  readonly count: number
+  readonly maxEntries: number
+
+  constructor(count: number, maxEntries: number) {
+    super('输入记忆词条超出额度上限')
+    this.name = 'InputMemoryEntryLimitError'
+    this.count = count
+    this.maxEntries = maxEntries
+  }
+}
+
 export interface ParsedInputMemory {
   version: number
   count: number
   marks: number
+  ticks: number
   textBytes: number
+}
+
+export interface ParseInputMemoryOptions {
+  maxEntries?: number
 }
 
 function isValidTextField(value: string): boolean {
@@ -76,16 +97,23 @@ function isValidNonNegFloat(value: string): boolean {
   return Number.isFinite(parsed) && parsed >= 0
 }
 
-export async function readLimitedBinaryBody(request: Request, maxBytes = MAX_GZIP_BYTES): Promise<Buffer> {
+export async function readLimitedBinaryBody(
+  request: Request,
+  maxBytes = MAX_GZIP_BYTES,
+  timeoutMs = DEFAULT_BODY_READ_TIMEOUT_MS,
+): Promise<Buffer> {
   const declaredLength = request.headers.get('content-length')
+  let declaredBytes: number | null = null
   if (declaredLength !== null) {
-    const parsed = Number(declaredLength)
-    if (!/^\d+$/.test(declaredLength.trim()) || !Number.isSafeInteger(parsed)) {
+    const trimmed = declaredLength.trim()
+    const parsed = Number(trimmed)
+    if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(parsed)) {
       throw new InputMemoryFormatError('invalid_gzip', '请求体长度无效')
     }
     if (parsed > maxBytes) {
       throw new InputMemoryFormatError('gzip_too_large', '压缩文件超过 4 MB 限制')
     }
+    declaredBytes = parsed
   }
 
   if (!request.body) {
@@ -93,32 +121,95 @@ export async function readLimitedBinaryBody(request: Request, maxBytes = MAX_GZI
   }
 
   const reader = request.body.getReader()
+  let directBuf: Buffer | null = declaredBytes !== null && declaredBytes > 0
+    ? Buffer.allocUnsafe(declaredBytes)
+    : null
   const chunks: Uint8Array[] = []
   let total = 0
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = Date.now() + Math.max(1, timeoutMs)
+
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true
+      reject(new InputMemoryFormatError('body_timeout', '上传超时，请重试'))
+      void reader.cancel().catch(() => undefined)
+    }, Math.max(1, timeoutMs))
+  })
+  // Prevent unhandled rejection if the read loop throws before the timer fires.
+  timeoutPromise.catch(() => undefined)
+
   try {
     while (true) {
-      const { done, value } = await reader.read()
+      if (timedOut || Date.now() > deadline) {
+        timedOut = true
+        void reader.cancel().catch(() => undefined)
+        throw new InputMemoryFormatError('body_timeout', '上传超时，请重试')
+      }
+      const readPromise = reader.read()
+      readPromise.catch(() => undefined)
+      const { done, value } = await Promise.race([readPromise, timeoutPromise])
+      if (timedOut) {
+        throw new InputMemoryFormatError('body_timeout', '上传超时，请重试')
+      }
       if (done) break
       if (!value || value.byteLength === 0) continue
-      total += value.byteLength
-      if (total > maxBytes) {
+
+      const nextTotal = total + value.byteLength
+      if (nextTotal > maxBytes) {
         await reader.cancel().catch(() => undefined)
         throw new InputMemoryFormatError('gzip_too_large', '压缩文件超过 4 MB 限制')
       }
-      chunks.push(value)
+      if (directBuf !== null) {
+        if (nextTotal <= directBuf.byteLength) {
+          directBuf.set(value, total)
+        } else {
+          if (total > 0) chunks.push(directBuf.subarray(0, total))
+          chunks.push(value)
+          directBuf = null
+        }
+      } else {
+        chunks.push(value)
+      }
+      total = nextTotal
     }
   } finally {
-    reader.releaseLock()
+    if (timer !== undefined) clearTimeout(timer)
+    if (timedOut) {
+      void reader.cancel().catch(() => undefined)
+    }
+    try {
+      reader.releaseLock()
+    } catch {
+      // Lock may already be released after cancellation.
+    }
   }
 
-  return Buffer.concat(chunks, total)
+  if (directBuf !== null) {
+    return total === directBuf.byteLength ? directBuf : directBuf.subarray(0, total)
+  }
+  if (chunks.length === 0) {
+    return EMPTY_BUFFER
+  }
+  if (chunks.length === 1) {
+    const only = chunks[0]
+    chunks.length = 0
+    return Buffer.from(only.buffer, only.byteOffset, only.byteLength)
+  }
+  const out = Buffer.concat(chunks, total)
+  chunks.length = 0
+  return out
 }
 
 /**
  * Streams gunzipped bytes and validates the input memory format with O(1) working memory.
- * Rejects gzip bombs before allocating beyond a single small decompression chunk.
+ * Rejects gzip bombs and over-limit documents before allocating beyond a single small chunk.
  */
-export async function parseInputMemoryGzip(gzipBytes: Uint8Array): Promise<ParsedInputMemory> {
+export async function parseInputMemoryGzip(
+  gzipBytes: Uint8Array,
+  options?: ParseInputMemoryOptions,
+): Promise<ParsedInputMemory> {
   if (gzipBytes.byteLength === 0) {
     throw new InputMemoryFormatError('empty_body', '内容不能为空')
   }
@@ -126,10 +217,12 @@ export async function parseInputMemoryGzip(gzipBytes: Uint8Array): Promise<Parse
     throw new InputMemoryFormatError('gzip_too_large', '压缩文件超过 4 MB 限制')
   }
 
+  const maxEntries = options?.maxEntries
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let sawHeader = false
   let count = 0
   let marks = 0
+  let ticks = 0
   let textBytes = 0
   let pending: Buffer = EMPTY_BUFFER
   let prevLineBytes: Buffer | null = null
@@ -192,6 +285,7 @@ export async function parseInputMemoryGzip(gzipBytes: Uint8Array): Promise<Parse
           throw new InputMemoryFormatError('invalid_record', '输入记忆字段格式无效')
         }
         key = `T\t${fields[1]}`
+        ticks += 1
         break
       }
       case 'U': {
@@ -241,8 +335,14 @@ export async function parseInputMemoryGzip(gzipBytes: Uint8Array): Promise<Parse
     if (prevKey === key) {
       throw new InputMemoryFormatError('duplicate_key', '输入记忆文件存在重复记录')
     }
+    if (ticks > MAX_DICT_TICKS) {
+      throw new InputMemoryFormatError('too_many_ticks', '词典时间戳超过 256 条限制')
+    }
     if (marks > MAX_MARKS) {
       throw new InputMemoryFormatError('too_many_marks', '删除标记超过 5000 条限制')
+    }
+    if (maxEntries !== undefined && count > maxEntries) {
+      throw new InputMemoryEntryLimitError(count, maxEntries)
     }
 
     prevKey = key
@@ -256,7 +356,7 @@ export async function parseInputMemoryGzip(gzipBytes: Uint8Array): Promise<Parse
       maxOutputLength: MAX_TEXT_BYTES + 1,
     })
 
-    const fail = (error: InputMemoryFormatError) => {
+    const fail = (error: InputMemoryFormatError | InputMemoryEntryLimitError) => {
       if (settled) return
       settled = true
       gunzip.destroy()
@@ -300,7 +400,7 @@ export async function parseInputMemoryGzip(gzipBytes: Uint8Array): Promise<Parse
             : Buffer.from(tail)
         }
       } catch (error) {
-        if (error instanceof InputMemoryFormatError) {
+        if (error instanceof InputMemoryFormatError || error instanceof InputMemoryEntryLimitError) {
           fail(error)
         } else {
           fail(new InputMemoryFormatError('invalid_record'))
@@ -333,10 +433,11 @@ export async function parseInputMemoryGzip(gzipBytes: Uint8Array): Promise<Parse
           version: INPUT_MEMORY_FORMAT_VERSION,
           count,
           marks,
+          ticks,
           textBytes,
         })
       } catch (error) {
-        if (error instanceof InputMemoryFormatError) {
+        if (error instanceof InputMemoryFormatError || error instanceof InputMemoryEntryLimitError) {
           fail(error)
         } else {
           fail(new InputMemoryFormatError('invalid_record'))

@@ -1,12 +1,15 @@
 import { gzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import {
+  InputMemoryEntryLimitError,
   InputMemoryFormatError,
+  MAX_DICT_TICKS,
   MAX_GZIP_BYTES,
   MAX_LINE_BYTES,
   MAX_MARKS,
   MAX_TEXT_BYTES,
   parseInputMemoryGzip,
+  readLimitedBinaryBody,
 } from '@/lib/inputMemoryFormat'
 
 function makeGzip(lines: string[], trailingNewline = true): Buffer {
@@ -146,5 +149,64 @@ describe('inputMemoryFormat', () => {
     await expect(parseInputMemoryGzip(Buffer.alloc(MAX_GZIP_BYTES + 1))).rejects.toMatchObject({
       reason: 'gzip_too_large',
     })
+  })
+
+  it('rejects more than 256 T lines', async () => {
+    const okLines = ['M\t1']
+    for (let i = 0; i < MAX_DICT_TICKS; i++) {
+      okLines.push(`T\td${String(i).padStart(4, '0')}\t${i}`)
+    }
+    const ok = await parseInputMemoryGzip(makeGzip(okLines))
+    expect(ok.ticks).toBe(MAX_DICT_TICKS)
+    expect(ok.count).toBe(0)
+
+    const tooManyLines = [...okLines, `T\td${String(MAX_DICT_TICKS).padStart(4, '0')}\t0`]
+    await expect(parseInputMemoryGzip(makeGzip(tooManyLines))).rejects.toMatchObject({
+      reason: 'too_many_ticks',
+    })
+  })
+
+  it('stops parsing immediately when count exceeds maxEntries', async () => {
+    const lines = ['M\t1']
+    for (let i = 0; i < 50_000; i++) {
+      lines.push(`U\t${String(i).padStart(6, '0')}\tb\t1\t1700000000`)
+    }
+    const gz = makeGzip(lines)
+    await expect(parseInputMemoryGzip(gz, { maxEntries: 2_000 })).rejects.toThrow(
+      InputMemoryEntryLimitError,
+    )
+    await expect(parseInputMemoryGzip(gz, { maxEntries: 2_000 })).rejects.toMatchObject({
+      count: 2_001,
+      maxEntries: 2_000,
+    })
+  })
+
+  it('aborts slow request bodies once the read deadline expires', async () => {
+    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
+    const slowStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controllers.push(controller)
+        controller.enqueue(new Uint8Array(1024))
+      },
+    })
+    const req = new Request('http://localhost/api/user/input-memory/content', {
+      method: 'PUT',
+      body: slowStream,
+      // @ts-expect-error node fetch duplex
+      duplex: 'half',
+    })
+
+    const started = performance.now()
+    await expect(readLimitedBinaryBody(req, MAX_GZIP_BYTES, 120)).rejects.toMatchObject({
+      reason: 'body_timeout',
+    })
+    expect(performance.now() - started).toBeLessThan(1_000)
+    for (const controller of controllers) {
+      try {
+        controller.close()
+      } catch {
+        // Already canceled by timeout handler.
+      }
+    }
   })
 })

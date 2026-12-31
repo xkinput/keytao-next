@@ -7,18 +7,24 @@ import {
   getInputMemoryKey,
   InputMemoryDecryptError,
   InputMemoryKeyMissingError,
+  verifyInputMemoryDecryptable,
 } from '@/lib/inputMemoryCrypto'
 import {
+  DEFAULT_BODY_READ_TIMEOUT_MS,
+  InputMemoryEntryLimitError,
   InputMemoryFormatError,
   MAX_GZIP_BYTES,
   parseInputMemoryGzip,
   readLimitedBinaryBody,
 } from '@/lib/inputMemoryFormat'
 import {
+  acquireInputMemoryPutSlot,
   formatInputMemoryMeta,
+  INPUT_MEMORY_CONCURRENCY_RETRY_AFTER_SEC,
   inputMemoryError,
   inputMemorySession,
   noStoreJson,
+  releaseInputMemoryPutSlot,
 } from '@/lib/inputMemoryHttp'
 import { lockSchemePackages } from '@/lib/schemeSync'
 
@@ -49,16 +55,19 @@ export async function GET() {
     }
 
     const plaintextGzip = decryptInputMemory(row.content, session.id, key)
-    return new NextResponse(new Uint8Array(plaintextGzip), {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/gzip',
-        'Content-Length': String(plaintextGzip.byteLength),
-        'X-Memory-Revision': String(row.revision),
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
+    return new NextResponse(
+      new Uint8Array(plaintextGzip.buffer, plaintextGzip.byteOffset, plaintextGzip.byteLength),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/gzip',
+          'Content-Length': String(plaintextGzip.byteLength),
+          'X-Memory-Revision': String(row.revision),
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
       },
-    })
+    )
   } catch (error) {
     if (error instanceof InputMemoryKeyMissingError) {
       return noStoreJson({ error: '输入记忆服务未配置' }, { status: 503 })
@@ -71,6 +80,7 @@ export async function GET() {
 }
 
 export async function PUT(request: NextRequest) {
+  let slotUserId: number | null = null
   try {
     const { session, response } = await inputMemorySession()
     if (response) return response
@@ -85,9 +95,58 @@ export async function PUT(request: NextRequest) {
       return noStoreJson({ error: '缺少或无效的 X-Memory-Base 请求头' }, { status: 400 })
     }
 
-    const gzipBody = await readLimitedBinaryBody(request, MAX_GZIP_BYTES)
-    const parsed = await parseInputMemoryGzip(gzipBody)
-    const encrypted = Uint8Array.from(encryptInputMemory(gzipBody, session.id, key))
+    if (!acquireInputMemoryPutSlot(session.id)) {
+      return noStoreJson(
+        { error: '输入记忆正在同步，请稍后重试' },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(INPUT_MEMORY_CONCURRENCY_RETRY_AFTER_SEC) },
+        },
+      )
+    }
+    slotUserId = session.id
+
+    const [{ limits: preLimits }, preExisting] = await Promise.all([
+      getUserCloudLimits(session.id),
+      prisma.userInputMemory.findUnique({
+        where: { userId: session.id },
+        select: { count: true },
+      }),
+    ])
+    const preLimit = preLimits.memoryEntries
+    const preAllowed = Math.max(preLimit, preExisting?.count ?? 0)
+
+    let gzipBody: Buffer | null = await readLimitedBinaryBody(
+      request,
+      MAX_GZIP_BYTES,
+      DEFAULT_BODY_READ_TIMEOUT_MS,
+    )
+    let parsed
+    try {
+      parsed = await parseInputMemoryGzip(gzipBody, { maxEntries: preAllowed })
+    } catch (error) {
+      if (error instanceof InputMemoryEntryLimitError) {
+        return noStoreJson(
+          {
+            error: '输入记忆词条超出额度上限',
+            limit: preLimit,
+            allowed: preAllowed,
+            count: error.count,
+          },
+          { status: 413 },
+        )
+      }
+      throw error
+    }
+
+    const gzipBytesLength = gzipBody.byteLength
+    const encryptedBuf = encryptInputMemory(gzipBody, session.id, key)
+    gzipBody = null
+    const encrypted = new Uint8Array(
+      encryptedBuf.buffer,
+      encryptedBuf.byteOffset,
+      encryptedBuf.byteLength,
+    )
 
     return await prisma.$transaction(async tx => {
       await lockSchemePackages(tx, session.id)
@@ -95,10 +154,14 @@ export async function PUT(request: NextRequest) {
       const [existing, { limits }] = await Promise.all([
         tx.userInputMemory.findUnique({
           where: { userId: session.id },
-          select: { revision: true, count: true, clearedAt: true },
+          select: { revision: true, count: true, clearedAt: true, content: true },
         }),
         getUserCloudLimits(session.id, tx, now),
       ])
+
+      if (existing?.content) {
+        verifyInputMemoryDecryptable(existing.content, session.id, key)
+      }
 
       const currentRevision = existing?.revision ?? 0
       if (baseRevision !== currentRevision) {
@@ -121,7 +184,7 @@ export async function PUT(request: NextRequest) {
           userId: session.id,
           revision: nextRevision,
           count: parsed.count,
-          bytes: gzipBody.byteLength,
+          bytes: gzipBytesLength,
           content: encrypted,
           updatedAt: now,
           clearedAt: null,
@@ -129,7 +192,7 @@ export async function PUT(request: NextRequest) {
         update: {
           revision: nextRevision,
           count: parsed.count,
-          bytes: gzipBody.byteLength,
+          bytes: gzipBytesLength,
           content: encrypted,
           updatedAt: now,
         },
@@ -140,11 +203,21 @@ export async function PUT(request: NextRequest) {
     }, { timeout: 15_000 })
   } catch (error) {
     if (error instanceof InputMemoryFormatError) {
-      return noStoreJson({ error: error.message }, { status: 400 })
+      return noStoreJson(
+        { error: error.message },
+        { status: error.reason === 'body_timeout' ? 408 : 400 },
+      )
     }
     if (error instanceof InputMemoryKeyMissingError) {
       return noStoreJson({ error: '输入记忆服务未配置' }, { status: 503 })
     }
+    if (error instanceof InputMemoryDecryptError) {
+      return noStoreJson({ error: '输入记忆暂不可读取' }, { status: 503 })
+    }
     return inputMemoryError(error)
+  } finally {
+    if (slotUserId !== null) {
+      releaseInputMemoryPutSlot(slotUserId)
+    }
   }
 }
