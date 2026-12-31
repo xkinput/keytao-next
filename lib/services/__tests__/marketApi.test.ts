@@ -807,7 +807,7 @@ describe('Market API integration (DB-backed)', () => {
 
     // Owner sees HIDDEN item with note in /mine.
     setAuth(ownerToken)
-    const mineRes = await listMine()
+    const mineRes = await listMine(makeRequest('http://localhost/api/market/mine', { token: ownerToken }))
     expect(mineRes.status).toBe(200)
     const mineBody = await mineRes.json()
     expect(mineBody.limit).toBe(MARKET_ITEM_LIMIT)
@@ -1388,7 +1388,7 @@ describe('Market API integration (DB-backed)', () => {
     expect((await singleRes.json()).item).toMatchObject({ downloadCount: 2, likeCount: 1 })
 
     setAuth(ownerToken)
-    const mineRes = await listMine()
+    const mineRes = await listMine(makeRequest('http://localhost/api/market/mine', { token: ownerToken }))
     const mineBody = (await mineRes.json()) as { items: Array<{ id: string; downloadCount: number; likeCount: number }> }
     expect(mineBody.items.find((x) => x.id === item.id)).toMatchObject({
       downloadCount: 2,

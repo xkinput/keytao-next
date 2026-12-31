@@ -5,9 +5,9 @@ import {
   marketJson,
 } from '@/lib/services/market'
 
-export async function GET(request?: NextRequest) {
+export async function GET(request: NextRequest) {
   return handleMarketRoute(async () => {
-    const result = await listOwnMarketItems(request?.nextUrl.searchParams)
+    const result = await listOwnMarketItems(request.nextUrl.searchParams)
     return marketJson(result, {
       status: 200,
       cacheControl: 'private, no-store',
