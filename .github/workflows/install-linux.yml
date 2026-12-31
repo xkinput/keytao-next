@@ -7,8 +7,11 @@ on:
   pull_request:
     paths:
       - 'public/install.sh'
+      - 'app/api/install/linux-package/route.ts'
+      - 'lib/appReleases.ts'
       - 'scripts/test-install-linux.sh'
       - 'scripts/ci-verify-linux-install.sh'
+      - 'scripts/ci-linux-package-server.mjs'
       - '.github/workflows/install-linux.yml'
   workflow_dispatch:
 
@@ -78,6 +81,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Node 22 for local linux-package route
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Pull image and verify installer (${{ matrix.distro.name }} / ${{ matrix.channel }})
         env:
           IMAGE: ${{ matrix.distro.image }}
@@ -93,7 +101,19 @@ jobs:
             fi
             exit 1
           fi
+          URL_FILE="$(mktemp)"
+          node --experimental-strip-types scripts/ci-linux-package-server.mjs --url-file "$URL_FILE" &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; rm -f "$URL_FILE"' EXIT
+          for _ in $(seq 1 30); do
+            [[ -s "$URL_FILE" ]] && break
+            sleep 0.5
+          done
+          [[ -s "$URL_FILE" ]] || { echo "ERROR: local linux-package server did not start" >&2; exit 1; }
+          KEYTAO_BASE_URL="$(tr -d '\r\n' < "$URL_FILE")"
           docker run --rm \
+            --network host \
+            -e "KEYTAO_BASE_URL=$KEYTAO_BASE_URL" \
             -v "$PWD:/work:ro" \
             "$IMAGE" \
             bash /work/scripts/ci-verify-linux-install.sh "$CHANNEL" "$EXPECT"
@@ -109,13 +129,30 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Node 22 for local linux-package route
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Pull image and verify installer (ubuntu-24.04 arm64 / ${{ matrix.channel }})
         env:
           CHANNEL: ${{ matrix.channel }}
         run: |
           set -euo pipefail
           docker pull ubuntu:24.04
+          URL_FILE="$(mktemp)"
+          node --experimental-strip-types scripts/ci-linux-package-server.mjs --url-file "$URL_FILE" &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; rm -f "$URL_FILE"' EXIT
+          for _ in $(seq 1 30); do
+            [[ -s "$URL_FILE" ]] && break
+            sleep 0.5
+          done
+          [[ -s "$URL_FILE" ]] || { echo "ERROR: local linux-package server did not start" >&2; exit 1; }
+          KEYTAO_BASE_URL="$(tr -d '\r\n' < "$URL_FILE")"
           docker run --rm \
+            --network host \
+            -e "KEYTAO_BASE_URL=$KEYTAO_BASE_URL" \
             -v "$PWD:/work:ro" \
             ubuntu:24.04 \
             bash /work/scripts/ci-verify-linux-install.sh "$CHANNEL" install
