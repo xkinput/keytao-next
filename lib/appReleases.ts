@@ -17,6 +17,7 @@ export interface AppInstallerVariant {
   url: string
   fallbackUrl: string
   source: 'cdn' | 'github'
+  minGlibc?: string
 }
 
 export interface AppChannelRelease {
@@ -35,6 +36,26 @@ export interface AppReleasesSummary {
   defaultChannel: AppReleaseChannel
   stable: AppChannelRelease | null
   alpha: AppChannelRelease | null
+}
+
+export interface AppReleasesCatalog {
+  summary: AppReleasesSummary
+  releases: AppChannelRelease[]
+}
+
+export interface LinuxPackageQuery {
+  channel: AppReleaseChannel
+  version: string | null
+  arch: 'x64' | 'arm64'
+  format: 'deb' | 'rpm'
+}
+
+export interface ResolvedLinuxPackage {
+  version: string
+  url: string
+  fallbackUrl: string
+  sha256: string
+  minGlibc: string
 }
 
 export interface CdnSchemeReleaseInfo {
@@ -323,6 +344,13 @@ interface RawAssetInput {
   url: string
   fallbackUrl: string
   source: 'cdn' | 'github'
+  minGlibc?: string
+}
+
+function parseMinGlibcValue(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return /^[0-9]+\.[0-9]+$/.test(trimmed) ? trimmed : undefined
 }
 
 function emptyPlatformsMap(): Record<AppPlatformId, AppInstallerVariant[]> {
@@ -361,6 +389,7 @@ export function classifyAppAssets(version: string, rawAssets: readonly RawAssetI
       url: raw.url,
       fallbackUrl: raw.fallbackUrl,
       source: raw.source,
+      ...(raw.minGlibc ? { minGlibc: raw.minGlibc } : {}),
     })
   }
 
@@ -382,11 +411,11 @@ interface CandidateRelease {
   release: AppChannelRelease
 }
 
-function pickSummaryFromCandidates(
+function buildCatalogFromCandidates(
   candidates: CandidateRelease[],
   source: 'cdn' | 'github',
   cdnBaseUrl: string
-): AppReleasesSummary | null {
+): AppReleasesCatalog | null {
   if (candidates.length === 0) return null
 
   const sortedAll = [...candidates].sort((a, b) => compareSemver(b.parsed.semver, a.parsed.semver))
@@ -402,15 +431,21 @@ function pickSummaryFromCandidates(
   const defaultChannel: AppReleaseChannel = stable ? 'stable' : 'alpha'
 
   return {
-    source,
-    cdnBaseUrl,
-    defaultChannel,
-    stable,
-    alpha,
+    summary: {
+      source,
+      cdnBaseUrl,
+      defaultChannel,
+      stable,
+      alpha,
+    },
+    releases: sortedAll.map(item => item.release),
   }
 }
 
-export function buildSummaryFromCdnIndex(indexJson: unknown, cdnBaseUrl: string): AppReleasesSummary | null {
+export function buildCatalogFromCdnIndex(
+  indexJson: unknown,
+  cdnBaseUrl: string
+): AppReleasesCatalog | null {
   if (!indexJson || typeof indexJson !== 'object') return null
   const releases = (indexJson as { releases?: unknown }).releases
   if (!Array.isArray(releases)) return null
@@ -424,6 +459,7 @@ export function buildSummaryFromCdnIndex(indexJson: unknown, cdnBaseUrl: string)
     const parsed = parseFlutterTag(tag)
     if (!parsed) continue
     const isPrerelease = parsed.prerelease || rel.prerelease === true
+    const releaseMinGlibc = parseMinGlibcValue(rel.minGlibc ?? rel.min_glibc)
 
     const rawAssets: RawAssetInput[] = Array.isArray(rel.assets)
       ? rel.assets
@@ -448,6 +484,7 @@ export function buildSummaryFromCdnIndex(indexJson: unknown, cdnBaseUrl: string)
               typeof a.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(a.sha256)
                 ? a.sha256.toLowerCase()
                 : null
+            const minGlibc = parseMinGlibcValue(a.minGlibc ?? a.min_glibc) ?? releaseMinGlibc
             return [
               {
                 name,
@@ -456,6 +493,7 @@ export function buildSummaryFromCdnIndex(indexJson: unknown, cdnBaseUrl: string)
                 url: safeUrl,
                 fallbackUrl,
                 source: 'cdn' as const,
+                minGlibc,
               },
             ]
           })
@@ -485,10 +523,20 @@ export function buildSummaryFromCdnIndex(indexJson: unknown, cdnBaseUrl: string)
     })
   }
 
-  return pickSummaryFromCandidates(candidates, 'cdn', cdnBaseUrl)
+  return buildCatalogFromCandidates(candidates, 'cdn', cdnBaseUrl)
 }
 
-export function buildSummaryFromGithubReleases(releasesJson: unknown, cdnBaseUrl: string): AppReleasesSummary | null {
+export function buildSummaryFromCdnIndex(
+  indexJson: unknown,
+  cdnBaseUrl: string
+): AppReleasesSummary | null {
+  return buildCatalogFromCdnIndex(indexJson, cdnBaseUrl)?.summary ?? null
+}
+
+export function buildCatalogFromGithubReleases(
+  releasesJson: unknown,
+  cdnBaseUrl: string
+): AppReleasesCatalog | null {
   if (!Array.isArray(releasesJson)) return null
 
   const candidates: CandidateRelease[] = []
@@ -552,7 +600,14 @@ export function buildSummaryFromGithubReleases(releasesJson: unknown, cdnBaseUrl
     })
   }
 
-  return pickSummaryFromCandidates(candidates, 'github', cdnBaseUrl)
+  return buildCatalogFromCandidates(candidates, 'github', cdnBaseUrl)
+}
+
+export function buildSummaryFromGithubReleases(
+  releasesJson: unknown,
+  cdnBaseUrl: string
+): AppReleasesSummary | null {
+  return buildCatalogFromGithubReleases(releasesJson, cdnBaseUrl)?.summary ?? null
 }
 
 const CDN_CACHE_TTL_MS = 60_000
@@ -693,9 +748,9 @@ function parseCdnKeytaoSchemeRelease(
 }
 
 interface GithubFallbackCacheEntry {
-  value?: AppReleasesSummary
+  value?: AppReleasesCatalog
   expiresAt: number
-  inflight?: Promise<AppReleasesSummary | null>
+  inflight?: Promise<AppReleasesCatalog | null>
 }
 
 const githubFallbackCache = new Map<string, GithubFallbackCacheEntry>()
@@ -703,7 +758,7 @@ const githubFallbackCache = new Map<string, GithubFallbackCacheEntry>()
 async function fetchGithubAppReleasesFallback(
   fetchImpl: typeof fetch,
   cdnBaseUrl: string
-): Promise<AppReleasesSummary | null> {
+): Promise<AppReleasesCatalog | null> {
   const now = Date.now()
   const existing = githubFallbackCache.get(cdnBaseUrl)
   if (existing?.value && now < existing.expiresAt) {
@@ -716,7 +771,7 @@ async function fetchGithubAppReleasesFallback(
   const entry: GithubFallbackCacheEntry = existing ?? { expiresAt: 0 }
   githubFallbackCache.set(cdnBaseUrl, entry)
 
-  const inflight = (async (): Promise<AppReleasesSummary | null> => {
+  const inflight = (async (): Promise<AppReleasesCatalog | null> => {
     const controller = new AbortController()
     const abortTimer = setTimeout(() => controller.abort(), 6000)
     try {
@@ -729,7 +784,7 @@ async function fetchGithubAppReleasesFallback(
         }
       )
       if (ghRes.ok) {
-        const parsed = buildSummaryFromGithubReleases(await ghRes.json(), cdnBaseUrl)
+        const parsed = buildCatalogFromGithubReleases(await ghRes.json(), cdnBaseUrl)
         if (parsed) {
           entry.value = parsed
           entry.expiresAt = Date.now() + CDN_OUTAGE_RETRY_MS
@@ -753,21 +808,89 @@ async function fetchGithubAppReleasesFallback(
   return inflight
 }
 
+export async function fetchAppReleasesCatalog(
+  fetchImpl: typeof fetch = fetch,
+  cdnBaseUrl: string = resolvePublicCdnBaseUrl()
+): Promise<AppReleasesCatalog | null> {
+  // 1. Primary: Cloudflare R2 Public CDN index (1-min in-process cache, coalesced, 30s outage cooldown)
+  const cdnCatalog = await fetchCdnCached(
+    `${cdnBaseUrl}/releases/app/index.json`,
+    data => buildCatalogFromCdnIndex(data, cdnBaseUrl),
+    fetchImpl,
+    4000
+  )
+  if (cdnCatalog) return cdnCatalog
+
+  // 2. Fallback: GitHub Releases API (coalesced and cached in-process during CDN outage)
+  return fetchGithubAppReleasesFallback(fetchImpl, cdnBaseUrl)
+}
+
 export async function fetchAppReleasesSummary(
   fetchImpl: typeof fetch = fetch,
   cdnBaseUrl: string = resolvePublicCdnBaseUrl()
 ): Promise<AppReleasesSummary | null> {
-  // 1. Primary: Cloudflare R2 Public CDN index (1-min in-process cache, coalesced, 30s outage cooldown)
-  const cdnSummary = await fetchCdnCached(
-    `${cdnBaseUrl}/releases/app/index.json`,
-    data => buildSummaryFromCdnIndex(data, cdnBaseUrl),
-    fetchImpl,
-    4000
-  )
-  if (cdnSummary) return cdnSummary
+  const catalog = await fetchAppReleasesCatalog(fetchImpl, cdnBaseUrl)
+  return catalog?.summary ?? null
+}
 
-  // 2. Fallback: GitHub Releases API (coalesced and cached in-process during CDN outage)
-  return fetchGithubAppReleasesFallback(fetchImpl, cdnBaseUrl)
+export function parseLinuxPackageQuery(params: URLSearchParams): LinuxPackageQuery | null {
+  const arch = (params.get('arch') ?? '').trim()
+  if (arch !== 'x64' && arch !== 'arm64') return null
+
+  const format = (params.get('format') ?? '').trim()
+  if (format !== 'deb' && format !== 'rpm') return null
+
+  const rawChannel = (params.get('channel') ?? '').trim()
+  if (rawChannel && rawChannel !== 'stable' && rawChannel !== 'alpha') return null
+  const channel: AppReleaseChannel = rawChannel === 'alpha' ? 'alpha' : 'stable'
+
+  const rawVersion = (params.get('version') ?? '').trim()
+  let version: string | null = null
+  if (rawVersion) {
+    const normalized = rawVersion.startsWith('v') ? rawVersion.slice(1) : rawVersion
+    if (!parseFlutterTag(`v${normalized}`)) return null
+    version = normalized
+  }
+
+  return { channel, version, arch, format }
+}
+
+export function resolveLinuxPackage(
+  catalog: AppReleasesCatalog,
+  query: LinuxPackageQuery
+): ResolvedLinuxPackage | null {
+  const release = query.version
+    ? (catalog.releases.find(item => item.version === query.version) ?? null)
+    : catalog.summary[query.channel]
+  if (!release) return null
+
+  const variant =
+    release.platforms.linux.find(
+      item => item.arch === query.arch && item.format === query.format
+    ) ?? null
+  if (!variant) return null
+
+  return {
+    version: release.version,
+    url: variant.url,
+    fallbackUrl: variant.fallbackUrl,
+    sha256: variant.sha256 ?? '',
+    minGlibc: variant.minGlibc ?? '',
+  }
+}
+
+function cleanPipeField(value: string): string {
+  return value.replace(/[|\r\n]/g, '')
+}
+
+export function formatLinuxPackageLine(pkg: ResolvedLinuxPackage): string {
+  return `${[
+    cleanPipeField(pkg.version),
+    cleanPipeField(pkg.url),
+    cleanPipeField(pkg.fallbackUrl),
+    cleanPipeField(pkg.sha256),
+    cleanPipeField(pkg.minGlibc),
+  ].join('|')}\n`
 }
 
 export async function fetchCdnKeytaoSchemeRelease(
