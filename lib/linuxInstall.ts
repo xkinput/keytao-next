@@ -43,7 +43,7 @@ export const LINUX_SUPPORTED_SYSTEMS: readonly LinuxSupportedSystem[] = [
   },
   {
     id: 'opensuse',
-    name: 'openSUSE Tumbleweed',
+    name: 'openSUSE Tumbleweed（KeyTao 4.0 起）',
     packageFormat: 'rpm',
     installMethod: 'zypper install --allow-unsigned-rpm',
     includedInOneLinerSummary: true,
@@ -100,8 +100,8 @@ export interface LinuxDownloadCardSpec {
 export const LINUX_DOWNLOAD_CARDS: readonly LinuxDownloadCardSpec[] = [
   { variantId: 'linux-deb-x64', title: 'deb · x64', distros: 'Ubuntu、Debian' },
   { variantId: 'linux-deb-arm64', title: 'deb · arm64', distros: 'Ubuntu、Debian' },
-  { variantId: 'linux-rpm-x64', title: 'rpm · x64', distros: 'Fedora、openSUSE' },
-  { variantId: 'linux-rpm-arm64', title: 'rpm · arm64', distros: 'Fedora、openSUSE' },
+  { variantId: 'linux-rpm-x64', title: 'rpm · x64', distros: 'Fedora' },
+  { variantId: 'linux-rpm-arm64', title: 'rpm · arm64', distros: 'Fedora' },
 ] as const
 
 export function buildLinuxInstallMarkdown(): string {
@@ -172,7 +172,7 @@ Manual package commands (if the user already downloaded a \`.deb\` or \`.rpm\`):
 
 \`\`\`bash
 ${LINUX_INSTALL_COMMANDS.manual}
-${LINUX_INSTALL_COMMANDS.manualOpenSuse}   # openSUSE
+${LINUX_INSTALL_COMMANDS.manualOpenSuse}   # openSUSE, KeyTao 4.0+
 \`\`\`
 
 ## Step 3: Check Installation & Diagnose Issues

@@ -408,11 +408,23 @@ assert_contains "nobara:dnf" "$(cat "$MOCK_LOG")" "dnf install -y"
 : > "$MOCK_LOG"
 suse_out="$(
   PATH="$TEST_PATH" LC_ALL=zh_CN.UTF-8 KEYTAO_ROOT="$SUSE_ROOT" \
-  MOCK_META_LINE="$RPM_LINE" MOCK_PKG_FILE="$FAKE_DEB_PAYLOAD" MOCK_LOG="$MOCK_LOG" \
+  MOCK_RPM_REQUIRES="(procps-ng or procps)" MOCK_META_LINE="$RPM_LINE" MOCK_PKG_FILE="$FAKE_DEB_PAYLOAD" MOCK_LOG="$MOCK_LOG" \
   bash "$SCRIPT" 2>&1
 )"
 assert_contains "opensuse:zypper" "$(cat "$MOCK_LOG")" "zypper --non-interactive install --allow-unsigned-rpm"
 assert_contains "opensuse:done" "$suse_out" "已安装完成"
+: > "$MOCK_LOG"
+set +e
+suse_old_out="$(
+  PATH="$TEST_PATH" LC_ALL=zh_CN.UTF-8 KEYTAO_ROOT="$SUSE_ROOT" \
+  MOCK_RPM_REQUIRES="procps-ng" MOCK_META_LINE="$RPM_LINE" MOCK_PKG_FILE="$FAKE_DEB_PAYLOAD" MOCK_LOG="$MOCK_LOG" \
+  bash "$SCRIPT" 2>&1
+)"
+suse_old_rc=$?
+set -e
+assert_eq "opensuse-old-rpm:rc" "1" "$suse_old_rc"
+assert_contains "opensuse-old-rpm:msg" "$suse_old_out" "不支持 openSUSE"
+assert_eq "opensuse-old-rpm:untouched" "" "$(cat "$MOCK_LOG")"
 
 # Arch & Manjaro -> bsdtar repackage + pacman -U
 : > "$MOCK_LOG"

@@ -556,6 +556,8 @@ do_install() {
   [[ "${actual_sha,,}" == "${expected_sha,,}" ]] || die "安装包 SHA-256 校验不匹配（期望 ${expected_sha,,}，实际 ${actual_sha,,}），已中止安装。" "Package SHA-256 mismatch (expected ${expected_sha,,}, got ${actual_sha,,}); aborting."
 
   check_min_glibc "$host_glibc" "$(read_package_min_glibc "$pkg_format" "$pkg_file")" "$target_ver"
+  [[ "$family" != "rpm-zypper" ]] || ! rpm -qp --requires "$pkg_file" 2>/dev/null | grep -x 'procps-ng' >/dev/null \
+    || die "KeyTao ${target_ver} 的安装包不支持 openSUSE，未做任何修改。想用预览版，在命令后面加 -s -- --alpha" "The KeyTao ${target_ver} package does not support openSUSE; no changes were made. For the preview, append -s -- --alpha to the command."
   install_package_file "$family" "$pkg_file" "$target_ver" "$arch" "$installed_ver"
   info "KeyTao ${target_ver} 已安装完成。请注销并重新登录，然后打开 KeyTao 安装方案。" "KeyTao ${target_ver} is installed. Log out and back in, then open KeyTao to install a scheme."
 }
