@@ -14,9 +14,9 @@ import {
   lockSchemePackages,
   NO_STORE_HEADERS,
   parseSchemePackageId,
+  scheduleStorageSweep,
   schemeSyncError,
   schemeSyncSession,
-  sweepDueStorageDeletions,
   uploadWindowEnd,
 } from '@/lib/schemeSync'
 
@@ -222,7 +222,7 @@ export async function POST(
     }, { timeout: 25_000 })
 
     if (outcome.shouldSweep) {
-      await sweepDueStorageDeletions().catch(() => undefined)
+      scheduleStorageSweep()
     }
 
     return outcome.response

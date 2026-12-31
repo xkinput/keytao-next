@@ -383,19 +383,23 @@ describe('scheme package metadata', () => {
     expect(mocks.queryRaw.mock.invocationCallOrder[0]).toBeLessThan(mocks.packages.findMany.mock.invocationCallOrder[0])
   })
 
-  it('still returns 201 and keeps due keys queued when post-commit storage sweep fails', async () => {
+  it('still returns 201 and keeps due keys queued when the background storage sweep hangs and fails', async () => {
     mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
       const sql = strings.join(' ')
       if (sql.includes('FROM "users"')) return [{ id: USER_ID }]
       if (sql.includes('FROM "storage_deletions"')) return [{ storageKey: pendingPackage.storageKey }]
       return []
     })
-    mocks.deleteObject.mockRejectedValue(new Error('Storage unavailable'))
+    let failStorage!: (error: Error) => void
+    mocks.deleteObject.mockReturnValue(new Promise((_, reject) => { failStorage = reject }))
     const { POST } = await import('./scheme-packages/route')
+    // The reply arrives while the storage service is still hanging.
     const res = await POST(request('POST', packageMetadata))
     expect(res.status).toBe(201)
     expect(mocks.packages.create).toHaveBeenCalled()
-    expect(mocks.deleteObject).toHaveBeenCalledWith(pendingPackage.storageKey)
+    await vi.waitFor(() => expect(mocks.deleteObject).toHaveBeenCalledWith(pendingPackage.storageKey))
+    failStorage(new Error('Storage unavailable'))
+    await new Promise(resolve => setTimeout(resolve, 0))
     expect(mocks.storageDeletions.deleteMany).not.toHaveBeenCalled()
   })
 })
@@ -564,7 +568,7 @@ describe('scheme package completion and ownership', () => {
     const res = await DELETE(request('DELETE', undefined, '/12'), context())
     expect(res.status).toBe(200)
     expect(mocks.packages.delete).toHaveBeenCalledWith({ where: { id: 12 } })
-    expect(mocks.deleteObject).toHaveBeenCalledWith(pendingPackage.storageKey)
+    await vi.waitFor(() => expect(mocks.deleteObject).toHaveBeenCalledWith(pendingPackage.storageKey))
     expect(mocks.storageDeletions.deleteMany).not.toHaveBeenCalled()
   })
 

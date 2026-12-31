@@ -19,10 +19,10 @@ import {
   MAX_PENDING_PACKAGES,
   NO_STORE_HEADERS,
   PACKAGE_UPLOAD_RETENTION_MS,
+  scheduleStorageSweep,
   schemePackageSelect,
   schemeSyncError,
   schemeSyncSession,
-  sweepDueStorageDeletions,
   uploadWindowEnd,
 } from '@/lib/schemeSync'
 
@@ -165,7 +165,7 @@ export async function POST(request: NextRequest) {
       )
     }, { timeout: 15_000 })
 
-    await sweepDueStorageDeletions().catch(() => undefined)
+    scheduleStorageSweep()
     return resultResponse
   } catch (error) {
     return schemeSyncError(error)

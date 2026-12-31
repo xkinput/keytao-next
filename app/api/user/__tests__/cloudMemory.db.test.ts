@@ -525,6 +525,13 @@ describe('scheme packages kind, replaces, cloud limits, old App compat, and usag
     expect(uploadedObjects.has(t1v1Key)).toBe(false)
     expect(uploadedObjects.has(t1Conflict.storageKey!)).toBe(false)
 
+    // A queued key that a living package still points to is never deleted
+    const livingKey = t1v2.storageKey!
+    await prisma.storageDeletion.create({ data: { storageKey: livingKey, deleteAfter: new Date(0) } })
+    await sweepDueStorageDeletions()
+    expect(uploadedObjects.has(livingKey)).toBe(true)
+    await prisma.storageDeletion.delete({ where: { storageKey: livingKey } })
+
     // Keyboard creation
     const k1 = await uploadPackage({ kind: 'keyboard', schemeKey: 'kb_1', name: 'KB 1' }, { replaces: null })
     expect(k1.completeRes?.status).toBe(200)

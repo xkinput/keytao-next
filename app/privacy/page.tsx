@@ -130,7 +130,7 @@ export default function PrivacyPage() {
         <section className="surface-panel rounded-2xl p-5 sm:p-6">
           <h2 className="text-base font-bold text-foreground">不会记录的内容</h2>
           <p className="mt-3 text-sm leading-relaxed text-default-600">
-            密码框，以及应用标明为隐私的输入框：这里打的字不进输入记忆，也不发给 AI。Mac 和 Linux 不会告诉输入法哪个是浏览器的无痕窗口，所以那里和普通窗口一样。
+            密码框，以及应用标明为隐私的输入框：这里打的字不进输入记忆，也不发给 AI。Mac、Linux 和 iPhone 不会告诉输入法哪个是浏览器的无痕窗口，所以那里和普通窗口一样。
           </p>
         </section>
 

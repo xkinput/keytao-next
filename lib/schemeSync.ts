@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client'
-import { NextResponse } from 'next/server'
+import { after, NextResponse } from 'next/server'
 import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { checkRateLimit } from '@/lib/rateLimit'
@@ -42,18 +42,15 @@ export async function enqueueStorageDeletions(
 }
 
 /**
- * Sweeps expired PENDING package rows across all users into `storage_deletions`,
- * then deletes up to 20 due storage objects across all users using `FOR UPDATE SKIP LOCKED`.
- * Any key whose storage deletion fails remains in `storage_deletions` for a later sweep.
+ * Moves expired PENDING package rows of all users into `storage_deletions`, then deletes
+ * up to 20 due storage objects. Storage is called outside any database transaction, so a slow
+ * or hanging storage service never pins one of the few pool connections. Deleting an object
+ * twice is harmless, and a key whose deletion fails stays queued for a later sweep.
  */
-export async function sweepDueStorageDeletions(now = new Date()): Promise<{
-  expiredPendingMoved: number
-  deletedObjects: number
-  failedObjects: number
-}> {
+export async function sweepDueStorageDeletions(now = new Date()): Promise<void> {
   const cutoff = new Date(now.getTime() - PACKAGE_UPLOAD_RETENTION_MS)
 
-  const expiredPendingMoved = await prisma.$transaction(async tx => {
+  await prisma.$transaction(async tx => {
     const expired = await tx.$queryRaw<Array<{ id: number; storageKey: string; createAt: Date }>>`
       SELECT "id", "storageKey", "createAt"
       FROM "scheme_packages"
@@ -62,7 +59,7 @@ export async function sweepDueStorageDeletions(now = new Date()): Promise<{
       LIMIT ${STORAGE_DELETION_SWEEP_LIMIT}
       FOR UPDATE SKIP LOCKED
     `
-    if (expired.length === 0) return 0
+    if (expired.length === 0) return
     await enqueueStorageDeletions(
       tx,
       expired.map(row => ({
@@ -73,49 +70,39 @@ export async function sweepDueStorageDeletions(now = new Date()): Promise<{
     await tx.schemePackage.deleteMany({
       where: { id: { in: expired.map(row => row.id) } },
     })
-    return expired.length
   }, { timeout: 10_000 })
 
-  const { deletedObjects, failedObjects } = await prisma.$transaction(async tx => {
-    const due = await tx.$queryRaw<Array<{ storageKey: string }>>`
-      SELECT "storageKey"
-      FROM "storage_deletions"
-      WHERE "deleteAfter" <= ${now}
-      ORDER BY "deleteAfter" ASC
-      LIMIT ${STORAGE_DELETION_SWEEP_LIMIT}
-      FOR UPDATE SKIP LOCKED
-    `
-    if (due.length === 0) {
-      return { deletedObjects: 0, failedObjects: 0 }
-    }
+  const due = await prisma.$queryRaw<Array<{ storageKey: string }>>`
+    SELECT d."storageKey"
+    FROM "storage_deletions" d
+    WHERE d."deleteAfter" <= ${now}
+      AND NOT EXISTS (SELECT 1 FROM "scheme_packages" p WHERE p."storageKey" = d."storageKey")
+    ORDER BY d."deleteAfter" ASC
+    LIMIT ${STORAGE_DELETION_SWEEP_LIMIT}
+  `
+  const results = await Promise.allSettled(due.map(row => deleteObject(row.storageKey)))
+  const deleted = due.filter((_, index) => results[index].status === 'fulfilled').map(row => row.storageKey)
+  if (deleted.length > 0) {
+    await prisma.storageDeletion.deleteMany({ where: { storageKey: { in: deleted } } })
+  }
+}
 
-    const results = await Promise.allSettled(
-      due.map(async row => {
-        await deleteObject(row.storageKey)
-        return row.storageKey
-      }),
-    )
+let storageSweepRunning = false
 
-    const succeededKeys: string[] = []
-    let failed = 0
-    for (const result of results) {
-      if (result.status === 'fulfilled') {
-        succeededKeys.push(result.value)
-      } else {
-        failed += 1
-      }
-    }
-
-    if (succeededKeys.length > 0) {
-      await tx.storageDeletion.deleteMany({
-        where: { storageKey: { in: succeededKeys } },
-      })
-    }
-
-    return { deletedObjects: succeededKeys.length, failedObjects: failed }
-  }, { timeout: 25_000 })
-
-  return { expiredPendingMoved, deletedObjects, failedObjects }
+/** Runs one sweep after the reply has been sent; at most one per process at a time. */
+export function scheduleStorageSweep(): void {
+  if (storageSweepRunning) return
+  storageSweepRunning = true
+  const run = () => sweepDueStorageDeletions()
+    .catch(() => undefined)
+    .finally(() => {
+      storageSweepRunning = false
+    })
+  try {
+    after(run)
+  } catch {
+    void run()
+  }
 }
 
 export function cloudLimitErrorMessage(kind: CloudPackageKind, limit: number): string {

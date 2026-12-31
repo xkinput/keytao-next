@@ -6,9 +6,9 @@ import {
   lockSchemePackages,
   NO_STORE_HEADERS,
   parseSchemePackageId,
+  scheduleStorageSweep,
   schemeSyncError,
   schemeSyncSession,
-  sweepDueStorageDeletions,
   uploadWindowEnd,
 } from '@/lib/schemeSync'
 
@@ -65,7 +65,7 @@ export async function DELETE(
     }, { timeout: 15_000 })
 
     if (outcome.shouldSweep) {
-      await sweepDueStorageDeletions().catch(() => undefined)
+      scheduleStorageSweep()
     }
 
     return outcome.response
