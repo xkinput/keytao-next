@@ -181,7 +181,7 @@ describe('scheme sync authentication and rate limits', () => {
     mocks.checkRateLimit.mockReturnValue({ allowed: false, retryAfterMs: 500 })
     const res = await invoke()
     expect(res.status).toBe(429)
-    expect(mocks.checkRateLimit).toHaveBeenCalledWith(expect.stringContaining(String(USER_ID)))
+    expect(mocks.checkRateLimit).toHaveBeenCalledWith(expect.stringContaining(String(USER_ID)), 10)
     expect(mocks.profile.upsert).not.toHaveBeenCalled()
     expect(mocks.packages.create).not.toHaveBeenCalled()
     expect(mocks.deleteObject).not.toHaveBeenCalled()

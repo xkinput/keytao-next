@@ -115,7 +115,8 @@ export async function schemeSyncSession(packages = false) {
   if (!session) {
     return { response: NextResponse.json({ error: '未登录' }, { status: 401, headers: NO_STORE_HEADERS }) }
   }
-  const { allowed, retryAfterMs } = checkRateLimit(`scheme-sync:${session.id}`)
+  // One sync sends list, upload and confirmation right after each other, for every theme and keyboard.
+  const { allowed, retryAfterMs } = checkRateLimit(`scheme-sync:${session.id}`, 10)
   if (!allowed) {
     return {
       response: NextResponse.json({ error: '请求过于频繁', retryAfterMs }, {

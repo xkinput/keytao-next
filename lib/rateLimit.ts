@@ -1,4 +1,4 @@
-// In-memory rate limiter: 2 requests per second per API key (sliding window)
+// In-memory rate limiter: requests per second and key (sliding window), 2 unless the caller allows more
 // ponytail: Per-instance memory only. Move to a shared store for real brute-force protection.
 const requestTimestamps = new Map<string, number[]>()
 
@@ -21,7 +21,7 @@ function removeExpiredKeys() {
   }
 }
 
-export function checkRateLimit(key: string): { allowed: boolean; retryAfterMs: number } {
+export function checkRateLimit(key: string, maxRequests = MAX_REQUESTS): { allowed: boolean; retryAfterMs: number } {
   const now = Date.now()
   const previousTimestamps = requestTimestamps.get(key)
   const timestamps = previousTimestamps?.filter(t => now - t < WINDOW_MS) ?? []
@@ -30,7 +30,7 @@ export function checkRateLimit(key: string): { allowed: boolean; retryAfterMs: n
     requestTimestamps.delete(key)
   }
 
-  if (timestamps.length >= MAX_REQUESTS) {
+  if (timestamps.length >= maxRequests) {
     const retryAfterMs = WINDOW_MS - (now - timestamps[0])
     return { allowed: false, retryAfterMs }
   }

@@ -33,6 +33,11 @@ describe('checkRateLimit', () => {
     expect(result.retryAfterMs).toBeGreaterThan(0)
   })
 
+  it('lets a caller allow more requests per second', () => {
+    for (let i = 0; i < 10; i++) expect(checkRateLimit('sync', 10).allowed).toBe(true)
+    expect(checkRateLimit('sync', 10).allowed).toBe(false)
+  })
+
   it('allows requests again after the window expires', () => {
     checkRateLimit('key-4')
     checkRateLimit('key-4')
