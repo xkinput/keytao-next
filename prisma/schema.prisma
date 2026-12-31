@@ -104,6 +104,12 @@ enum SchemePackageStatus {
   READY
 }
 
+enum SchemePackageKind {
+  scheme
+  theme
+  keyboard
+}
+
 // User model
 model User {
   id         Int        @id @default(autoincrement())
@@ -139,6 +145,7 @@ model User {
   userDictionaryEntries UserDictionaryEntry[] @relation("UserDictionaryEntries")
   schemeProfile        SchemeProfile?
   schemePackages       SchemePackage[]
+  inputMemory          UserInputMemory?
   sponsors             Sponsor[]
   aiSubscription UserSubscription?
   aiUsage AiUsageDaily[]
@@ -276,7 +283,7 @@ model PaymentOrder {
   id Int @id @default(autoincrement())
   orderNo String @unique
   userId Int
-  user User @relation(fields: [userId], references: [id])
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   purpose String @default("SUBSCRIPTION")
   planId Int?
   plan SubscriptionPlan? @relation(fields: [planId], references: [id])
@@ -310,7 +317,7 @@ model RedemptionCode {
   bonusPredict Int @default(0)
   bonusTransform Int @default(0)
   usedByUserId Int?
-  usedBy User? @relation(fields: [usedByUserId], references: [id])
+  usedBy User? @relation(fields: [usedByUserId], references: [id], onDelete: SetNull)
   usedAt DateTime?
   expiresAt DateTime?
   revokedAt DateTime?
@@ -499,6 +506,7 @@ model SchemeProfile {
 model SchemePackage {
   id         Int                 @id @default(autoincrement())
   userId     Int
+  kind       SchemePackageKind   @default(scheme)
   schemeKey  String
   name       String
   version    String?
@@ -511,7 +519,22 @@ model SchemePackage {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([userId, kind, status])
   @@map("scheme_packages")
+}
+
+model UserInputMemory {
+  userId    Int       @id
+  revision  Int       @default(0)
+  count     Int       @default(0)
+  bytes     Int       @default(0)
+  content   Bytes?
+  updatedAt DateTime?
+  clearedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_input_memories")
 }
 
 /// 标签 - 用于搜索关联词条
