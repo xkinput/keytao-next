@@ -240,6 +240,24 @@ describe('GET /api/install/linux-package', () => {
       resolveLinuxPackage(catalog, { channel: 'alpha', version: null, arch: 'x64', format: 'rpm' })?.version
     ).toBe('4.0.0-alpha.5')
 
+    // once the stable release is newer than every test version, channel=alpha gets it too
+    const withStable4 = buildCatalogFromCdnIndex(
+      {
+        releases: [
+          { tag: 'v4.0.0-alpha.5', runtime: 'flutter', prerelease: true, assets: [
+            { name: 'keytao-app-4.0.0-alpha.5-linux-x64.rpm', size: 41_000_000, sha256: SHA_ALPHA },
+          ] },
+          { tag: 'v4.0.0', runtime: 'flutter', prerelease: false, assets: [
+            { name: 'keytao-app-4.0.0-linux-x64.rpm', size: 41_000_000, sha256: SHA_STABLE },
+          ] },
+        ],
+      },
+      'https://dl.keytao.rea.ink'
+    )
+    expect(
+      resolveLinuxPackage(withStable4!, { channel: 'alpha', version: null, arch: 'x64', format: 'rpm' })?.version
+    ).toBe('4.0.0')
+
     // version= stays exact: missing sha256 or missing file returns null (404)
     expect(
       resolveLinuxPackage(catalog, { channel: 'stable', version: '3.0.5', arch: 'x64', format: 'deb' })

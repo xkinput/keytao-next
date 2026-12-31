@@ -878,9 +878,9 @@ export function resolveLinuxPackage(
     }
   }
 
-  const wantPrerelease = query.channel === 'alpha'
+  // Newest first: the test channel gets the stable release once that is newer.
   for (const release of catalog.releases) {
-    if (release.prerelease !== wantPrerelease) continue
+    if (release.prerelease && query.channel !== 'alpha') continue
     const variant = findValidLinuxVariant(release, query.arch, query.format)
     if (variant) {
       return {

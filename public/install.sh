@@ -262,13 +262,12 @@ install_package_file() {
       local post_ver="" dnf_rc=0
       run_privileged dnf install -y "$pkg_file" </dev/null || dnf_rc=$?
       post_ver="$(get_installed_version "$family")"
-      if [[ -n "$post_ver" && "$(normalize_ver "$post_ver")" != "$(normalize_ver "$version")" ]]; then
+      # dnf ends with 0 and does nothing when the installed package is newer.
+      if (( dnf_rc == 0 )) && [[ -n "$post_ver" && "$(normalize_ver "$post_ver")" != "$(normalize_ver "$version")" ]]; then
         info "即将使用 sudo 执行：dnf downgrade -y ${pkg_file}。" "About to run with sudo: dnf downgrade -y ${pkg_file}."
         run_privileged dnf downgrade -y "$pkg_file" </dev/null
-      elif (( dnf_rc != 0 )); then
-        return "$dnf_rc"
       fi
-      return 0
+      return "$dnf_rc"
       ;;
     rpm-zypper)
       require_cmd zypper
@@ -415,7 +414,7 @@ do_check() {
   fi
   if (( ! is_ibus && ! is_wayland )) && [[ -z "${XMODIFIERS:-}" ]]; then
     local xmod_fix="printf '\\nexport XMODIFIERS=\"@im=keytao\"\\n' >> ~/.profile"
-    (( is_kde )) && xmod_fix="mkdir -p ~/.config/environment.d && printf 'XMODIFIERS=@im=keytao\\n' > ~/.config/environment.d/keytao.conf"
+    (( is_kde )) && xmod_fix="mkdir -p \"\${XDG_CONFIG_HOME:-\$HOME/.config}/environment.d\" && printf 'XMODIFIERS=@im=keytao\\n' > \"\${XDG_CONFIG_HOME:-\$HOME/.config}/environment.d/keytao.conf\""
     report_issue "X11 会话未设置 XMODIFIERS=@im=keytao" "XMODIFIERS=@im=keytao is not set in this X11 session" "$xmod_fix"
   fi
   if proc_running fcitx5 || proc_running fcitx; then
@@ -525,8 +524,9 @@ do_install() {
       return 0
     fi
     if [[ -z "$req_ver" ]] && ver_lt "$target_ver" "$installed_ver"; then
-      info "已安装更新的 KeyTao ${installed_ver}（当前通道版本为 ${target_ver}），未做任何修改。继续使用测试版请加 --alpha；如需回退，请运行 --version ${target_ver}。" \
-        "Newer KeyTao ${installed_ver} is already installed (channel has ${target_ver}); no changes were made. Use --alpha to stay on test versions, or --version ${target_ver} to downgrade."
+      info "已安装更新的 KeyTao ${installed_ver}（当前通道版本为 ${target_ver}），未做任何修改。" "Newer KeyTao ${installed_ver} is already installed (channel has ${target_ver}); no changes were made."
+      [[ "$channel" == "alpha" ]] || info "继续使用测试版请加 --alpha。" "Use --alpha to stay on test versions."
+      info "如需回退，请运行 --version ${target_ver}。" "Use --version ${target_ver} to downgrade."
       return 0
     fi
   fi

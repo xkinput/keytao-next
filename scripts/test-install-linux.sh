@@ -302,7 +302,7 @@ cat > "$MOCK_BIN/dnf" <<'EOF'
 #!/usr/bin/env bash
 printf 'dnf %s\n' "$*" >> "$MOCK_LOG"
 if [[ "${1:-}" == "install" && "${MOCK_DNF_REJECT_INSTALL:-0}" == "1" ]]; then
-  exit 0
+  exit "${MOCK_DNF_INSTALL_RC:-0}"
 fi
 if [[ ( "${1:-}" == "install" || "${1:-}" == "downgrade" ) && "${MOCK_PM_NOOP:-0}" != "1" && -n "${MOCK_STATE_VER:-}" ]]; then
   if [[ -n "${MOCK_NEXT_VER:-}" ]]; then
@@ -673,6 +673,20 @@ assert_contains "dnf-alpha4-to-4:install-tried" "$(cat "$MOCK_LOG")" "dnf instal
 assert_contains "dnf-alpha4-to-4:downgrade-fallback" "$(cat "$MOCK_LOG")" "dnf downgrade -y"
 assert_contains "dnf-alpha4-to-4:done" "$dnf_up_out" "is installed"
 
+# 5b2. A failed dnf install (sudo cancelled, missing dependency) must not try a downgrade
+reset_state "3.0.4"
+set +e
+dnf_fail_out="$(
+  PATH="$TEST_PATH" LC_ALL=en_US.UTF-8 KEYTAO_ROOT="$FEDORA_ROOT" MOCK_STATE_VER="$MOCK_STATE_VER" \
+  MOCK_DNF_REJECT_INSTALL=1 MOCK_DNF_INSTALL_RC=1 MOCK_META_LINE="$V4_RPM_LINE" MOCK_PKG_FILE="$FAKE_DEB_PAYLOAD" MOCK_LOG="$MOCK_LOG" \
+  bash "$SCRIPT" 2>&1
+)"
+dnf_fail_rc=$?
+set -e
+assert_eq "dnf-install-failed:rc" "1" "$dnf_fail_rc"
+assert_not_contains "dnf-install-failed:no-downgrade" "$(cat "$MOCK_LOG")" "dnf downgrade"
+assert_not_contains "dnf-install-failed:not-done" "$dnf_fail_out" "is installed."
+
 # 5c. 4.0.0-alpha.4 -> 4.0.0 on deb: always --allow-downgrades and preview shows it
 reset_state "4.0.0-alpha.4"
 deb_up_out="$(
@@ -703,6 +717,7 @@ keep_v4_out="$(
   bash "$SCRIPT" --alpha 2>&1
 )"
 assert_contains "newer-v4-alpha:mentions-version" "$keep_v4_out" "--version 4.0.0-alpha.5"
+assert_not_contains "newer-v4-alpha:no-alpha-hint" "$keep_v4_out" "--alpha"
 assert_eq "newer-v4-alpha:no-sudo" "" "$(cat "$MOCK_LOG")"
 
 # 5f. Explicit --version 3.0.4 DOES go back from 1:4.0.0~alpha.5
