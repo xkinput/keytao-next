@@ -3,6 +3,7 @@ import { gzipSync } from 'node:zlib'
 import { NextRequest } from 'next/server'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { prisma } from '@/lib/prisma'
+import { PACKAGE_UPLOAD_RETENTION_MS, sweepDueStorageDeletions } from '@/lib/schemeSync'
 import { getUserAiEntitlement } from '@/lib/services/aiEntitlement'
 import { resetRateLimit } from '@/lib/sharedRateLimit'
 
@@ -152,6 +153,11 @@ afterAll(async () => {
   if (createdUserIds.length > 0) {
     await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } })
   }
+  await prisma.storageDeletion.deleteMany({
+    where: {
+      OR: createdUserIds.map(id => ({ storageKey: { startsWith: `scheme-packages/${id}/` } })),
+    },
+  }).catch(() => undefined)
 })
 
 describe('input memory routes (PostgreSQL)', () => {
@@ -233,11 +239,32 @@ describe('input memory routes (PostgreSQL)', () => {
     expect(getOk.headers.get('cache-control')).toBe('no-store')
     expect(Buffer.from(await getOk.arrayBuffer()).equals(doc)).toBe(true)
 
-    // Wrong key -> 503
+    // Wrong key -> GET returns 503, PUT refuses to overwrite (503) and leaves KEY_1 data intact,
+    // while GET meta stays 200
     process.env.INPUT_MEMORY_KEY = OTHER_KEY
+    const metaUnderWrongKey = await metaRoute.GET()
+    expect(metaUnderWrongKey.status).toBe(200)
+    expect(await metaUnderWrongKey.json()).toMatchObject({ revision: 1, count: 5 })
     const getWrongKey = await contentRoute.GET()
     expect(getWrongKey.status).toBe(503)
+    const putWrongKey = await contentRoute.PUT(memoryPutRequest(makeMemoryGzip(2, 'bad'), 1))
+    expect(putWrongKey.status).toBe(503)
     process.env.INPUT_MEMORY_KEY = TEST_KEY
+
+    // Restoring KEY_1 still decrypts the original revision 1 content untouched
+    const getAfterRollback = await contentRoute.GET()
+    expect(getAfterRollback.status).toBe(200)
+    expect(getAfterRollback.headers.get('x-memory-revision')).toBe('1')
+    expect(Buffer.from(await getAfterRollback.arrayBuffer()).equals(doc)).toBe(true)
+
+    // >256 T lines rejected with 400
+    const tooManyTLines = ['M\t1']
+    for (let i = 0; i < 257; i++) {
+      tooManyTLines.push(`T\td${String(i).padStart(4, '0')}\t${i}`)
+    }
+    expect(
+      (await contentRoute.PUT(memoryPutRequest(gzipSync(Buffer.from(tooManyTLines.join('\n') + '\n')), 1))).status,
+    ).toBe(400)
 
     // 409 stale base
     const stalePut = await contentRoute.PUT(memoryPutRequest(makeMemoryGzip(6), 0))
@@ -263,20 +290,70 @@ describe('input memory routes (PostgreSQL)', () => {
     expect((await contentRoute.GET()).status).toBe(404)
   })
 
-  it('serializes two concurrent PUTs with the same base revision via row lock', async () => {
+  it('caps concurrent PUTs at 1 per user and 4 per process with 429 + Retry-After', async () => {
     const contentRoute = await import('../input-memory/content/route')
     const user = await createUser('race_put')
     setSessionUser(user)
 
-    const [r1, r2] = await Promise.all([
-      contentRoute.PUT(memoryPutRequest(makeMemoryGzip(3, 'a'), 0)),
-      contentRoute.PUT(memoryPutRequest(makeMemoryGzip(4, 'b'), 0)),
-    ])
-    const statuses = [r1.status, r2.status].sort((a, b) => a - b)
-    expect(statuses).toEqual([200, 409])
+    // Hold the first request open inside body streaming so a second PUT for the same user collides.
+    const controllers: ReadableStreamDefaultController<Uint8Array>[] = []
+    const slowBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controllers.push(controller)
+      },
+    })
+    const firstReq = new NextRequest('http://localhost/api/user/input-memory/content', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/gzip', 'X-Memory-Base': '0' },
+      body: slowBody,
+      // @ts-expect-error node fetch duplex
+      duplex: 'half',
+    })
+    const firstPromise = contentRoute.PUT(firstReq)
+    await new Promise(resolve => setTimeout(resolve, 40))
 
-    const conflict = r1.status === 409 ? r1 : r2
-    expect(await conflict.json()).toMatchObject({ revision: 1 })
+    const secondRes = await contentRoute.PUT(memoryPutRequest(makeMemoryGzip(4, 'b'), 0))
+    expect(secondRes.status).toBe(429)
+    expect(Number(secondRes.headers.get('retry-after'))).toBeGreaterThanOrEqual(1)
+
+    controllers[0].enqueue(new Uint8Array(makeMemoryGzip(3, 'a')))
+    controllers[0].close()
+    const firstRes = await firstPromise
+    expect(firstRes.status).toBe(200)
+
+    // Process-wide cap of 4 concurrent PUTs across distinct users
+    const users = await Promise.all([1, 2, 3, 4, 5].map(i => createUser(`proc_cap_${i}`)))
+    const heldControllers: ReadableStreamDefaultController<Uint8Array>[] = []
+    const inFlight: Promise<Response>[] = []
+    for (let i = 0; i < 4; i++) {
+      setSessionUser(users[i])
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          heldControllers.push(c)
+        },
+      })
+      inFlight.push(contentRoute.PUT(new NextRequest('http://localhost/api/user/input-memory/content', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/gzip', 'X-Memory-Base': '0' },
+        body: stream,
+        // @ts-expect-error node fetch duplex
+        duplex: 'half',
+      })))
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+
+    // 5th distinct user hits global cap -> 429 with Retry-After
+    setSessionUser(users[4])
+    const fifthRes = await contentRoute.PUT(memoryPutRequest(makeMemoryGzip(1, 'e'), 0))
+    expect(fifthRes.status).toBe(429)
+    expect(Number(fifthRes.headers.get('retry-after'))).toBeGreaterThanOrEqual(1)
+
+    for (let i = 0; i < 4; i++) {
+      heldControllers[i].enqueue(new Uint8Array(makeMemoryGzip(1, `u${i}`)))
+      heldControllers[i].close()
+    }
+    const settled = await Promise.all(inFlight)
+    expect(settled.map(r => r.status)).toEqual([200, 200, 200, 200])
   })
 
   it('serializes concurrent PUT against DELETE cleanly via row lock', async () => {
@@ -365,12 +442,12 @@ describe('scheme packages kind, replaces, cloud limits, old App compat, and usag
     const userB = await createUser('pkg_b')
     setSessionUser(userA)
 
-    // Trial counts as free (3/3/3)
+    // Trial counts as free (3/3/3), even if the subscription row has a paid tier
     const now = new Date()
     await prisma.userSubscription.create({
       data: {
         userId: userA.id,
-        tier: 'trial',
+        tier: 'pro',
         status: 'TRIAL',
         source: 'TRIAL',
         startsAt: new Date(now.getTime() - 10_000),
@@ -407,16 +484,37 @@ describe('scheme packages kind, replaces, cloud limits, old App compat, and usag
     const t1v1Id = t1v1.id!
     const t1v1Key = t1v1.storageKey!
 
-    // Wrong replaces -> 409 { currentId }
+    // Wrong replaces -> 409 { currentId }, PENDING row removed immediately and key queued in storage_deletions
     const t1Conflict = await uploadPackage({ kind: 'theme', schemeKey: 'theme_1', name: 'Theme 1 bad' }, { replaces: null })
     expect(t1Conflict.completeRes?.status).toBe(409)
     expect(await t1Conflict.completeRes?.json()).toMatchObject({ currentId: t1v1Id })
+    expect(await prisma.schemePackage.findUnique({ where: { id: t1Conflict.id! } })).toBeNull()
+    expect(await prisma.storageDeletion.findUnique({ where: { storageKey: t1Conflict.storageKey! } })).not.toBeNull()
 
-    // Correct replaces -> 200, old DB row removed, old object deleted
+    // Correct replaces -> 200, old DB row removed, old key queued for end of upload window (not deleted prematurely)
     const t1v2 = await uploadPackage({ kind: 'theme', schemeKey: 'theme_1', name: 'Theme 1 v2' }, { replaces: t1v1Id })
     expect(t1v2.completeRes?.status).toBe(200)
     expect(await prisma.schemePackage.findUnique({ where: { id: t1v1Id } })).toBeNull()
-    expect(mocks.deleteObject).toHaveBeenCalledWith(t1v1Key)
+    expect(mocks.deleteObject).not.toHaveBeenCalledWith(t1v1Key)
+    const queuedReplace = await prisma.storageDeletion.findUnique({ where: { storageKey: t1v1Key } })
+    expect(queuedReplace).not.toBeNull()
+    expect(queuedReplace!.deleteAfter.getTime()).toBeGreaterThan(Date.now())
+
+    // Sweeping after upload window deletes due keys and keeps failed deletions in storage_deletions
+    mocks.deleteObject.mockRejectedValueOnce(new Error('transient R2 502'))
+    await sweepDueStorageDeletions(new Date(Date.now() + PACKAGE_UPLOAD_RETENTION_MS + 60_000))
+    const remainingAfterFailure = await prisma.storageDeletion.findMany({
+      where: { storageKey: { in: [t1v1Key, t1Conflict.storageKey!] } },
+    })
+    expect(remainingAfterFailure.length).toBe(1)
+
+    await sweepDueStorageDeletions(new Date(Date.now() + PACKAGE_UPLOAD_RETENTION_MS + 60_000))
+    const remainingAfterRetry = await prisma.storageDeletion.findMany({
+      where: { storageKey: { in: [t1v1Key, t1Conflict.storageKey!] } },
+    })
+    expect(remainingAfterRetry).toEqual([])
+    expect(uploadedObjects.has(t1v1Key)).toBe(false)
+    expect(uploadedObjects.has(t1Conflict.storageKey!)).toBe(false)
 
     // Keyboard creation
     const k1 = await uploadPackage({ kind: 'keyboard', schemeKey: 'kb_1', name: 'KB 1' }, { replaces: null })
@@ -492,5 +590,65 @@ describe('scheme packages kind, replaces, cloud limits, old App compat, and usag
     expect(litePlan?.cloudLimits).toEqual({ themes: 10, keyboards: 10, schemes: 10 })
     expect(proPlan?.cloudLimits).toEqual({ themes: 30, keyboards: 30, schemes: 20 })
     expect(maxPlan?.cloudLimits).toEqual({ themes: 100, keyboards: 100, schemes: 50 })
+  })
+
+  it('sweeps expired PENDING rows and due storage_deletions across users without locking out rejected uploads', async () => {
+    const pkgsRoute = await import('../scheme-packages/route')
+    const completeRoute = await import('../scheme-packages/[id]/complete/route')
+    const itemRoute = await import('../scheme-packages/[id]/route')
+
+    const userA = await createUser('sweep_a')
+    const userB = await createUser('sweep_b')
+
+    // User A leaves an expired PENDING row directly in DB (never uploads again)
+    const oldCreatedAt = new Date(Date.now() - PACKAGE_UPLOAD_RETENTION_MS - 60_000)
+    const expiredKey = `scheme-packages/${userA.id}/expired-abandoned.zip`
+    uploadedObjects.set(expiredKey, { size: 128, sha256: SHA256 })
+    const abandoned = await prisma.schemePackage.create({
+      data: {
+        userId: userA.id,
+        kind: 'theme',
+        schemeKey: 'abandoned',
+        name: 'Abandoned',
+        size: 128,
+        sha256: SHA256,
+        storageKey: expiredKey,
+        status: 'PENDING',
+        createAt: oldCreatedAt,
+      },
+    })
+
+    // User B hits 6 consecutive 409 conflicts on complete -> never locked out of POST!
+    setSessionUser(userB)
+    const first = await uploadPackage({ kind: 'theme', schemeKey: 'b_t1', name: 'B T1' }, { replaces: null })
+    expect(first.completeRes?.status).toBe(200)
+    for (let i = 0; i < 6; i++) {
+      const conflict = await uploadPackage({ kind: 'theme', schemeKey: 'b_t1', name: `Conflict ${i}` }, { replaces: null })
+      expect(conflict.createRes.status).toBe(201)
+      expect(conflict.completeRes?.status).toBe(409)
+    }
+    // User B can still POST a new package immediately
+    const afterConflicts = await pkgsRoute.POST(packageRequest('POST', {
+      kind: 'theme',
+      schemeKey: 'b_t2',
+      name: 'B T2',
+      size: 256,
+      sha256: SHA256,
+    }))
+    expect(afterConflicts.status).toBe(201)
+    const afterJson = await afterConflicts.json() as { id: number }
+
+    // User A's abandoned expired PENDING row was swept by User B's activity and its R2 object deleted!
+    expect(await prisma.schemePackage.findUnique({ where: { id: abandoned.id } })).toBeNull()
+    expect(uploadedObjects.has(expiredKey)).toBe(false)
+    expect(await prisma.storageDeletion.findUnique({ where: { storageKey: expiredKey } })).toBeNull()
+
+    // User B can DELETE a freshly created package immediately; storage key is queued for end of upload window
+    const delRes = await itemRoute.DELETE(packageRequest('DELETE', undefined, `/${afterJson.id}`), idContext(afterJson.id))
+    expect(delRes.status).toBe(200)
+    expect(await prisma.schemePackage.findUnique({ where: { id: afterJson.id } })).toBeNull()
+
+    // Clean up pending complete route unused import check
+    expect(typeof completeRoute.POST).toBe('function')
   })
 })

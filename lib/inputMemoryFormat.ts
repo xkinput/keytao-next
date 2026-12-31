@@ -7,6 +7,35 @@ export const MAX_LINE_BYTES = 1024
 export const MAX_MARKS = 5_000
 export const MAX_DICT_TICKS = 256
 export const DEFAULT_BODY_READ_TIMEOUT_MS = 15_000
+export const INPUT_MEMORY_MAX_USER_CONCURRENT_PUTS = 1
+export const INPUT_MEMORY_MAX_PROCESS_CONCURRENT_PUTS = 4
+export const INPUT_MEMORY_CONCURRENCY_RETRY_AFTER_SEC = 2
+
+const activePutsByUser = new Map<number, number>()
+let activeProcessPuts = 0
+
+export function acquireInputMemoryPutSlot(userId: number): boolean {
+  const userActive = activePutsByUser.get(userId) ?? 0
+  if (
+    userActive >= INPUT_MEMORY_MAX_USER_CONCURRENT_PUTS
+    || activeProcessPuts >= INPUT_MEMORY_MAX_PROCESS_CONCURRENT_PUTS
+  ) {
+    return false
+  }
+  activePutsByUser.set(userId, userActive + 1)
+  activeProcessPuts += 1
+  return true
+}
+
+export function releaseInputMemoryPutSlot(userId: number): void {
+  const userActive = activePutsByUser.get(userId) ?? 0
+  if (userActive <= 1) {
+    activePutsByUser.delete(userId)
+  } else {
+    activePutsByUser.set(userId, userActive - 1)
+  }
+  activeProcessPuts = Math.max(0, activeProcessPuts - 1)
+}
 
 const WRITE_CHUNK_BYTES = 16 * 1024
 const EMPTY_BUFFER = Buffer.alloc(0)
