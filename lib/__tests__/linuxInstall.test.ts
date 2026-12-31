@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { GET } from '@/app/install/linux.md/route'
 import {
   formatLinuxSupportedSummary,
+  getLinuxInstallCommand,
   LINUX_AI_PROMPT,
   LINUX_INSTALL_COMMANDS,
   LINUX_INSTALL_GUIDE_URL,
@@ -16,11 +17,13 @@ describe('Linux install shared metadata and /install/linux.md route', () => {
     )
   })
 
-  it('keeps the AI prompt pointed at the shared linux.md URL', () => {
+  it('keeps the AI prompt pointed at the shared linux.md URL and switches one-liner by channel', () => {
     expect(LINUX_AI_PROMPT).toContain(LINUX_INSTALL_GUIDE_URL)
     expect(LINUX_INSTALL_COMMANDS.install).toContain(LINUX_INSTALL_SCRIPT_URL)
     expect(LINUX_INSTALL_COMMANDS.check).toContain('--check')
     expect(LINUX_INSTALL_COMMANDS.uninstall).toContain('--uninstall')
+    expect(getLinuxInstallCommand('stable')).toBe(LINUX_INSTALL_COMMANDS.install)
+    expect(getLinuxInstallCommand('alpha')).toBe(`${LINUX_INSTALL_COMMANDS.install} -s -- --alpha`)
   })
 
   it('serves /install/linux.md as text/markdown containing shared commands and systems', async () => {
@@ -37,9 +40,17 @@ describe('Linux install shared metadata and /install/linux.md route', () => {
     }
     expect(body).toContain('sudo')
     expect(body).toContain('kwriteconfig6')
+    expect(body).toContain('kwriteconfig5')
+    expect(body).toContain('--notify')
+    expect(body).toContain('${XDG_CONFIG_HOME:-$HOME/.config}/kwinrc')
+    expect(body).toContain('/usr/share/applications/keytao-wayland-launcher.desktop')
     expect(body).toContain('keytao-ime --version')
     expect(body).toContain('/api/install/linux-package')
     expect(body).toContain('XMODIFIERS=@im=keytao')
     expect(body).toContain('Input Sources')
+    expect(body).not.toContain('printenv XMODIFIERS GTK_IM_MODULE QT_IM_MODULE')
+    expect(body).toContain('XMODIFIERS=%s')
+    expect(body).toContain('GTK_IM_MODULE=%s')
+    expect(body).toContain('QT_IM_MODULE=%s')
   })
 })

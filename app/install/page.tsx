@@ -408,6 +408,7 @@ export default function InstallPage() {
               className="surface-panel rounded-2xl p-5 sm:p-6"
             >
               <LinuxGuide
+                channel={activeChannel}
                 linuxVariants={activeAppRelease?.platforms.linux ?? []}
                 releaseUrl={activeAppRelease?.releaseUrl || APP_RELEASES_URL}
               />

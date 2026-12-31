@@ -2,9 +2,10 @@
 
 import { useRef, useState } from 'react'
 import { IconCheck, IconCopy } from '@tabler/icons-react'
-import type { AppInstallerVariant } from '@/lib/appReleases'
+import type { AppInstallerVariant, AppReleaseChannel } from '@/lib/appReleases'
 import {
   formatLinuxSupportedSummary,
+  getLinuxInstallCommand,
   LINUX_AI_PROMPT,
   LINUX_APP_RELEASES_URL,
   LINUX_DOCS_URL,
@@ -22,6 +23,7 @@ const TABS: readonly { id: LinuxTabId; label: string }[] = [
 ]
 
 interface LinuxGuideProps {
+  channel?: AppReleaseChannel
   linuxVariants?: readonly AppInstallerVariant[]
   releaseUrl?: string
 }
@@ -65,6 +67,7 @@ function CommandBlock({
 }
 
 export default function LinuxGuide({
+  channel = 'stable',
   linuxVariants = [],
   releaseUrl = LINUX_APP_RELEASES_URL,
 }: LinuxGuideProps) {
@@ -74,6 +77,7 @@ export default function LinuxGuide({
 
   const variantById = new Map(linuxVariants.map(v => [v.id, v]))
   const supportedSummary = formatLinuxSupportedSummary()
+  const installCommand = getLinuxInstallCommand(channel)
 
   async function handleCopy(id: string, text: string) {
     try {
@@ -146,7 +150,7 @@ export default function LinuxGuide({
         hidden={activeTab !== 'cmd'}
       >
         <CommandBlock
-          code={LINUX_INSTALL_COMMANDS.install}
+          code={installCommand}
           copyId="linux-cmd"
           copiedId={copiedId}
           onCopy={handleCopy}

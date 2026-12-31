@@ -84,6 +84,10 @@ export const LINUX_INSTALL_COMMANDS = {
   manualOpenSuse: 'sudo zypper install --allow-unsigned-rpm ./keytao-app-*.rpm',
 } as const
 
+export function getLinuxInstallCommand(channel: 'stable' | 'alpha' = 'stable'): string {
+  return channel === 'alpha' ? LINUX_INSTALL_COMMANDS.installAlpha : LINUX_INSTALL_COMMANDS.install
+}
+
 export const LINUX_AI_PROMPT = [
   '请在这台 Linux 电脑上安装 KeyTao 键道输入法。',
   `先读 ${LINUX_INSTALL_GUIDE_URL} ，照里面的步骤做。`,
@@ -136,8 +140,8 @@ Run read-only commands first to understand the environment:
 \`\`\`bash
 uname -m
 cat /etc/os-release
-printf 'desktop=%s session=%s\n' "\${XDG_CURRENT_DESKTOP:-}" "\${XDG_SESSION_TYPE:-}"
-printenv XMODIFIERS GTK_IM_MODULE QT_IM_MODULE || true
+printf 'desktop=%s session=%s\\n' "\${XDG_CURRENT_DESKTOP:-}" "\${XDG_SESSION_TYPE:-}"
+printf 'XMODIFIERS=%s GTK_IM_MODULE=%s QT_IM_MODULE=%s\\n' "\${XMODIFIERS:-}" "\${GTK_IM_MODULE:-}" "\${QT_IM_MODULE:-}"
 pgrep -af 'keytao|fcitx|ibus' || true
 \`\`\`
 
@@ -206,10 +210,11 @@ If \`--check\` runs outside a graphical session (SSH / TTY / container), it repo
 ### KDE Plasma (Wayland)
 
 - After logging out and back in, \`keytao-ime\` configures KWin's Virtual Keyboard automatically **unless another input method is already configured**.
-- If another virtual keyboard (such as Fcitx5 or Maliit) is configured, KeyTao will not overwrite it. Select **KeyTao / 键道输入法 (Wayland)** in **System Settings -> Keyboard -> Virtual Keyboard**, or (after asking the user) run:
+- If another virtual keyboard (such as Fcitx5 or Maliit) is configured, KeyTao will not overwrite it. Select **KeyTao / 键道输入法 (Wayland)** in **System Settings -> Keyboard -> Virtual Keyboard**, or (after asking the user) run (\`kwriteconfig6\` on Plasma 6, or \`kwriteconfig5\` on Plasma 5):
 
 \`\`\`bash
-kwriteconfig6 --file "\$HOME/.config/kwinrc" --group Wayland --key InputMethod keytao-wayland-launcher.desktop
+kwriteconfig6 --notify --file "\${XDG_CONFIG_HOME:-\$HOME/.config}/kwinrc" --group Wayland --key InputMethod /usr/share/applications/keytao-wayland-launcher.desktop
+# On Plasma 5 (e.g. Kubuntu 24.04), use kwriteconfig5 instead of kwriteconfig6.
 \`\`\`
 
 - For XWayland apps, you may ask the user before setting \`XMODIFIERS=@im=keytao\` in \`~/.config/environment.d/keytao.conf\`. Do **not** globally set \`GTK_IM_MODULE\` or \`QT_IM_MODULE\`.
