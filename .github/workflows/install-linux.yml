@@ -93,6 +93,7 @@ jobs:
           EXPECT: ${{ matrix.distro.name == 'opensuse-tumbleweed' && matrix.channel == 'stable' && 'install-or-refuse' || matrix.distro.expect }}
           OPTIONAL: ${{ matrix.distro.optional }}
           CHANNEL: ${{ matrix.channel }}
+          TEST_TRUNCATION: ${{ matrix.distro.name == 'ubuntu-24.04' && matrix.channel == 'stable' && '1' || '0' }}
         run: |
           set -euo pipefail
           if ! docker pull "$IMAGE"; then
@@ -115,6 +116,7 @@ jobs:
           docker run --rm \
             --network host \
             -e "KEYTAO_BASE_URL=$KEYTAO_BASE_URL" \
+            -e "TEST_TRUNCATION=$TEST_TRUNCATION" \
             -v "$PWD:/work:ro" \
             "$IMAGE" \
             bash /work/scripts/ci-verify-linux-install.sh "$CHANNEL" "$EXPECT"
