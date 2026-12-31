@@ -3,24 +3,17 @@ import { isActiveSubscription } from '@/lib/services/aiQuota'
 export type CloudTier = 'free' | 'lite' | 'pro' | 'max'
 export type CloudPackageKind = 'scheme' | 'theme' | 'keyboard'
 
-export interface CloudLimits {
-  themes: number
-  keyboards: number
-  schemes: number
-  memoryEntries: number
-}
-
 export interface PublicCloudLimits {
   themes: number
   keyboards: number
   schemes: number
 }
 
-export const CLOUD_LIMITS: Readonly<Record<CloudTier, Readonly<CloudLimits>>> = {
-  free: { themes: 3, keyboards: 3, schemes: 3, memoryEntries: 2_000 },
-  lite: { themes: 10, keyboards: 10, schemes: 10, memoryEntries: 10_000 },
-  pro: { themes: 30, keyboards: 30, schemes: 20, memoryEntries: 30_000 },
-  max: { themes: 100, keyboards: 100, schemes: 50, memoryEntries: 100_000 },
+export const PUBLIC_CLOUD_LIMITS: Readonly<Record<CloudTier, Readonly<PublicCloudLimits>>> = {
+  free: { themes: 3, keyboards: 3, schemes: 3 },
+  lite: { themes: 10, keyboards: 10, schemes: 10 },
+  pro: { themes: 30, keyboards: 30, schemes: 20 },
+  max: { themes: 100, keyboards: 100, schemes: 50 },
 }
 
 export const PACKAGE_MAX_BYTES: Readonly<Record<CloudPackageKind, number>> = {
@@ -45,7 +38,7 @@ export function isCloudPackageKind(value: unknown): value is CloudPackageKind {
   return value === 'scheme' || value === 'theme' || value === 'keyboard'
 }
 
-export function packageLimitForKind(limits: CloudLimits, kind: CloudPackageKind): number {
+export function packageLimitForKind(limits: PublicCloudLimits, kind: CloudPackageKind): number {
   if (kind === 'theme') return limits.themes
   if (kind === 'keyboard') return limits.keyboards
   return limits.schemes
@@ -54,7 +47,7 @@ export function packageLimitForKind(limits: CloudLimits, kind: CloudPackageKind)
 export function publicCloudLimitsForTier(tier: string): PublicCloudLimits {
   const normalized: CloudTier =
     tier === 'lite' || tier === 'pro' || tier === 'max' ? tier : 'free'
-  const { themes, keyboards, schemes } = CLOUD_LIMITS[normalized]
+  const { themes, keyboards, schemes } = PUBLIC_CLOUD_LIMITS[normalized]
   return { themes, keyboards, schemes }
 }
 
@@ -67,13 +60,14 @@ export interface SubscriptionForCloudTier {
 
 /**
  * Resolves the effective cloud tier using the same active-subscription rule as AI plans.
- * Trial, expired, canceled, revoked, and missing subscriptions all map to `free`.
+ * Trial, expired, canceled, revoked, and missing subscriptions all map to `free`,
+ * regardless of the tier stored on a trial row.
  */
 export function resolveCloudTier(
   subscription: SubscriptionForCloudTier | null,
   now = new Date(),
 ): CloudTier {
-  if (!isActiveSubscription(subscription, now) || !subscription) {
+  if (!subscription || subscription.status !== 'ACTIVE' || !isActiveSubscription(subscription, now)) {
     return 'free'
   }
   if (subscription.tier === 'lite' || subscription.tier === 'pro' || subscription.tier === 'max') {

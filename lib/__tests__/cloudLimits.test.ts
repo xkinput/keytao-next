@@ -1,10 +1,12 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   CLOUD_LIMITS,
   maxStoredSchemeVersions,
   publicCloudLimitsForTier,
   resolveCloudTier,
-} from '@/lib/cloudLimitsData'
+} from '@/lib/cloudLimits'
 
 describe('cloudLimits', () => {
   const now = new Date('2026-12-31T08:00:00Z')
@@ -20,9 +22,17 @@ describe('cloudLimits', () => {
     })
   })
 
-  it('maps active paid tiers and treats trial, expired, revoked, canceled, future, and missing as free', () => {
+  it('keeps memoryEntries out of client-safe cloudLimitsData.ts', () => {
+    const src = fs.readFileSync(path.resolve(process.cwd(), 'lib/cloudLimitsData.ts'), 'utf8')
+    expect(src).not.toContain('memoryEntries')
+    expect(src).not.toMatch(/\b(2_?000|10_?000|30_?000|100_?000|3e4|1e5)\b/)
+  })
+
+  it('maps active paid tiers and treats trial (any tier), expired, revoked, canceled, future, and missing as free', () => {
     expect(resolveCloudTier(null, now)).toBe('free')
     expect(resolveCloudTier({ tier: 'trial', status: 'TRIAL', startsAt: past, expiresAt: future }, now)).toBe('free')
+    expect(resolveCloudTier({ tier: 'pro', status: 'TRIAL', startsAt: past, expiresAt: future }, now)).toBe('free')
+    expect(resolveCloudTier({ tier: 'max', status: 'TRIAL', startsAt: past, expiresAt: future }, now)).toBe('free')
     expect(resolveCloudTier({ tier: 'lite', status: 'ACTIVE', startsAt: past, expiresAt: future }, now)).toBe('lite')
     expect(resolveCloudTier({ tier: 'pro', status: 'ACTIVE', startsAt: past, expiresAt: future }, now)).toBe('pro')
     expect(resolveCloudTier({ tier: 'max', status: 'ACTIVE', startsAt: past, expiresAt: null }, now)).toBe('max')

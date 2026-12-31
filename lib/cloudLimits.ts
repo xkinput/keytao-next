@@ -1,28 +1,39 @@
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import {
-  CLOUD_LIMITS,
+  PUBLIC_CLOUD_LIMITS,
   resolveCloudTier,
-  type CloudLimits,
   type CloudTier,
+  type PublicCloudLimits,
 } from '@/lib/cloudLimitsData'
 
 export {
-  CLOUD_LIMITS,
   MIN_SCHEME_VERSION_CAP,
   PACKAGE_MAX_BYTES,
+  PUBLIC_CLOUD_LIMITS,
   SCHEME_VERSIONS_PER_SLOT,
   isCloudPackageKind,
   maxStoredSchemeVersions,
   packageLimitForKind,
   publicCloudLimitsForTier,
   resolveCloudTier,
-  type CloudLimits,
   type CloudPackageKind,
   type CloudTier,
   type PublicCloudLimits,
   type SubscriptionForCloudTier,
 } from '@/lib/cloudLimitsData'
+
+export interface CloudLimits extends PublicCloudLimits {
+  memoryEntries: number
+}
+
+// Server-only constant map: memory entry limits must never be imported into client bundles.
+export const CLOUD_LIMITS: Readonly<Record<CloudTier, Readonly<CloudLimits>>> = {
+  free: { ...PUBLIC_CLOUD_LIMITS.free, memoryEntries: 2_000 },
+  lite: { ...PUBLIC_CLOUD_LIMITS.lite, memoryEntries: 10_000 },
+  pro: { ...PUBLIC_CLOUD_LIMITS.pro, memoryEntries: 30_000 },
+  max: { ...PUBLIC_CLOUD_LIMITS.max, memoryEntries: 100_000 },
+}
 
 type SubscriptionReader = Pick<Prisma.TransactionClient, 'userSubscription'>
 
