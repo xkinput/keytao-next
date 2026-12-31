@@ -1,224 +1,277 @@
+'use client'
+
+import { useRef, useState } from 'react'
+import { IconCheck, IconCopy } from '@tabler/icons-react'
+import type { AppInstallerVariant } from '@/lib/appReleases'
 import {
-  Alert, Card, CardBody, Code, Link,
-  Table, TableBody, TableCell, TableColumn, TableHeader, TableRow,
-} from '@/lib/heroui-compat'
+  formatLinuxSupportedSummary,
+  LINUX_AI_PROMPT,
+  LINUX_APP_RELEASES_URL,
+  LINUX_DOCS_URL,
+  LINUX_DOWNLOAD_CARDS,
+  LINUX_INSTALL_COMMANDS,
+  LINUX_NIX_DOCS_URL,
+} from '@/lib/linuxInstall'
 
-export default function LinuxGuide() {
+type LinuxTabId = 'cmd' | 'ai' | 'manual'
+
+const TABS: readonly { id: LinuxTabId; label: string }[] = [
+  { id: 'cmd', label: '一条命令' },
+  { id: 'ai', label: '让 AI 帮你装' },
+  { id: 'manual', label: '自己下载' },
+]
+
+interface LinuxGuideProps {
+  linuxVariants?: readonly AppInstallerVariant[]
+  releaseUrl?: string
+}
+
+function CommandBlock({
+  code,
+  copyId,
+  copiedId,
+  onCopy,
+}: {
+  code: string
+  copyId: string
+  copiedId: string | null
+  onCopy: (id: string, text: string) => void
+}) {
+  const isCopied = copiedId === copyId
   return (
-    <>
-      <Card className="min-w-0">
-        <CardBody className="space-y-4 text-sm text-default-700">
-          <h2 className="text-xl font-semibold">1. 推荐：安装 KeyTao 应用</h2>
-          <p>
-            从本页 <Link href="#download-side">右侧系统下载栏（Linux）</Link> 或{' '}
-            <Link href="https://github.com/xkinput/keytao-app/releases" isExternal showAnchorIcon>KeyTao App Releases</Link> 下载对应架构的 deb/rpm，
-            系统包名为 <Code>key-tao</Code>。以下指南适用于包含自启动项与 KDE 启动项的新包；旧包缺少这些文件时，请先升级。
-          </p>
-          <div className="space-y-2">
-            <p className="text-xs text-default-500">
-              计划沿用的附件名，最终以 Release 附件为准；<Code>{'<version>'}</Code> 不含前缀 v。
-            </p>
-            <Table aria-label="Linux 安装包文件名" pinLast={false}>
-              <TableHeader>
-                <TableColumn>架构</TableColumn>
-                <TableColumn>Debian / Ubuntu</TableColumn>
-                <TableColumn>Fedora 等 rpm 发行版</TableColumn>
-              </TableHeader>
-              <TableBody>
-                <TableRow key="x64">
-                  <TableCell className="whitespace-nowrap font-medium">x64（x86_64）</TableCell>
-                  <TableCell className="whitespace-nowrap"><Code>{'keytao-app-<version>-linux-x64.deb'}</Code></TableCell>
-                  <TableCell className="whitespace-nowrap"><Code>{'keytao-app-<version>-linux-x64.rpm'}</Code></TableCell>
-                </TableRow>
-                <TableRow key="arm64">
-                  <TableCell className="whitespace-nowrap font-medium">arm64（aarch64）</TableCell>
-                  <TableCell className="whitespace-nowrap"><Code>{'keytao-app-<version>-linux-arm64.deb'}</Code></TableCell>
-                  <TableCell className="whitespace-nowrap"><Code>{'keytao-app-<version>-linux-arm64.rpm'}</Code></TableCell>
-                </TableRow>
-              </TableBody>
-            </Table>
-          </div>
-          <p>将文件名换成实际下载的文件；arm64 用户同时替换架构。</p>
-          <div className="bg-default-50 rounded-lg p-4 space-y-2 border border-default-200">
-            <p className="font-semibold">Debian / Ubuntu</p>
-            <pre className="overflow-x-auto"><code>{'sudo apt install "./keytao-app-<version>-linux-x64.deb"'}</code></pre>
-            <p className="font-semibold">Fedora（使用 dnf 的系统）</p>
-            <pre className="overflow-x-auto"><code>{'sudo dnf install "./keytao-app-<version>-linux-x64.rpm"'}</code></pre>
-          </div>
-          <ul className="list-disc pl-5 space-y-2">
-            <li><Code>keytao-app</Code>：安装、更新、部署方案并查看输入法状态的图形应用。</li>
-            <li><Code>keytao-ime</Code>：系统输入法守护进程，不依赖 Fcitx5 进程。</li>
-            <li>包内自带 librime、OpenCC 数据、rime-plugins 和基础 rime-data，无需另装系统 librime。</li>
-            <li><Code className="break-all">/usr/share/ibus/component/keytao.xml</Code>：供系统 IBus 发现并按需启动 KeyTao。</li>
-            <li><Code className="break-all">/etc/xdg/autostart/keytao-ime.desktop</Code>：登录自启动，设置 <Code>NotShowIn=GNOME;</Code>；GNOME 由系统 IBus 启动。</li>
-            <li><Code className="break-all">/usr/share/applications/keytao-wayland-launcher.desktop</Code>：供 KDE 虚拟键盘设置选择。</li>
-          </ul>
-          <Alert color="primary" description="装好应用包后，还需在 App 中安装并部署键道方案，再按桌面环境启用输入法。" />
-          <details className="bg-default-50 rounded-lg p-4 border border-default-200">
-            <summary className="cursor-pointer font-semibold">Nix / NixOS 用户</summary>
-            <p className="mt-3">
-              可使用仓库的 <Link href="https://github.com/xkinput/keytao-app/blob/main/flake.nix" isExternal showAnchorIcon>flake</Link> 与{' '}
-              <Link href="https://github.com/xkinput/keytao-app/blob/main/nix/nixos.nix" isExternal showAnchorIcon>NixOS module</Link>，
-              导入 <Code className="break-all">inputs.keytao-app.nixosModules.default</Code> 并设置 <Code>services.keytao-app.enable = true;</Code>。
-              module 安装程序并设置 <Code>XMODIFIERS=@im=keytao</Code>，但不能据此认为 deb/rpm 的新增启动项已在 Nix 中安装。
-            </p>
-          </details>
-        </CardBody>
-      </Card>
+    <div className="my-3.5 flex flex-col items-stretch gap-2.5 rounded-xl border border-default-200/20 bg-[#101724] p-3.5 text-[#e8eefb] dark:border-default-200/60 dark:bg-[#0b111c] sm:flex-row sm:items-center sm:pl-4.5">
+      <code className="min-w-0 flex-1 whitespace-pre-wrap break-words font-mono text-[13.5px] leading-[1.7]">
+        {code}
+      </code>
+      <button
+        type="button"
+        onClick={() => onCopy(copyId, code)}
+        className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary px-3.5 text-[13px] font-medium text-primary-foreground transition-opacity hover:opacity-90 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+      >
+        {isCopied ? (
+          <>
+            <IconCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            已复制
+          </>
+        ) : (
+          <>
+            <IconCopy className="h-3.5 w-3.5" aria-hidden="true" />
+            复制
+          </>
+        )}
+      </button>
+    </div>
+  )
+}
 
-      <Card className="min-w-0">
-        <CardBody className="space-y-4 text-sm text-default-700">
-          <h2 className="text-xl font-semibold">2. 按桌面环境启用</h2>
-          <p>先在终端确认桌面与会话类型：</p>
-          <pre className="bg-default-50 rounded-lg p-4 overflow-x-auto border border-default-200"><code>{`printf '%s\\n' "$XDG_CURRENT_DESKTOP" "$XDG_SESSION_TYPE"`}</code></pre>
-          <section className="bg-default-50 rounded-lg p-4 space-y-3 border border-default-200">
-            <h3 className="font-semibold">KDE Plasma · Wayland</h3>
-            <ol className="list-decimal pl-5 space-y-2">
-              <li>打开「系统设置 → 键盘 → 虚拟键盘」，选择「KeyTao / 键道输入法 (Wayland)」。</li>
-              <li>按下一节设置 <Code>XMODIFIERS=@im=keytao</Code>，供 XWayland 应用使用；不要全局设置 <Code>GTK_IM_MODULE</Code> 或 <Code>QT_IM_MODULE</Code>。</li>
-              <li>注销后重新登录，再打开应用测试输入。</li>
-            </ol>
-            <p>KWin 单独启动原生 Wayland 输入进程；包的自启动项另开普通 <Code>keytao-ime</Code>，服务 XIM/IBus 客户端。两类进程同时存在是正常现象；手动运行 daemon 不能代替 KWin 虚拟键盘进程。</p>
-            <p>列表中没有 KeyTao 时，先检查启动项：</p>
-            <pre className="overflow-x-auto"><code>ls /usr/share/applications/keytao-wayland-launcher.desktop</code></pre>
-            <p>文件存在但选择未保存时，Plasma 6 可执行以下命令，然后注销重登：</p>
-            <pre className="overflow-x-auto"><code>{'kwriteconfig6 --file "$HOME/.config/kwinrc" --group Wayland --key InputMethod keytao-wayland-launcher.desktop'}</code></pre>
-          </section>
-          <section className="bg-default-50 rounded-lg p-4 space-y-3 border border-default-200">
-            <h3 className="font-semibold">KDE Plasma · X11</h3>
-            <p>使用普通 <Code>keytao-ime</Code> 的 XIM/IBus 前端，无需配置 Wayland 虚拟键盘。按下一节设置 XIM 环境变量，注销重登后由自启动项运行；需要 IBus 模块的应用再单独配置。</p>
-          </section>
-          <section className="bg-default-50 rounded-lg p-4 space-y-3 border border-default-200">
-            <h3 className="font-semibold">GNOME · Wayland / X11</h3>
-            <ol className="list-decimal pl-5 space-y-2">
-              <li>两种会话都使用系统 IBus 的 KeyTao engine。安装包后注销重登，让 IBus 读取 <Code>keytao.xml</Code>。</li>
-              <li>打开「设置 → 键盘 → 输入源 → 添加」，在「其他 / 中文」中选择「KeyTao / 键道」；也可用 <Code>ibus-setup</Code> 添加。</li>
-              <li><Code>Super+Space</Code> 切换到 KeyTao，<Code>Shift+Super+Space</Code> 切到上一个输入源。</li>
-            </ol>
-            <p>没有找到输入源时，在当前 GNOME 会话中检查：</p>
-            <pre className="overflow-x-auto"><code>{'ls /usr/share/ibus/component/keytao.xml\nibus restart\nibus list-engine | grep keytao'}</code></pre>
-            <Alert color="warning" description="保留系统 ibus-daemon。GNOME 不使用 KeyTao 通用 Wayland 后端或 KDE launcher，也不要套用下文非 GNOME 的 IBUS_ADDRESS 覆盖；KeyTao 需要连接系统 IBus 总线。" />
-            <p>有系统 IBus 面板时使用系统候选窗，KeyTao 自绘主题不能完全控制其外观。</p>
-          </section>
-          <section className="bg-default-50 rounded-lg p-4 space-y-3 border border-default-200">
-            <h3 className="font-semibold">其他桌面</h3>
-            <ul className="list-disc pl-5 space-y-2">
-              <li>Unity、Budgie、Pantheon、Cinnamon：使用 IBus engine，通过桌面输入源或 <Code>ibus-setup</Code> 选择 KeyTao，并保留系统 IBus。</li>
-              <li>其他 Wayland 会话：合成器须支持 <Code>input-method-v2</Code>；有 XWayland 时还会启用 XIM/IBus，纯 Wayland 只启用 Wayland 前端。仅使用 Wayland 不代表兼容。</li>
-              <li>其他 X11 会话：使用 XIM/IBus，按下一节设置环境变量。</li>
-            </ul>
-            <p>包提供非 GNOME 的 XDG 自启动。如果窗口管理器不执行 XDG 自启动，需在它的会话启动配置中运行 <Code>keytao-ime</Code>；诊断时也可在该图形会话的终端运行。</p>
-          </section>
-        </CardBody>
-      </Card>
+export default function LinuxGuide({
+  linuxVariants = [],
+  releaseUrl = LINUX_APP_RELEASES_URL,
+}: LinuxGuideProps) {
+  const [activeTab, setActiveTab] = useState<LinuxTabId>('cmd')
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
 
-      <Card className="min-w-0">
-        <CardBody className="space-y-4 text-sm text-default-700">
-          <h2 className="text-xl font-semibold">3. 环境变量：设置什么、写在哪里</h2>
-          <ul className="list-disc pl-5 space-y-2">
-            <li>X11 / XWayland 应用使用 KeyTao XIM：设置 <Code>XMODIFIERS=@im=keytao</Code>，前提是 daemon 已启用 XIM。</li>
-            <li>KDE、GTK 原生 Wayland：不要全局设置 <Code>GTK_IM_MODULE</Code> / <Code>QT_IM_MODULE</Code>，避免把 X11 应用的设置扩散到整个会话。</li>
-            <li>非 GNOME 的 GTK / Qt 应用需要 IBus 兼容路径时，只为目标应用设置 <Code>GTK_IM_MODULE=ibus</Code> / <Code>QT_IM_MODULE=ibus</Code>；GTK 还需可用的 <Code>im-ibus.so</Code>。</li>
-            <li>非 GNOME 应用需显式连接 KeyTao IBus 兼容层时，只在应用启动脚本中将 <Code>IBUS_ADDRESS</Code> 设为当前 session bus，见下方 QQ 示例。</li>
-            <li>GNOME 沿用桌面管理的 IBus 环境，不照搬非 GNOME 应用的启动脚本。</li>
-          </ul>
-          <p>普通安装无需设置 <Code>RIME_LIB_DIR</Code>、<Code>LD_LIBRARY_PATH</Code> 或共享数据目录变量，程序会定位包内 runtime。</p>
-          <p className="font-semibold">选择当前会话确实会读取的一处保存，不需要每个文件都写：</p>
-          <div className="bg-default-50 rounded-lg p-4 space-y-3 border border-default-200">
-            <h3 className="font-semibold"><Code>~/.config/environment.d/keytao.conf</Code></h3>
-            <p>使用 <Code>NAME=value</Code>，不写 export。已核对的图形会话范围为 GDM 或 Plasma 5.22+；其他登录方式不能直接套用。适用时创建此文件，写入：</p>
-            <pre className="overflow-x-auto"><code>XMODIFIERS=@im=keytao</code></pre>
-          </div>
-          <div className="bg-default-50 rounded-lg p-4 space-y-3 border border-default-200">
-            <h3 className="font-semibold"><Code>~/.profile</Code></h3>
-            <p>仅在已确认登录 shell / 图形会话读取它时适用。各登录管理器的读取链路未逐一核实，不能当作通用兜底；适用时添加：</p>
-            <pre className="overflow-x-auto"><code>{'export XMODIFIERS="@im=keytao"'}</code></pre>
-          </div>
-          <p><Code>/etc/environment</Code> 的加载范围未核实，仓库也没有配套配置，因此不提供通用写入步骤。需先确认发行版的会话配置规则，不能假定它与前两者等价。</p>
-          <Alert
-            color="warning"
-            title="保存后注销并重新登录，再重新打开目标应用"
-            description={<>仅在终端 <Code>source ~/.profile</Code> 不会更新已运行桌面和应用的环境。新会话用 <Code>printenv XMODIFIERS</Code> 核对；若未继承，检查文件是否被加载，必要时重启。</>}
-          />
-        </CardBody>
-      </Card>
+  const variantById = new Map(linuxVariants.map(v => [v.id, v]))
+  const supportedSummary = formatLinuxSupportedSummary()
 
-      <Card className="min-w-0">
-        <CardBody className="space-y-4 text-sm text-default-700">
-          <h2 className="text-xl font-semibold">4. 启动、安装方案与日常使用</h2>
-          <ol className="list-decimal pl-5 space-y-2">
-            <li>从应用菜单打开 KeyTao，或在终端运行 <Code>keytao-app</Code>。</li>
-            <li>首次打开按引导选择键道方案和版本，点击「安装方案」，等待完成。</li>
-            <li>点击「部署方案」，确认完成后结束引导，再按上面的桌面步骤启用 KeyTao。</li>
-            <li>在输入框中测试：单独按下再松开 <Code>Shift</Code> 切换中英文，<Code>F4</Code> 打开 Rime 方案 / 选项菜单。</li>
-            <li>更新方案或修改配置后，回到「方案」页点击「部署」；「检查本地」可刷新方案状态。</li>
-          </ol>
-          <p>部署后 App 写入重载通知，daemon 读取后加载新方案；IBus 路径中已有的预编辑内容可能到下一次按键才刷新。新包在退出 App 后保留 <Code>keytao-ime</Code>，不必一直开着 App 窗口。</p>
-          <p>在「输入法」页查看「Linux 系统输入法」状态。KDE Wayland 重点确认 <Code>KWIN_WAYLAND</Code> 和 <Code>XIM+IBUS</Code> 两类进程；仅显示“运行中”不能证明所有应用的输入路径均已启用。也可执行：</p>
-          <pre className="bg-default-50 rounded-lg p-4 overflow-x-auto border border-default-200"><code>pgrep -af keytao-ime</code></pre>
-        </CardBody>
-      </Card>
+  async function handleCopy(id: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedId(id)
+      setTimeout(() => setCopiedId(cur => (cur === id ? null : cur)), 1800)
+    } catch {
+      // Ignore clipboard failures
+    }
+  }
 
-      <Card className="min-w-0">
-        <CardBody className="space-y-4 text-sm text-default-700">
-          <h2 className="text-xl font-semibold">5. 数据与日志</h2>
-          <ul className="list-disc pl-5 space-y-2">
-            <li>方案、词库、用户配置：<Code>~/.local/share/keytao</Code>；设置 <Code>XDG_DATA_HOME</Code> 时为 <Code>$XDG_DATA_HOME/keytao</Code>。</li>
-            <li>重载通知：数据目录内的 <Code>keytao-ime.reload</Code>。</li>
-            <li>日志目录：<Code>~/.local/state/keytao/log</Code>；<Code>XDG_STATE_HOME</Code> 为有效绝对路径时，使用 <Code>$XDG_STATE_HOME/keytao/log</Code>。</li>
-            <li>当前日志：日志目录内的 <Code>keytao-ime.log</Code>，按日滚动。</li>
-          </ul>
-          <p>默认路径下查看日志：</p>
-          <pre className="bg-default-50 rounded-lg p-4 overflow-x-auto border border-default-200"><code>{'tail -f "$HOME/.local/state/keytao/log/keytao-ime.log"'}</code></pre>
-          <Alert color="warning" description="KeyTao 与手动 ibus-rime 的数据目录独立。把方案放进 ibus-rime 目录后，keytao-ime 不会自动读取。" />
-        </CardBody>
-      </Card>
+  function handleTabKeyDown(e: React.KeyboardEvent, idx: number) {
+    let nextIdx: number | null = null
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (idx + 1) % TABS.length
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (idx - 1 + TABS.length) % TABS.length
+    else if (e.key === 'Home') nextIdx = 0
+    else if (e.key === 'End') nextIdx = TABS.length - 1
+    if (nextIdx !== null) {
+      e.preventDefault()
+      const next = TABS[nextIdx].id
+      setActiveTab(next)
+      tabRefs.current[next]?.focus()
+    }
+  }
 
-      <Card className="min-w-0">
-        <CardBody className="space-y-4 text-sm text-default-700">
-          <h2 className="text-xl font-semibold">6. 常见问题与避坑</h2>
-          <details className="bg-default-50 rounded-lg p-4 border border-default-200">
-            <summary className="cursor-pointer font-semibold">登录后没有输入法，或只有部分应用能输入</summary>
-            <div className="mt-3 space-y-3">
-              <p>先看进程和日志，再确认桌面启用方式，以及应用运行于 Wayland 还是 X11 / XWayland。KDE 原生 Wayland 与 XWayland 分属不同进程；GNOME 要检查输入源是否选中 KeyTao。</p>
-              <p>日志中可查找 <Code>KWin Virtual Keyboard mode</Code>、<Code>X11 XIM server running</Code>、<Code>IBus D-Bus backend started</Code>，定位已启动的前端。</p>
-              <p>非 GNOME 图形会话需要详细日志时可运行：</p>
-              <pre className="overflow-x-auto"><code>RUST_LOG=keytao_ime=trace keytao-ime</code></pre>
-              <p>这会替换普通 daemon，仍不能代替 KWin 私有进程。</p>
-            </div>
-          </details>
-          <details className="bg-default-50 rounded-lg p-4 border border-default-200">
-            <summary className="cursor-pointer font-semibold">IBus / Fcitx5 冲突</summary>
-            <ul className="mt-3 list-disc pl-5 space-y-2">
-              <li>非 GNOME、使用 KeyTao IBus 兼容层时，不要同时启动另一套 <Code>ibus-daemon</Code>，以免争用 <Code>org.freedesktop.IBus</Code>；对应日志为 <Code>IBus: failed to request IBus name</Code>。</li>
-              <li>停用其他输入法的自动启动，避免 Fcitx5 等占用 Wayland 输入法槽位；<Code>zwp_input_method_v2: Unavailable</Code> 表示该前端不可用。KDE 虚拟键盘应选择 KeyTao。</li>
-              <li><strong>GNOME 和其他使用 IBus engine 的桌面必须保留系统 IBus。</strong>无需为 KeyTao 再运行 Fcitx5 或选择 ibus-rime。</li>
-            </ul>
-          </details>
-          <details className="bg-default-50 rounded-lg p-4 border border-default-200">
-            <summary className="cursor-pointer font-semibold">Chromium / Electron 原生 Wayland 排查</summary>
-            <div className="mt-3 space-y-3">
-              <p>以下是文档已核对的上游参数规则，未实测 KeyTao 与这些应用的原生 Wayland 组合，不代表逐应用兼容承诺。</p>
-              <ul className="list-disc pl-5 space-y-2">
-                <li>应用已运行于原生 Wayland 时，需添加 <Code>--enable-wayland-ime</Code>。</li>
-                <li>Chromium 可配 <Code>--wayland-text-input-version=3</Code>；KWin 上优先用 <Code>--wayland-text-input-version=1</Code>。</li>
-                <li>文档所核对的 Electron 只支持 text-input-v1，不能照搬 Chromium 的 v3 参数；原生路径不通时改走 XWayland / IBus。</li>
-              </ul>
-              <Link href="https://fcitx-im.org/wiki/Using_Fcitx_5_on_Wayland" isExternal showAnchorIcon>上游参数说明</Link>
-            </div>
-          </details>
-          <details className="bg-default-50 rounded-lg p-4 border border-default-200">
-            <summary className="cursor-pointer font-semibold">QQ / 微信的 XWayland 启动脚本（非 GNOME）</summary>
-            <div className="mt-3 space-y-3">
-              <p>仅适用于非 GNOME、使用 KeyTao IBus 兼容层的应用。先用 <Code>pgrep -af keytao-ime</Code> 确认普通 daemon 已启动，再用以下脚本启动 QQ：</p>
-              <pre className="overflow-x-auto"><code>{'#!/usr/bin/env bash\nset -euo pipefail\nunset WAYLAND_DISPLAY\nexport DISPLAY="${DISPLAY:-:0}"\nexport QT_QPA_PLATFORM=xcb\nexport GDK_BACKEND=x11\nexport XMODIFIERS="@im=keytao"\nexport QT_IM_MODULE=ibus\nexport GTK_IM_MODULE=ibus\nexport IBUS_ADDRESS="${IBUS_ADDRESS:-${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}}"\nexec qq --ozone-platform-hint=x11 "$@"'}</code></pre>
-              <p>微信将最后一行换为 <Code>{'exec wechat "$@"'}</Code>。这些设置仅作用于该应用，不要写入全局环境文件；GNOME 应用应连接系统 IBus，不使用此脚本的总线覆盖。</p>
-              <p>GTK/Electron 仍未连接 IBus 时，检查系统是否提供 <Code>im-ibus.so</Code>。模块存在但未被发现，可在脚本的 exec 前生成并指定缓存；先将 <Code>IBUS_SO</Code> 改为发行版的实际路径：</p>
-              <pre className="overflow-x-auto"><code>{'IBUS_SO="/usr/lib/gtk-3.0/3.0.0/immodules/im-ibus.so"\nmkdir -p "$HOME/.cache"\ngtk-query-immodules-3.0 "$IBUS_SO" > "$HOME/.cache/keytao-gtk-immodules.cache"\nexport GTK_PATH="$(dirname "$(dirname "$IBUS_SO")")${GTK_PATH:+:$GTK_PATH}"\nexport GTK_IM_MODULE_FILE="$HOME/.cache/keytao-gtk-immodules.cache"'}</code></pre>
-            </div>
-          </details>
-        </CardBody>
-      </Card>
-    </>
+  return (
+    <div className="text-[15px] leading-[1.65] text-foreground">
+      <h2 id="linux-guide-heading" className="mb-3.5 text-[22px] font-semibold tracking-tight text-foreground">
+        Linux 安装
+      </h2>
+
+      <div
+        role="tablist"
+        aria-label="Linux 安装方式"
+        className="inline-flex max-w-full gap-1 overflow-x-auto rounded-xl border border-default-200/80 bg-default-100/80 p-1"
+      >
+        {TABS.map((tab, idx) => {
+          const isSelected = activeTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              ref={el => {
+                tabRefs.current[tab.id] = el
+              }}
+              id={`linux-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              aria-controls={`linux-panel-${tab.id}`}
+              tabIndex={isSelected ? 0 : -1}
+              onKeyDown={e => handleTabKeyDown(e, idx)}
+              onClick={() => setActiveTab(tab.id)}
+              className={`whitespace-nowrap rounded-[9px] px-3.5 py-1.5 text-sm transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+                isSelected
+                  ? 'bg-content1 font-semibold text-foreground shadow-xs'
+                  : 'text-default-600 hover:text-foreground'
+              }`}
+            >
+              {tab.label}
+            </button>
+          )
+        })}
+      </div>
+
+      {/* Tab 1: One-liner */}
+      <div
+        id="linux-panel-cmd"
+        role="tabpanel"
+        aria-labelledby="linux-tab-cmd"
+        hidden={activeTab !== 'cmd'}
+      >
+        <CommandBlock
+          code={LINUX_INSTALL_COMMANDS.install}
+          copyId="linux-cmd"
+          copiedId={copiedId}
+          onCopy={handleCopy}
+        />
+        <p className="mt-2 text-sm text-default-500">
+          {supportedSummary}NixOS 看
+          <a
+            href={LINUX_NIX_DOCS_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="whitespace-nowrap underline underline-offset-4 transition-colors hover:text-foreground"
+          >
+            这里
+          </a>
+          。
+        </p>
+      </div>
+
+      {/* Tab 2: AI Agent */}
+      <div
+        id="linux-panel-ai"
+        role="tabpanel"
+        aria-labelledby="linux-tab-ai"
+        hidden={activeTab !== 'ai'}
+      >
+        <CommandBlock
+          code={LINUX_AI_PROMPT}
+          copyId="linux-ai"
+          copiedId={copiedId}
+          onCopy={handleCopy}
+        />
+        <p className="mt-2 text-sm text-default-500">
+          发给 Claude Code、Codex、Gemini CLI 这类能在终端里操作的 AI。
+        </p>
+      </div>
+
+      {/* Tab 3: Manual Download */}
+      <div
+        id="linux-panel-manual"
+        role="tabpanel"
+        aria-labelledby="linux-tab-manual"
+        hidden={activeTab !== 'manual'}
+      >
+        <div className="mt-3.5 mb-2 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {LINUX_DOWNLOAD_CARDS.map(card => {
+            const variant = variantById.get(card.variantId)
+            const href = variant?.url ?? releaseUrl
+            const isExternal = !variant?.url
+            return (
+              <a
+                key={card.variantId}
+                href={href}
+                target={isExternal ? '_blank' : undefined}
+                rel={isExternal ? 'noopener noreferrer' : undefined}
+                className="rounded-xl border border-default-200 bg-background/85 px-3.5 py-3 font-semibold text-foreground transition-colors hover:border-primary/60 hover:bg-content2/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                <span className="block text-sm">{card.title}</span>
+                <small className="mt-0.5 block text-xs font-normal text-default-500">
+                  {card.distros}
+                </small>
+              </a>
+            )
+          })}
+        </div>
+        <CommandBlock
+          code={LINUX_INSTALL_COMMANDS.manual}
+          copyId="linux-manual"
+          copiedId={copiedId}
+          onCopy={handleCopy}
+        />
+      </div>
+
+      {/* After Install */}
+      <h3 className="mt-6.5 mb-2.5 text-base font-semibold text-foreground">装好以后</h3>
+      <p className="my-2.5 text-[15px] text-default-700">
+        注销，再登录一次。打开 KeyTao，跟着提示装好方案，就可以打字了。
+      </p>
+
+      <div className="grid grid-cols-1 gap-1 border-t border-default-200/80 py-3 sm:grid-cols-[150px_1fr] sm:gap-x-4.5">
+        <b className="font-semibold text-foreground">GNOME</b>
+        <span className="text-default-700">
+          按{' '}
+          <kbd className="rounded-md border border-default-300 bg-default-100/80 px-1.5 py-0.5 font-mono text-[13px] text-foreground">
+            Super
+          </kbd>{' '}
+          <kbd className="rounded-md border border-default-300 bg-default-100/80 px-1.5 py-0.5 font-mono text-[13px] text-foreground">
+            空格
+          </kbd>{' '}
+          切换到 KeyTao。
+        </span>
+      </div>
+      <div className="grid grid-cols-1 gap-1 border-t border-default-200/80 py-3 sm:grid-cols-[150px_1fr] sm:gap-x-4.5">
+        <b className="font-semibold text-foreground">KDE</b>
+        <span className="text-default-700">不用切换，登录后直接打字。</span>
+      </div>
+      <div className="grid grid-cols-1 gap-1 border-t border-default-200/80 py-3 sm:grid-cols-[150px_1fr] sm:gap-x-4.5">
+        <b className="font-semibold text-foreground">其他桌面</b>
+        <span className="text-default-700">
+          不用切换。Sway、Hyprland 要把{' '}
+          <code className="rounded bg-default-100 px-1.5 py-0.5 font-mono text-[13px] text-foreground">
+            keytao-ime
+          </code>{' '}
+          加进开机启动。
+        </span>
+      </div>
+
+      {/* Troubleshooting */}
+      <h3 className="mt-6.5 mb-2.5 text-base font-semibold text-foreground">打不出字？</h3>
+      <CommandBlock
+        code={LINUX_INSTALL_COMMANDS.check}
+        copyId="linux-check"
+        copiedId={copiedId}
+        onCopy={handleCopy}
+      />
+      <p className="mt-2 text-sm text-default-500">
+        它会找出原因，告诉你怎么修。卸载把 --check 换成 --uninstall。{' '}
+        <a
+          href={LINUX_DOCS_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="whitespace-nowrap underline underline-offset-4 transition-colors hover:text-foreground"
+        >
+          详细文档
+        </a>
+      </p>
+    </div>
   )
 }

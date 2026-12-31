@@ -195,7 +195,6 @@ export default function InstallPage() {
   const detectedArch = highEntropyArch ?? syncArch
   const [manualPlatform, setManualPlatform] = useState<PlatformId | null>(null)
   const [manualChannel, setManualChannel] = useState<AppReleaseChannel | null>(null)
-  const [linuxGuideOpen, setLinuxGuideOpen] = useState<boolean | null>(null)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const channelRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const platformRefs = useRef<Record<string, HTMLButtonElement | null>>({})
@@ -247,7 +246,6 @@ export default function InstallPage() {
   const hasStableApp = Boolean(appReleases?.stable)
   const hasAlphaApp = Boolean(appReleases?.alpha)
   const showV4DirectUpgradeNote = shouldShowV4DirectUpgradeNote(appReleases)
-  const isLinuxGuideOpen = linuxGuideOpen ?? (detectedOS === 'linux' || selectedPlatformId === 'linux')
 
   function handleRadioArrow<T extends string>(
     e: React.KeyboardEvent,
@@ -403,28 +401,16 @@ export default function InstallPage() {
           <div className="min-w-0 space-y-6">
             <InstallShowcase />
 
-            {/* Linux Enablement Guide (Collapsible; auto-open on Linux) */}
-            <section id="linux-guide" aria-labelledby="linux-guide-heading">
-              <details
-                open={isLinuxGuideOpen}
-                onToggle={e => setLinuxGuideOpen(e.currentTarget.open)}
-                className="surface-panel group rounded-2xl p-5"
-              >
-                <summary
-                  id="linux-guide-heading"
-                  className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 text-sm font-bold text-foreground sm:text-base"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <IconTerminal2 className="h-4.5 w-4.5 text-primary" aria-hidden="true" />
-                    Linux 桌面环境启用指南（KDE Wayland / GNOME IBus / X11）
-                  </span>
-                  <span className="text-xs font-medium text-primary group-open:hidden">展开步骤</span>
-                  <span className="hidden text-xs font-medium text-default-500 group-open:inline">收起</span>
-                </summary>
-                <div className="mt-4 grid gap-4 border-t border-default-200/70 pt-4">
-                  <LinuxGuide />
-                </div>
-              </details>
+            {/* Linux Installation */}
+            <section
+              id="linux-guide"
+              aria-labelledby="linux-guide-heading"
+              className="surface-panel rounded-2xl p-5 sm:p-6"
+            >
+              <LinuxGuide
+                linuxVariants={activeAppRelease?.platforms.linux ?? []}
+                releaseUrl={activeAppRelease?.releaseUrl || APP_RELEASES_URL}
+              />
             </section>
           </div>
 
@@ -724,11 +710,6 @@ export default function InstallPage() {
                       ) : (
                         <a
                           href={selectedPlatform.extraLink.href}
-                          onClick={() => {
-                            if (selectedPlatform.extraLink?.href === '#linux-guide') {
-                              setLinuxGuideOpen(true)
-                            }
-                          }}
                           className="inline-flex min-h-8 items-center rounded px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-6"
                         >
                           {selectedPlatform.extraLink.label}

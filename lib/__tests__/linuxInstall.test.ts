@@ -1,0 +1,42 @@
+import { describe, expect, it } from 'vitest'
+import { GET } from '@/app/install/linux.md/route'
+import {
+  formatLinuxSupportedSummary,
+  LINUX_AI_PROMPT,
+  LINUX_INSTALL_COMMANDS,
+  LINUX_INSTALL_GUIDE_URL,
+  LINUX_INSTALL_SCRIPT_URL,
+  LINUX_SUPPORTED_SYSTEMS,
+} from '@/lib/linuxInstall'
+
+describe('Linux install shared metadata and /install/linux.md route', () => {
+  it('formats the exact approved supported-systems summary', () => {
+    expect(formatLinuxSupportedSummary()).toBe(
+      'Ubuntu 24.04、Debian 13、Fedora 40 及更新版本，openSUSE Tumbleweed，Arch。'
+    )
+  })
+
+  it('keeps the AI prompt pointed at the shared linux.md URL', () => {
+    expect(LINUX_AI_PROMPT).toContain(LINUX_INSTALL_GUIDE_URL)
+    expect(LINUX_INSTALL_COMMANDS.install).toContain(LINUX_INSTALL_SCRIPT_URL)
+    expect(LINUX_INSTALL_COMMANDS.check).toContain('--check')
+    expect(LINUX_INSTALL_COMMANDS.uninstall).toContain('--uninstall')
+  })
+
+  it('serves /install/linux.md as text/markdown containing shared commands and systems', async () => {
+    const res = await GET()
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toContain('text/markdown')
+
+    const body = await res.text()
+    expect(body).toContain(LINUX_INSTALL_COMMANDS.install)
+    expect(body).toContain(LINUX_INSTALL_COMMANDS.check)
+    expect(body).toContain(LINUX_INSTALL_COMMANDS.uninstall)
+    for (const system of LINUX_SUPPORTED_SYSTEMS) {
+      expect(body).toContain(system.name)
+    }
+    expect(body).toContain('sudo')
+    expect(body).toContain('kwriteconfig6')
+    expect(body).toContain('keytao-ime --version')
+  })
+})
