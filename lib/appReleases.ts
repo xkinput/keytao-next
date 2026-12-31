@@ -17,7 +17,6 @@ export interface AppInstallerVariant {
   url: string
   fallbackUrl: string
   source: 'cdn' | 'github'
-  minGlibc?: string
 }
 
 export interface AppChannelRelease {
@@ -55,7 +54,6 @@ export interface ResolvedLinuxPackage {
   url: string
   fallbackUrl: string
   sha256: string
-  minGlibc: string
 }
 
 export interface CdnSchemeReleaseInfo {
@@ -344,13 +342,6 @@ interface RawAssetInput {
   url: string
   fallbackUrl: string
   source: 'cdn' | 'github'
-  minGlibc?: string
-}
-
-function parseMinGlibcValue(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined
-  const trimmed = raw.trim()
-  return /^[0-9]+\.[0-9]+$/.test(trimmed) ? trimmed : undefined
 }
 
 function emptyPlatformsMap(): Record<AppPlatformId, AppInstallerVariant[]> {
@@ -389,7 +380,6 @@ export function classifyAppAssets(version: string, rawAssets: readonly RawAssetI
       url: raw.url,
       fallbackUrl: raw.fallbackUrl,
       source: raw.source,
-      ...(raw.minGlibc ? { minGlibc: raw.minGlibc } : {}),
     })
   }
 
@@ -459,7 +449,6 @@ export function buildCatalogFromCdnIndex(
     const parsed = parseFlutterTag(tag)
     if (!parsed) continue
     const isPrerelease = parsed.prerelease || rel.prerelease === true
-    const releaseMinGlibc = parseMinGlibcValue(rel.minGlibc ?? rel.min_glibc)
 
     const rawAssets: RawAssetInput[] = Array.isArray(rel.assets)
       ? rel.assets
@@ -484,7 +473,6 @@ export function buildCatalogFromCdnIndex(
               typeof a.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(a.sha256)
                 ? a.sha256.toLowerCase()
                 : null
-            const minGlibc = parseMinGlibcValue(a.minGlibc ?? a.min_glibc) ?? releaseMinGlibc
             return [
               {
                 name,
@@ -493,7 +481,6 @@ export function buildCatalogFromCdnIndex(
                 url: safeUrl,
                 fallbackUrl,
                 source: 'cdn' as const,
-                minGlibc,
               },
             ]
           })
@@ -750,6 +737,7 @@ function parseCdnKeytaoSchemeRelease(
 interface GithubFallbackCacheEntry {
   value?: AppReleasesCatalog
   expiresAt: number
+  nextRetryAt?: number
   inflight?: Promise<AppReleasesCatalog | null>
 }
 
@@ -766,6 +754,9 @@ async function fetchGithubAppReleasesFallback(
   }
   if (existing?.inflight) {
     return existing.inflight
+  }
+  if (existing?.nextRetryAt && now < existing.nextRetryAt) {
+    return existing.value ?? null
   }
 
   const entry: GithubFallbackCacheEntry = existing ?? { expiresAt: 0 }
@@ -788,6 +779,7 @@ async function fetchGithubAppReleasesFallback(
         if (parsed) {
           entry.value = parsed
           entry.expiresAt = Date.now() + CDN_OUTAGE_RETRY_MS
+          entry.nextRetryAt = undefined
           return parsed
         }
       }
@@ -796,12 +788,10 @@ async function fetchGithubAppReleasesFallback(
     } finally {
       clearTimeout(abortTimer)
     }
+    entry.nextRetryAt = Date.now() + CDN_OUTAGE_RETRY_MS
     return entry.value ?? null
   })().finally(() => {
     entry.inflight = undefined
-    if (!entry.value) {
-      githubFallbackCache.delete(cdnBaseUrl)
-    }
   })
 
   entry.inflight = inflight
@@ -855,28 +845,53 @@ export function parseLinuxPackageQuery(params: URLSearchParams): LinuxPackageQue
   return { channel, version, arch, format }
 }
 
+function findValidLinuxVariant(
+  release: AppChannelRelease,
+  arch: LinuxPackageQuery['arch'],
+  format: LinuxPackageQuery['format']
+): (AppInstallerVariant & { sha256: string }) | null {
+  const variant =
+    release.platforms.linux.find(
+      item =>
+        item.arch === arch &&
+        item.format === format &&
+        typeof item.sha256 === 'string' &&
+        /^[0-9a-f]{64}$/i.test(item.sha256)
+    ) ?? null
+  return variant ? { ...variant, sha256: variant.sha256!.toLowerCase() } : null
+}
+
 export function resolveLinuxPackage(
   catalog: AppReleasesCatalog,
   query: LinuxPackageQuery
 ): ResolvedLinuxPackage | null {
-  const release = query.version
-    ? (catalog.releases.find(item => item.version === query.version) ?? null)
-    : catalog.summary[query.channel]
-  if (!release) return null
-
-  const variant =
-    release.platforms.linux.find(
-      item => item.arch === query.arch && item.format === query.format
-    ) ?? null
-  if (!variant) return null
-
-  return {
-    version: release.version,
-    url: variant.url,
-    fallbackUrl: variant.fallbackUrl,
-    sha256: variant.sha256 ?? '',
-    minGlibc: variant.minGlibc ?? '',
+  if (query.version) {
+    const release = catalog.releases.find(item => item.version === query.version) ?? null
+    if (!release) return null
+    const variant = findValidLinuxVariant(release, query.arch, query.format)
+    if (!variant) return null
+    return {
+      version: release.version,
+      url: variant.url,
+      fallbackUrl: variant.fallbackUrl,
+      sha256: variant.sha256,
+    }
   }
+
+  const wantPrerelease = query.channel === 'alpha'
+  for (const release of catalog.releases) {
+    if (release.prerelease !== wantPrerelease) continue
+    const variant = findValidLinuxVariant(release, query.arch, query.format)
+    if (variant) {
+      return {
+        version: release.version,
+        url: variant.url,
+        fallbackUrl: variant.fallbackUrl,
+        sha256: variant.sha256,
+      }
+    }
+  }
+  return null
 }
 
 function cleanPipeField(value: string): string {
@@ -889,7 +904,6 @@ export function formatLinuxPackageLine(pkg: ResolvedLinuxPackage): string {
     cleanPipeField(pkg.url),
     cleanPipeField(pkg.fallbackUrl),
     cleanPipeField(pkg.sha256),
-    cleanPipeField(pkg.minGlibc),
   ].join('|')}\n`
 }
 
