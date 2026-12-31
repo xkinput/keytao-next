@@ -21,6 +21,7 @@ Keep `rea.ink` on Cloudflare:
 2. Copy `deploy/` (or clone repo) into `/opt/keytao/deploy`.
 3. Create `.env` (from `.env.example`) and `.env.app` (application secrets without `DATABASE_URL`).
    - For market CDN files and scheme packages, set `FILES_SIGNING_SECRET` in ECS `/opt/keytao/deploy/.env.app` to the same value configured via `wrangler secret put FILES_SIGNING_SECRET` on the Cloudflare `keytao-scheme-files` Worker (optional overrides: `FILES_BASE_URL`, `CDN_PUBLIC_BASE_URL`). Never commit real values.
+   - For user input memory sync (`/api/user/input-memory/content`), set `INPUT_MEMORY_KEY` in `/opt/keytao/deploy/.env.app` (generate once with `openssl rand -base64 32`). Keep it backed up and unchanged across deployments: losing `INPUT_MEMORY_KEY` makes all stored input memory permanently unreadable (users can only clear and re-sync from devices). Without it, `/api/user/input-memory/content` returns `503`.
 4. Start PostgreSQL and restore the latest dump from `./backups/`:
    ```bash
    docker compose up -d postgres pg-backup
