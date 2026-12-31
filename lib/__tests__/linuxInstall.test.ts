@@ -38,5 +38,8 @@ describe('Linux install shared metadata and /install/linux.md route', () => {
     expect(body).toContain('sudo')
     expect(body).toContain('kwriteconfig6')
     expect(body).toContain('keytao-ime --version')
+    expect(body).toContain('/api/install/linux-package')
+    expect(body).toContain('XMODIFIERS=@im=keytao')
+    expect(body).toContain('Input Sources')
   })
 })

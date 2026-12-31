@@ -1,6 +1,6 @@
 export const LINUX_INSTALL_SCRIPT_URL = 'https://keytao.rea.ink/install.sh'
 export const LINUX_INSTALL_GUIDE_URL = 'https://keytao.rea.ink/install/linux.md'
-export const LINUX_RELEASE_API_URL = 'https://keytao.rea.ink/api/install/app-release'
+export const LINUX_PACKAGE_API_URL = 'https://keytao.rea.ink/api/install/linux-package'
 export const LINUX_CDN_BASE_URL = 'https://dl.keytao.rea.ink'
 export const LINUX_DOCS_URL =
   'https://github.com/xkinput/keytao-app/blob/main/docs/linux-install.md'
@@ -117,7 +117,7 @@ This document gives an AI terminal agent the exact steps to install, configure, 
 
 1. **Before running \`sudo\` or installing/removing packages**: tell the user what package, version/channel, and package-manager command will be run, and ask for confirmation.
 2. **Before changing any desktop setting or dotfile** (\`~/.config/kwinrc\`, GNOME \`gsettings\`, \`~/.config/environment.d/keytao.conf\`, \`~/.profile\`, Sway/Hyprland config, or disabling Fcitx5/IBus autostart): show the exact file or command and ask for confirmation.
-3. Never pipe arbitrary downloaded content into \`eval\`. Use the official installer script (\`${LINUX_INSTALL_SCRIPT_URL}\`), which downloads from \`${LINUX_CDN_BASE_URL}\`, verifies SHA-256 against \`${LINUX_RELEASE_API_URL}\`, and checks glibc compatibility before calling \`sudo\`.
+3. Never pipe arbitrary downloaded content into \`eval\`. Use the official installer script (\`${LINUX_INSTALL_SCRIPT_URL}\`), which resolves the package via \`${LINUX_PACKAGE_API_URL}\`, downloads from \`${LINUX_CDN_BASE_URL}\`, verifies SHA-256, and checks glibc compatibility before calling \`sudo\`.
 
 ## Supported Systems
 
@@ -188,8 +188,9 @@ It checks for:
 - old login session (installed or upgraded without re-logging in)
 - \`keytao-ime\` daemon not running
 - conflicting input method environment variables (\`XMODIFIERS\`, \`GTK_IM_MODULE\`, \`QT_IM_MODULE\`, running \`fcitx\`/\`fcitx5\`)
+- missing \`XMODIFIERS=@im=keytao\` in non-IBus X11 sessions (e.g. KDE X11, XFCE)
 - GNOME IBus component not registered or KeyTao not added to input sources
-- KDE Plasma Wayland virtual keyboard not set to KeyTao
+- KDE Plasma Wayland virtual keyboard unset or configured to another input method
 - Sway / Hyprland missing \`keytao-ime\` autostart
 
 If \`--check\` runs outside a graphical session (SSH / TTY / container), it reports no graphical session and skips session-only checks.
@@ -199,13 +200,13 @@ If \`--check\` runs outside a graphical session (SSH / TTY / container), it repo
 ### GNOME (Wayland & X11)
 
 - **Keep system \`ibus-daemon\` running.** Do **not** set a non-GNOME \`IBUS_ADDRESS\` override.
-- After logging out and back in, open **Settings -> Keyboard -> Input Sources -> Add** (or run \`ibus-setup\`) and add **KeyTao / 键道**.
-- Switch to KeyTao with **Super + Space**.
+- Neither the package nor the app adds KeyTao to GNOME Input Sources automatically. After logging out and back in, open **Settings -> Keyboard -> Input Sources -> Add** (or run \`ibus-setup\`) and add **KeyTao / 键道**, then switch to KeyTao with **Super + Space**.
 - If KeyTao does not appear in the list, run \`ibus restart && ibus list-engine | grep keytao\`.
 
 ### KDE Plasma (Wayland)
 
-- Select **KeyTao / 键道输入法 (Wayland)** in **System Settings -> Keyboard -> Virtual Keyboard**, or (after asking the user) run:
+- After logging out and back in, \`keytao-ime\` configures KWin's Virtual Keyboard automatically **unless another input method is already configured**.
+- If another virtual keyboard (such as Fcitx5 or Maliit) is configured, KeyTao will not overwrite it. Select **KeyTao / 键道输入法 (Wayland)** in **System Settings -> Keyboard -> Virtual Keyboard**, or (after asking the user) run:
 
 \`\`\`bash
 kwriteconfig6 --file "\$HOME/.config/kwinrc" --group Wayland --key InputMethod keytao-wayland-launcher.desktop
@@ -216,7 +217,7 @@ kwriteconfig6 --file "\$HOME/.config/kwinrc" --group Wayland --key InputMethod k
 
 ### KDE Plasma (X11)
 
-- Uses the autostarted \`keytao-ime\` (XIM/IBus). Ask before adding \`XMODIFIERS=@im=keytao\` to \`~/.config/environment.d/keytao.conf\` or \`~/.profile\`.
+- Uses the autostarted \`keytao-ime\` (XIM/IBus). The deb/rpm package does **not** set \`XMODIFIERS\`; ask the user before writing \`XMODIFIERS=@im=keytao\` to \`~/.config/environment.d/keytao.conf\`, then log out and back in.
 
 ### Sway / Hyprland
 
@@ -227,7 +228,7 @@ kwriteconfig6 --file "\$HOME/.config/kwinrc" --group Wayland --key InputMethod k
 
 - **Unity / Budgie / Pantheon / Cinnamon**: uses the IBus engine path via desktop input sources or \`ibus-setup\`; keep system \`ibus-daemon\`.
 - **Other Wayland compositors**: the compositor must support \`input-method-v2\`; add \`keytao-ime\` to compositor autostart if XDG autostart is not executed.
-- **Other X11 sessions**: uses XIM/IBus; set \`XMODIFIERS=@im=keytao\` in a file loaded by the session.
+- **Other X11 sessions (XFCE, MATE, i3, …)**: uses XIM/IBus. The deb/rpm package does **not** set \`XMODIFIERS\`; ask the user before adding \`export XMODIFIERS="@im=keytao"\` to \`~/.profile\` (or a file loaded by the session), then log out and back in.
 - **Chromium / Electron (Wayland)** and **QQ / WeChat (XWayland wrapper)**: see the full documentation for per-app flags and wrapper scripts without polluting global environment variables: ${LINUX_DOCS_URL}
 
 ## Step 5: Verify & Hand Back to the User
@@ -245,7 +246,7 @@ kwriteconfig6 --file "\$HOME/.config/kwinrc" --group Wayland --key InputMethod k
 3. Tell the user:
    - Log out and log back in once so desktop session integration takes effect.
    - Open **KeyTao** (\`keytao-app\`) and follow the onboarding to install and deploy a scheme (e.g. 键道6).
-   - How to switch to KeyTao on their detected desktop (e.g. \`Super + Space\` on GNOME; direct typing on KDE / other desktops once enabled; \`Shift\` tap toggles Chinese/English, \`F4\` opens the Rime menu).
+   - How to activate/switch to KeyTao on their detected desktop (GNOME: add KeyTao in Settings -> Keyboard -> Input Sources, then \`Super + Space\`; KDE Wayland: direct typing after login unless another virtual keyboard is configured; KDE X11 / other X11 desktops: ensure \`XMODIFIERS=@im=keytao\` is set; Sway/Hyprland: ensure \`keytao-ime\` is in autostart; \`Shift\` tap toggles Chinese/English, \`F4\` opens the Rime menu).
 
 ## Uninstall & Data Paths
 

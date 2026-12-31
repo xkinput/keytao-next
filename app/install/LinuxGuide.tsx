@@ -225,28 +225,38 @@ export default function LinuxGuide({
         注销，再登录一次。打开 KeyTao，跟着提示装好方案，就可以打字了。
       </p>
 
-      <div className="grid grid-cols-1 gap-1 border-t border-default-200/80 py-3 sm:grid-cols-[150px_1fr] sm:gap-x-4.5">
+      <div className="grid grid-cols-1 gap-1 border-t border-default-200/80 py-3 sm:grid-cols-[96px_1fr] sm:gap-x-4">
         <b className="font-semibold text-foreground">GNOME</b>
         <span className="text-default-700">
-          按{' '}
+          设置 → 键盘 → 输入源里添加 KeyTao，再按{' '}
           <kbd className="rounded-md border border-default-300 bg-default-100/80 px-1.5 py-0.5 font-mono text-[13px] text-foreground">
             Super
           </kbd>{' '}
           <kbd className="rounded-md border border-default-300 bg-default-100/80 px-1.5 py-0.5 font-mono text-[13px] text-foreground">
             空格
           </kbd>{' '}
-          切换到 KeyTao。
+          切换。
         </span>
       </div>
-      <div className="grid grid-cols-1 gap-1 border-t border-default-200/80 py-3 sm:grid-cols-[150px_1fr] sm:gap-x-4.5">
+      <div className="grid grid-cols-1 gap-1 border-t border-default-200/80 py-3 sm:grid-cols-[96px_1fr] sm:gap-x-4">
         <b className="font-semibold text-foreground">KDE</b>
-        <span className="text-default-700">不用切换，登录后直接打字。</span>
+        <span className="text-default-700">
+          Wayland 登录后直接打字；X11 需设{' '}
+          <code className="rounded bg-default-100 px-1 py-0.5 font-mono text-[13px] text-foreground">
+            XMODIFIERS=@im=keytao
+          </code>
+          。
+        </span>
       </div>
-      <div className="grid grid-cols-1 gap-1 border-t border-default-200/80 py-3 sm:grid-cols-[150px_1fr] sm:gap-x-4.5">
+      <div className="grid grid-cols-1 gap-1 border-t border-default-200/80 py-3 sm:grid-cols-[96px_1fr] sm:gap-x-4">
         <b className="font-semibold text-foreground">其他桌面</b>
         <span className="text-default-700">
-          不用切换。Sway、Hyprland 要把{' '}
-          <code className="rounded bg-default-100 px-1.5 py-0.5 font-mono text-[13px] text-foreground">
+          X11 需设{' '}
+          <code className="rounded bg-default-100 px-1 py-0.5 font-mono text-[13px] text-foreground">
+            XMODIFIERS=@im=keytao
+          </code>
+          ；Sway、Hyprland 把{' '}
+          <code className="rounded bg-default-100 px-1 py-0.5 font-mono text-[13px] text-foreground">
             keytao-ime
           </code>{' '}
           加进开机启动。
