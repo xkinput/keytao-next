@@ -38,11 +38,14 @@ export async function DELETE() {
       const [existing, { limits }] = await Promise.all([
         tx.userInputMemory.findUnique({
           where: { userId: session.id },
-          select: { revision: true },
+          select: { revision: true, clearedAt: true },
         }),
         getUserCloudLimits(session.id, tx, now),
       ])
       const nextRevision = (existing?.revision ?? 0) + 1
+      const clearedAt = existing?.clearedAt && existing.clearedAt.getTime() >= now.getTime()
+        ? new Date(existing.clearedAt.getTime() + 1)
+        : now
       const row = await tx.userInputMemory.upsert({
         where: { userId: session.id },
         create: {
@@ -52,7 +55,7 @@ export async function DELETE() {
           bytes: 0,
           content: null,
           updatedAt: null,
-          clearedAt: now,
+          clearedAt,
         },
         update: {
           revision: nextRevision,
@@ -60,7 +63,7 @@ export async function DELETE() {
           bytes: 0,
           content: null,
           updatedAt: null,
-          clearedAt: now,
+          clearedAt,
         },
         select: { revision: true, count: true, bytes: true, updatedAt: true, clearedAt: true },
       })

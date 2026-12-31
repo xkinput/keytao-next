@@ -287,6 +287,17 @@ describe('input memory routes (PostgreSQL)', () => {
     expect(typeof delJson.clearedAt).toBe('number')
     expect(delJson.clearedAt).toBeGreaterThan(1_700_000_000_000)
 
+    // Two DELETEs in the same millisecond still advance clearedAt to max(now, prev + 1 ms)
+    const pinnedClearedAt = new Date(Date.now() + 60_000)
+    await prisma.userInputMemory.update({
+      where: { userId: user.id },
+      data: { clearedAt: pinnedClearedAt },
+    })
+    const delAgain = await metaRoute.DELETE()
+    expect(delAgain.status).toBe(200)
+    const delAgainJson = await delAgain.json()
+    expect(delAgainJson.clearedAt).toBe(pinnedClearedAt.getTime() + 1)
+
     expect((await contentRoute.GET()).status).toBe(404)
   })
 
