@@ -27,6 +27,9 @@ export default function SiteFooter() {
             <Link href="/about" className="transition-colors hover:text-foreground">
               关于本站
             </Link>
+            <Link href="/privacy" className="transition-colors hover:text-foreground">
+              隐私说明
+            </Link>
             <a
               href="https://github.com/xkinput/KeyTao"
               target="_blank"

@@ -1,3 +1,5 @@
+import { publicCloudLimitsForTier, type PublicCloudLimits } from '@/lib/cloudLimitsData'
+
 export interface AiPlan {
   slug: string
   tier: 'lite' | 'pro' | 'max'
@@ -8,6 +10,7 @@ export interface AiPlan {
   monthlyPredictLimit: number
   dailyTransformLimit: number
   monthlyTransformLimit: number
+  cloudLimits?: PublicCloudLimits
 }
 
 export interface BillingChannels {
@@ -78,12 +81,12 @@ export interface UserOrder {
 }
 
 export const DEFAULT_PLANS: AiPlan[] = [
-  { slug: 'lite_monthly', tier: 'lite', name: 'Lite', billingCycle: 'monthly', priceFen: 600, dailyPredictLimit: 300, monthlyPredictLimit: 6000, dailyTransformLimit: 35, monthlyTransformLimit: 500 },
-  { slug: 'lite_yearly', tier: 'lite', name: 'Lite', billingCycle: 'yearly', priceFen: 4900, dailyPredictLimit: 300, monthlyPredictLimit: 6000, dailyTransformLimit: 35, monthlyTransformLimit: 500 },
-  { slug: 'pro_monthly', tier: 'pro', name: 'Pro', billingCycle: 'monthly', priceFen: 1200, dailyPredictLimit: 1200, monthlyPredictLimit: 25000, dailyTransformLimit: 130, monthlyTransformLimit: 2000 },
-  { slug: 'pro_yearly', tier: 'pro', name: 'Pro', billingCycle: 'yearly', priceFen: 9900, dailyPredictLimit: 1200, monthlyPredictLimit: 25000, dailyTransformLimit: 130, monthlyTransformLimit: 2000 },
-  { slug: 'max_monthly', tier: 'max', name: 'Max', billingCycle: 'monthly', priceFen: 2500, dailyPredictLimit: 3500, monthlyPredictLimit: 80000, dailyTransformLimit: 400, monthlyTransformLimit: 6500 },
-  { slug: 'max_yearly', tier: 'max', name: 'Max', billingCycle: 'yearly', priceFen: 19900, dailyPredictLimit: 3500, monthlyPredictLimit: 80000, dailyTransformLimit: 400, monthlyTransformLimit: 6500 },
+  { slug: 'lite_monthly', tier: 'lite', name: 'Lite', billingCycle: 'monthly', priceFen: 600, dailyPredictLimit: 300, monthlyPredictLimit: 6000, dailyTransformLimit: 35, monthlyTransformLimit: 500, cloudLimits: publicCloudLimitsForTier('lite') },
+  { slug: 'lite_yearly', tier: 'lite', name: 'Lite', billingCycle: 'yearly', priceFen: 4900, dailyPredictLimit: 300, monthlyPredictLimit: 6000, dailyTransformLimit: 35, monthlyTransformLimit: 500, cloudLimits: publicCloudLimitsForTier('lite') },
+  { slug: 'pro_monthly', tier: 'pro', name: 'Pro', billingCycle: 'monthly', priceFen: 1200, dailyPredictLimit: 1200, monthlyPredictLimit: 25000, dailyTransformLimit: 130, monthlyTransformLimit: 2000, cloudLimits: publicCloudLimitsForTier('pro') },
+  { slug: 'pro_yearly', tier: 'pro', name: 'Pro', billingCycle: 'yearly', priceFen: 9900, dailyPredictLimit: 1200, monthlyPredictLimit: 25000, dailyTransformLimit: 130, monthlyTransformLimit: 2000, cloudLimits: publicCloudLimitsForTier('pro') },
+  { slug: 'max_monthly', tier: 'max', name: 'Max', billingCycle: 'monthly', priceFen: 2500, dailyPredictLimit: 3500, monthlyPredictLimit: 80000, dailyTransformLimit: 400, monthlyTransformLimit: 6500, cloudLimits: publicCloudLimitsForTier('max') },
+  { slug: 'max_yearly', tier: 'max', name: 'Max', billingCycle: 'yearly', priceFen: 19900, dailyPredictLimit: 3500, monthlyPredictLimit: 80000, dailyTransformLimit: 400, monthlyTransformLimit: 6500, cloudLimits: publicCloudLimitsForTier('max') },
 ]
 
 export const TIER_TITLES: Record<string, string> = {

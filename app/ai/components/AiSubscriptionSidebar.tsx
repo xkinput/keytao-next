@@ -13,6 +13,7 @@ import {
   IconRefresh,
   IconUser,
 } from '@tabler/icons-react'
+import { publicCloudLimitsForTier } from '@/lib/cloudLimitsData'
 import { QrCodeBox } from '@/app/components/QrCodeBox'
 import { AiQuotaSummary } from '@/app/components/AiQuotaSummary'
 import {
@@ -300,6 +301,7 @@ export function AiSubscriptionSidebar({
           <div className="space-y-2.5">
             {plans.map(plan => {
               const selected = plan.tier === selectedTier
+              const cloud = plan.cloudLimits ?? publicCloudLimitsForTier(plan.tier)
               return (
                 <button
                   key={plan.slug}
@@ -337,6 +339,9 @@ export function AiSubscriptionSidebar({
                     <span>
                       润色翻译 <strong className="font-semibold text-foreground">{plan.dailyTransformLimit.toLocaleString('zh-CN')}</strong>/日 · {plan.monthlyTransformLimit.toLocaleString('zh-CN')}/月
                     </span>
+                  </div>
+                  <div className="text-[11px] text-default-600 tabular-nums">
+                    云同步：主题 {cloud.themes} · 键盘 {cloud.keyboards} · 方案 {cloud.schemes}
                   </div>
                 </button>
               )

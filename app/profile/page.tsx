@@ -3,10 +3,34 @@
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Card, CardBody, CardHeader, Button, Chip, Input, Divider, Switch } from '@/lib/heroui-compat'
+import {
+  Card,
+  CardBody,
+  CardHeader,
+  Button,
+  Chip,
+  Input,
+  Divider,
+  Switch,
+  Modal,
+  ModalContent,
+  ModalHeader,
+  ModalBody,
+  ModalFooter,
+} from '@/lib/heroui-compat'
 import { useAPI, apiRequest } from '@/lib/hooks/useSWR'
 import { useAuthStore } from '@/lib/store/auth'
-import { IconChartBarPopular, IconFileDescription, IconGitPullRequest, IconLock, IconCalendar, IconClockHour4, IconCircleCheck, IconSparkles } from '@tabler/icons-react'
+import {
+  IconChartBarPopular,
+  IconCloud,
+  IconFileDescription,
+  IconGitPullRequest,
+  IconLock,
+  IconCalendar,
+  IconClockHour4,
+  IconCircleCheck,
+  IconSparkles,
+} from '@tabler/icons-react'
 import BatchStatusSummary, { type BatchSummaryFields } from '@/app/components/BatchStatusSummary'
 import { ADMIN_BATCH_STATUS } from '@/lib/constants/adminBatchStatus'
 import { PlatformBindingCard } from '@/app/components/PlatformBindingCard'
@@ -58,6 +82,21 @@ interface ProfileAiEntitlement {
   usage: AiQuotaUsage
 }
 
+interface InputMemorySummary {
+  revision: number
+  count: number
+  bytes: number
+  updatedAt: string | null
+  clearedAt: number | null
+}
+
+interface CloudUsageSummary {
+  tier: string
+  themes: { used: number; limit: number }
+  keyboards: { used: number; limit: number }
+  schemes: { used: number; limit: number }
+}
+
 export default function ProfilePage() {
   const router = useRouter()
   const user = useAuthStore(state => state.user)
@@ -80,8 +119,18 @@ export default function ProfilePage() {
   const [profileError, setProfileError] = useState('')
   const [profileSuccess, setProfileSuccess] = useState(false)
 
+  const [isClearMemoryOpen, setIsClearMemoryOpen] = useState(false)
+  const [isClearingMemory, setIsClearingMemory] = useState(false)
+  const [clearMemoryError, setClearMemoryError] = useState('')
+
   const { data: stats, isLoading } = useAPI<UserStats>('/api/user/stats')
   const { data: entitlement } = useAPI<ProfileAiEntitlement>(user ? '/api/ai/entitlement' : null)
+  const { data: inputMemory, mutate: mutateInputMemory } = useAPI<InputMemorySummary>(
+    user ? '/api/user/input-memory' : null,
+  )
+  const { data: cloudUsage } = useAPI<CloudUsageSummary>(
+    user ? '/api/user/cloud-usage' : null,
+  )
 
   const handleEditProfile = () => {
     setEditNickname(user?.nickname || '')
@@ -201,6 +250,24 @@ export default function ProfilePage() {
       setLogoutError(error instanceof Error ? error.message : '退出失败，请稍后重试')
     } finally {
       setIsLoggingOut(false)
+    }
+  }
+
+  const handleClearInputMemory = async () => {
+    if (isClearingMemory) return
+    setClearMemoryError('')
+    setIsClearingMemory(true)
+    try {
+      const updated = await apiRequest<InputMemorySummary>('/api/user/input-memory', {
+        method: 'DELETE',
+        withAuth: true,
+      })
+      await mutateInputMemory(updated, { revalidate: false })
+      setIsClearMemoryOpen(false)
+    } catch (error) {
+      setClearMemoryError(error instanceof Error ? error.message : '清空失败，请稍后重试')
+    } finally {
+      setIsClearingMemory(false)
     }
   }
 
@@ -386,6 +453,69 @@ export default function ProfilePage() {
             </CardBody>
           </Card>
 
+          {/* Cloud Sync Card */}
+          <Card>
+            <CardHeader>
+              <div className="flex items-center gap-2">
+                <IconCloud aria-hidden="true" className="w-5 h-5 text-primary" />
+                <h2 className="text-xl font-semibold">云端同步</h2>
+              </div>
+            </CardHeader>
+            <CardBody>
+              <div className="divide-y divide-default-200/70">
+                <div className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium text-foreground">输入记忆词条</span>
+                    <Link href="/privacy" className="text-xs text-primary hover:underline underline-offset-4">
+                      隐私说明
+                    </Link>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                      {inputMemory ? `${inputMemory.count.toLocaleString('zh-CN')} 条` : '—'}
+                    </span>
+                    <Button
+                      size="sm"
+                      color="danger"
+                      variant="flat"
+                      isDisabled={!inputMemory || inputMemory.count === 0 || isClearingMemory}
+                      onPress={() => {
+                        setClearMemoryError('')
+                        setIsClearMemoryOpen(true)
+                      }}
+                    >
+                      清空
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 py-3">
+                  <span className="text-sm font-medium text-foreground">主题</span>
+                  <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                    {cloudUsage ? `${cloudUsage.themes.used} / ${cloudUsage.themes.limit}` : '—'}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 py-3">
+                  <span className="text-sm font-medium text-foreground">键盘</span>
+                  <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                    {cloudUsage ? `${cloudUsage.keyboards.used} / ${cloudUsage.keyboards.limit}` : '—'}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 py-3 last:pb-0">
+                  <span className="text-sm font-medium text-foreground">方案</span>
+                  <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                    {cloudUsage ? `${cloudUsage.schemes.used} / ${cloudUsage.schemes.limit}` : '—'}
+                  </span>
+                </div>
+              </div>
+              {clearMemoryError && !isClearMemoryOpen && (
+                <p role="alert" className="mt-3 text-sm text-danger">{clearMemoryError}</p>
+              )}
+            </CardBody>
+          </Card>
+
           {/* Statistics Card */}
           <Card>
             <CardHeader>
@@ -549,6 +679,42 @@ export default function ProfilePage() {
           </Card>
         </div>
       </div>
+
+      <Modal
+        isOpen={isClearMemoryOpen}
+        onOpenChange={(open: boolean) => {
+          if (!isClearingMemory) setIsClearMemoryOpen(open)
+        }}
+        size="sm"
+      >
+        <ModalContent aria-labelledby="clear-input-memory-title">
+          <ModalHeader id="clear-input-memory-title">清空输入记忆词条</ModalHeader>
+          <ModalBody>
+            <p className="text-sm text-default-600">
+              清空后将删除云端保存的输入记忆词条，已登录设备下次同步时也会同步清空，无法恢复。
+            </p>
+            {clearMemoryError && (
+              <p role="alert" className="text-sm text-danger">{clearMemoryError}</p>
+            )}
+          </ModalBody>
+          <ModalFooter>
+            <Button
+              variant="flat"
+              isDisabled={isClearingMemory}
+              onPress={() => setIsClearMemoryOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              color="danger"
+              isLoading={isClearingMemory}
+              onPress={handleClearInputMemory}
+            >
+              确认清空
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
     </main>
   )
 }
