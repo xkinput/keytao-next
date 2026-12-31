@@ -1,6 +1,7 @@
 import { randomBytes } from 'crypto'
 import type { Prisma, SubscriptionSource, SubscriptionTier } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
+import { publicCloudLimitsForTier } from '@/lib/cloudLimits'
 import { billingChannels } from './billingChannels'
 import { storeAccountTokens } from './storeBilling'
 import { getUserAdoptionSummary } from './aiAdoptionMetrics'
@@ -151,7 +152,11 @@ export async function getUserAiEntitlement(userId: number) {
     getUserAdoptionSummary(userId, now),
     prisma.subscriptionPlan.findMany({ where: { enabled: true, tier: { in: ['lite', 'pro', 'max'] } }, orderBy: { sortOrder: 'asc' } }),
   ])
-  return { ...state, adoption, plans, channels: billingChannels(), storeAccountTokens: storeAccountTokens(userId) }
+  const plansWithCloudLimits = plans.map(plan => ({
+    ...plan,
+    cloudLimits: publicCloudLimitsForTier(plan.tier),
+  }))
+  return { ...state, adoption, plans: plansWithCloudLimits, channels: billingChannels(), storeAccountTokens: storeAccountTokens(userId) }
 }
 
 export async function claimFreeTrial(userId: number) {
