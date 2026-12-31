@@ -1,0 +1,121 @@
+name: Verify Linux Installer
+
+on:
+  push:
+    branches:
+      - 'check/install-linux**'
+  pull_request:
+    paths:
+      - 'public/install.sh'
+      - 'scripts/test-install-linux.sh'
+      - 'scripts/ci-verify-linux-install.sh'
+      - '.github/workflows/install-linux.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Syntax and ShellCheck
+        run: |
+          bash -n public/install.sh scripts/test-install-linux.sh scripts/ci-verify-linux-install.sh
+          shellcheck -x public/install.sh scripts/test-install-linux.sh scripts/ci-verify-linux-install.sh
+
+      - name: Fake-root unit tests
+        run: bash scripts/test-install-linux.sh
+
+  container-x64:
+    needs: lint-and-unit
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, alpha]
+        distro:
+          - name: ubuntu-24.04
+            image: ubuntu:24.04
+            expect: install
+            optional: false
+          - name: ubuntu-26.04
+            image: ubuntu:26.04
+            expect: install
+            optional: true
+          - name: debian-13
+            image: debian:13
+            expect: install
+            optional: false
+          - name: fedora-40
+            image: fedora:40
+            expect: install
+            optional: false
+          - name: fedora-latest
+            image: fedora:latest
+            expect: install
+            optional: false
+          - name: opensuse-tumbleweed
+            image: opensuse/tumbleweed
+            expect: install
+            optional: false
+          - name: archlinux
+            image: archlinux:latest
+            expect: install
+            optional: false
+          - name: ubuntu-22.04
+            image: ubuntu:22.04
+            expect: install-or-refuse
+            optional: false
+          - name: debian-12
+            image: debian:12
+            expect: install-or-refuse
+            optional: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Pull image and verify installer (${{ matrix.distro.name }} / ${{ matrix.channel }})
+        env:
+          IMAGE: ${{ matrix.distro.image }}
+          EXPECT: ${{ matrix.distro.expect }}
+          OPTIONAL: ${{ matrix.distro.optional }}
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          set -euo pipefail
+          if ! docker pull "$IMAGE"; then
+            if [[ "$OPTIONAL" == "true" ]]; then
+              echo "::notice::Optional container image $IMAGE is not available; skipping."
+              exit 0
+            fi
+            exit 1
+          fi
+          docker run --rm \
+            -v "$PWD:/work:ro" \
+            "$IMAGE" \
+            bash /work/scripts/ci-verify-linux-install.sh "$CHANNEL" "$EXPECT"
+
+  container-arm64:
+    needs: lint-and-unit
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, alpha]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Pull image and verify installer (ubuntu-24.04 arm64 / ${{ matrix.channel }})
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          set -euo pipefail
+          docker pull ubuntu:24.04
+          docker run --rm \
+            -v "$PWD:/work:ro" \
+            ubuntu:24.04 \
+            bash /work/scripts/ci-verify-linux-install.sh "$CHANNEL" install
