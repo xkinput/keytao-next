@@ -2,6 +2,7 @@
 # KeyTao Linux installer, checker, and uninstaller.
 # Run: curl -fsSL https://keytao.rea.ink/install.sh | bash
 # Optional env: KEYTAO_BASE_URL (https:// or loopback only).
+{
 set -euo pipefail
 
 KEYTAO_PKG="key-tao"
@@ -12,41 +13,23 @@ case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}:${LANGUAGE:-}" in
   zh*|ZH*|*:zh*|*:ZH*) IS_ZH=1 ;;
 esac
 
-msg() {
-  if (( IS_ZH )); then
-    printf '%s' "$1"
-  else
-    printf '%s' "$2"
-  fi
-}
-
-info() {
-  printf '%s\n' "$(msg "$1" "$2")"
-}
-
-die() {
-  printf '%s\n' "$(msg "$1" "$2")" >&2
-  exit 1
-}
-
-have_cmd() {
-  command -v "$1" >/dev/null 2>&1
-}
-
-require_cmd() {
-  have_cmd "$1" || die "缺少必需工具 $1，请先安装后重试。" "Missing required tool: $1; install it and try again."
-}
-
+msg() { if (( IS_ZH )); then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+info() { msg "$1" "$2"; printf '\n'; }
+die() { { msg "$1" "$2"; printf '\n'; } >&2; exit 1; }
+have_cmd() { command -v "$1" >/dev/null 2>&1; }
+require_cmd() { have_cmd "$1" || die "缺少必需工具 $1，请先安装后重试。" "Missing required tool: $1; install it and try again."; }
 require_linux() {
-  local kernel
-  kernel="$(uname -s)"
-  [[ "$kernel" == "Linux" ]] || die "此脚本仅支持 Linux（当前：${kernel}）。" "Linux only (detected: ${kernel})."
+  local k; k="$(uname -s)"
+  [[ "$k" == "Linux" ]] || die "此脚本仅支持 Linux（当前：${k}）。" "Linux only (detected: ${k})."
 }
 
 normalize_ver() {
   local v="${1#v}"
+  [[ "$v" =~ ^[0-9]+:(.*)$ ]] && v="${BASH_REMATCH[1]}"
   v="${v//-/\~}"
-  printf '%s' "${v//_/\~}"
+  v="${v//_/\~}"
+  [[ "$v" =~ ^([0-9]+\.[0-9]+\.[0-9]+)([A-Za-z].*)$ ]] && v="${BASH_REMATCH[1]}~${BASH_REMATCH[2]}"
+  printf '%s' "$v"
 }
 
 ver_lt() {
@@ -59,8 +42,10 @@ ver_lt() {
 resolve_base_url() {
   local raw="${KEYTAO_BASE_URL:-https://keytao.rea.ink}"
   raw="${raw%/}"
-  if [[ "$raw" =~ ^https://[^[:space:]/@]+(/[^[:space:]]*)?$ ]] \
-    || [[ "$raw" =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/[^[:space:]]*)?$ ]]; then
+  if [[ "$raw" != *[[:cntrl:]]* ]] && {
+    [[ "$raw" =~ ^https://[^[:space:]/@]+(/[^[:space:]]*)?$ ]] \
+    || [[ "$raw" =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/[^[:space:]]*)?$ ]]
+  }; then
     printf '%s\n' "$raw"
     return 0
   fi
@@ -68,7 +53,9 @@ resolve_base_url() {
 }
 
 is_trusted_url() {
-  [[ "$1" == https://dl.keytao.rea.ink/* || "$1" == https://github.com/xkinput/keytao-app/* ]]
+  local url="$1" lc="${1,,}"
+  [[ "$url" =~ ^https://(dl\.keytao\.rea\.ink|github\.com/xkinput/keytao-app)/[A-Za-z0-9._~%+/-]+$ ]] \
+    && [[ "$lc" != *".."* && "$lc" != *"%2e"* ]]
 }
 
 DISTRO_FAMILY="unknown"
@@ -81,47 +68,55 @@ detect_distro_family() {
     DISTRO_FAMILY="nixos"
     return 0
   fi
-  local file="${KEYTAO_ROOT}/etc/os-release"
+  local file="${KEYTAO_ROOT}/etc/os-release" id="" id_like="" variant_id="" line val tok
   [[ -r "$file" ]] || file="${KEYTAO_ROOT}/usr/lib/os-release"
-  [[ -r "$file" ]] || return 0
-  local id="" id_like="" line val tok
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%$'\r'}"
-    val="${line#*=}"
-    val="${val//[\"\']/}"
-    case "$line" in
-      ID=*) id="${val,,}" ;;
-      ID_LIKE=*) id_like="${val,,}" ;;
-      PRETTY_NAME=*) OS_NAME="$val" ;;
-    esac
-  done < "$file"
+  if [[ -r "$file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%$'\r'}"
+      val="${line#*=}"
+      val="${val//[\"\']/}"
+      case "$line" in
+        ID=*) id="${val,,}" ;;
+        ID_LIKE=*) id_like="${val,,}" ;;
+        VARIANT_ID=*) variant_id="${val,,}" ;;
+        PRETTY_NAME=*) OS_NAME="$val" ;;
+      esac
+    done < "$file"
+  fi
   [[ "$OS_NAME" == "unknown" && -n "$id" ]] && OS_NAME="$id"
-  for tok in $id $id_like; do
+  OS_NAME="${OS_NAME//[[:cntrl:]]/}"
+  if [[ -e "${KEYTAO_ROOT}/run/ostree-booted" ]]; then
+    DISTRO_FAMILY="immutable"
+    return 0
+  fi
+  local -a toks=()
+  IFS=$' \t' read -ra toks <<< "$variant_id $id $id_like"
+  for tok in "${toks[@]}"; do
     case "$tok" in
       nixos) DISTRO_FAMILY="nixos" ;;
+      bazzite|silverblue|kinoite|sericea|onyx|aurora|bluefin|opensuse-microos|microos|aeon|kalpa|steamos|coreos) DISTRO_FAMILY="immutable" ;;
       debian|ubuntu|linuxmint|pop|elementary|zorin|kali|neon|deepin|uos|mx|devuan|kubuntu|xubuntu|lubuntu) DISTRO_FAMILY="deb" ;;
-      opensuse|opensuse-tumbleweed|opensuse-leap|opensuse-microos|sles|sled|suse) DISTRO_FAMILY="rpm-zypper" ;;
-      fedora|rhel|centos|rocky|almalinux|ol|nobara|ultramarine|mageia|bazzite|silverblue|kinoite) DISTRO_FAMILY="rpm-dnf" ;;
-      arch|archlinux|manjaro|endeavouros|garuda|cachyos|artix|arcolinux|steamos|archarm) DISTRO_FAMILY="arch" ;;
+      opensuse|opensuse-tumbleweed|opensuse-leap|sles|sled|suse) DISTRO_FAMILY="rpm-zypper" ;;
+      fedora|rhel|centos|rocky|almalinux|ol|nobara|ultramarine|mageia) DISTRO_FAMILY="rpm-dnf" ;;
+      arch|archlinux|manjaro|endeavouros|garuda|cachyos|artix|arcolinux|archarm) DISTRO_FAMILY="arch" ;;
       alpine) DISTRO_FAMILY="unsupported-musl" ;;
     esac
-    if [[ "$DISTRO_FAMILY" != "unknown" ]]; then
-      return 0
-    fi
+    [[ "$DISTRO_FAMILY" != "unknown" ]] && return 0
   done
   return 0
 }
 
 detect_host_glibc() {
-  local out="" ver=""
+  local out="" ver="" first_line=""
   if have_cmd getconf; then
     out="$(getconf GNU_LIBC_VERSION 2>/dev/null || true)"
     [[ "$out" =~ ([0-9]+\.[0-9]+) ]] && printf '%s\n' "${BASH_REMATCH[1]}" && return 0
   fi
   if have_cmd ldd; then
-    out="$(ldd --version 2>&1 | head -n 2 || true)"
+    out="$(ldd --version 2>&1 || true)"
     [[ "${out,,}" == *musl* ]] && printf 'musl\n' && return 0
-    ver="$(printf '%s\n' "$out" | head -n 1 | grep -oE '[0-9]+\.[0-9]+' | tail -n 1 || true)"
+    first_line="${out%%$'\n'*}"
+    [[ "$first_line" =~ ([0-9]+\.[0-9]+)[^0-9]*$ ]] && ver="${BASH_REMATCH[1]}"
   fi
   printf '%s\n' "${ver:-unknown}"
 }
@@ -152,7 +147,7 @@ read_package_min_glibc() {
   local pkg_format="$1" pkg_file="$2" deps="" versions=""
   if [[ "$pkg_format" == "deb" ]]; then
     if have_cmd dpkg-deb; then
-      deps="$(dpkg-deb -f "$pkg_file" Depends 2>/dev/null || true)"
+      deps="$(LC_ALL=C dpkg-deb -f "$pkg_file" Depends 2>/dev/null || true)"
     elif have_cmd bsdtar; then
       local ctrl
       ctrl="$(bsdtar -tf "$pkg_file" 2>/dev/null | grep -m 1 -E '^control\.tar' || true)"
@@ -160,7 +155,7 @@ read_package_min_glibc() {
     fi
     versions="$(printf '%s\n' "$deps" | grep -oE 'libc6[[:space:]]*\(>=[[:space:]]*[0-9]+\.[0-9]+' | grep -oE '[0-9]+\.[0-9]+' || true)"
   elif [[ "$pkg_format" == "rpm" ]] && have_cmd rpm; then
-    versions="$(rpm -qp --requires "$pkg_file" 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/^GLIBC_//' || true)"
+    versions="$(LC_ALL=C rpm -qp --requires "$pkg_file" 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/^GLIBC_//' || true)"
   fi
   printf '%s\n' "$versions" | grep -E '^[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true
 }
@@ -171,20 +166,23 @@ get_installed_version() {
     deb)
       have_cmd dpkg-query || return 0
       # shellcheck disable=SC2016
-      out="$(dpkg-query -W -f='${Status}\t${Version}\n' "$KEYTAO_PKG" 2>/dev/null || true)"
-      [[ "$out" == "install ok installed"$'\t'* ]] && printf '%s\n' "${out#*$'\t'}"
+      if out="$(LC_ALL=C dpkg-query -W -f='${Status}\t${Version}\n' "$KEYTAO_PKG" 2>/dev/null)"; then
+        [[ "$out" == "install ok installed"$'\t'* ]] && printf '%s\n' "${out#*$'\t'}"
+      fi
       ;;
     rpm-dnf|rpm-zypper)
       have_cmd rpm || return 0
-      out="$(rpm -q --qf '%{VERSION}\n' "$KEYTAO_PKG" 2>/dev/null || true)"
-      [[ -n "$out" && "$out" != *"not installed"* ]] && printf '%s\n' "$out"
+      if out="$(LC_ALL=C rpm -q --qf '%{VERSION}\n' "$KEYTAO_PKG" 2>/dev/null)"; then
+        [[ -n "$out" ]] && printf '%s\n' "$out"
+      fi
       ;;
     arch)
       have_cmd pacman || return 0
-      out="$(pacman -Q "$KEYTAO_PKG" 2>/dev/null || true)"
-      if [[ "$out" == "$KEYTAO_PKG "* ]]; then
+      if out="$(LC_ALL=C pacman -Q "$KEYTAO_PKG" 2>/dev/null)" && [[ "$out" == "$KEYTAO_PKG "* ]]; then
         out="${out#"$KEYTAO_PKG "}"
-        printf '%s\n' "${out%-*}"
+        out="${out%-*}"
+        [[ "$out" =~ ^([0-9]+\.[0-9]+\.[0-9]+)([A-Za-z].*)$ ]] && out="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}"
+        printf '%s\n' "$out"
       fi
       ;;
   esac
@@ -192,25 +190,20 @@ get_installed_version() {
 }
 
 run_privileged() {
-  if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
-    "$@"
-  else
-    require_cmd sudo
-    sudo "$@"
-  fi
+  if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then "$@"; else require_cmd sudo; sudo "$@"; fi
 }
 
 build_arch_package_from_deb() {
   local deb_file="$1" version="$2" arch="$3" out_dir="$4"
   require_cmd bsdtar
-  local arch_pacman="x86_64" arch_ver="${version//-/_}" data_member
+  local arch_pacman="x86_64" arch_ver="${version/-}" data_member
+  arch_ver="${arch_ver//-/.}"
   [[ "$arch" == "arm64" ]] && arch_pacman="aarch64"
   data_member="$(bsdtar -tf "$deb_file" | grep -m 1 -E '^data\.tar' || true)"
   [[ -n "$data_member" ]] || die "安装包内容无效（缺少 data.tar）。" "Invalid package archive (missing data.tar)."
-  local root_dir="$out_dir/arch-pkg-root"
+  local root_dir="$out_dir/arch-pkg-root" sz_line
   mkdir -p "$root_dir"
   bsdtar -xOf "$deb_file" "$data_member" | bsdtar -xf - -C "$root_dir"
-  local sz_line
   sz_line="$(du -sb "$root_dir")"
   cat > "$root_dir/.PKGINFO" <<EOF
 pkgname = ${KEYTAO_PKG}
@@ -243,19 +236,15 @@ EOF
 }
 
 install_package_file() {
-  local family="$1" pkg_file="$2" version="$3" arch="$4" installed_ver="$5"
-  local downgrade=0
-  [[ -n "$installed_ver" ]] && ver_lt "$version" "$installed_ver" && downgrade=1
+  local family="$1" pkg_file="$2" version="$3" arch="$4"
   local -a cmd=()
   case "$family" in
     deb)
       require_cmd apt-get
       chmod 0755 "$(dirname "$pkg_file")"
       chmod 0644 "$pkg_file"
-      cmd=(env DEBIAN_FRONTEND=noninteractive apt-get install -y)
-      (( downgrade )) && cmd+=(--allow-downgrades)
-      cmd+=("$pkg_file")
-      info "即将使用 sudo 执行：apt-get install -y ${pkg_file}（自动安装所需依赖）。" "About to run with sudo: apt-get install -y ${pkg_file} (resolving dependencies)."
+      cmd=(env DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "$pkg_file")
+      info "即将使用 sudo 执行：apt-get install -y --allow-downgrades ${pkg_file}（自动安装所需依赖）。" "About to run with sudo: apt-get install -y --allow-downgrades ${pkg_file} (resolving dependencies)."
       local lists_dir="${KEYTAO_ROOT}/var/lib/apt/lists" has_lists=0
       [[ -d "$lists_dir" ]] && compgen -G "$lists_dir/*_Packages*" >/dev/null 2>&1 && has_lists=1
       (( ! has_lists )) && run_privileged env DEBIAN_FRONTEND=noninteractive apt-get update -qq </dev/null
@@ -269,20 +258,26 @@ install_package_file() {
       ;;
     rpm-dnf)
       require_cmd dnf
-      cmd=(dnf install -y "$pkg_file")
-      (( downgrade )) && cmd=(dnf downgrade -y "$pkg_file")
+      info "即将使用 sudo 执行：dnf install -y ${pkg_file}（自动安装所需依赖）。" "About to run with sudo: dnf install -y ${pkg_file} (resolving dependencies)."
+      local post_ver="" dnf_rc=0
+      run_privileged dnf install -y "$pkg_file" </dev/null || dnf_rc=$?
+      post_ver="$(get_installed_version "$family")"
+      if [[ -n "$post_ver" && "$(normalize_ver "$post_ver")" != "$(normalize_ver "$version")" ]]; then
+        info "即将使用 sudo 执行：dnf downgrade -y ${pkg_file}。" "About to run with sudo: dnf downgrade -y ${pkg_file}."
+        run_privileged dnf downgrade -y "$pkg_file" </dev/null
+      elif (( dnf_rc != 0 )); then
+        return "$dnf_rc"
+      fi
+      return 0
       ;;
     rpm-zypper)
       require_cmd zypper
-      cmd=(zypper --non-interactive install --allow-unsigned-rpm)
-      (( downgrade )) && cmd+=(--oldpackage)
-      cmd+=("$pkg_file")
+      cmd=(zypper --non-interactive install --allow-unsigned-rpm --oldpackage "$pkg_file")
       ;;
     arch)
       require_cmd pacman
-      local arch_pkg
+      local arch_pkg sync_dir="${KEYTAO_ROOT}/var/lib/pacman/sync"
       arch_pkg="$(build_arch_package_from_deb "$pkg_file" "$version" "$arch" "$(dirname "$pkg_file")")"
-      local sync_dir="${KEYTAO_ROOT}/var/lib/pacman/sync"
       if ! [[ -d "$sync_dir" ]] || ! compgen -G "$sync_dir/*.db" >/dev/null 2>&1; then
         info "即将使用 sudo 同步 pacman 数据库并安装 ${arch_pkg}。" "About to sync pacman DB and install ${arch_pkg} with sudo."
         run_privileged pacman -Sy --noconfirm </dev/null
@@ -298,13 +293,13 @@ do_uninstall() {
   require_linux
   detect_distro_family
   local family="$DISTRO_FAMILY"
-  if [[ "$family" == "nixos" ]]; then
-    info "NixOS 请从配置中移除 services.keytao-app.enable = true; 并运行 sudo nixos-rebuild switch。" "On NixOS, remove services.keytao-app.enable = true; and run sudo nixos-rebuild switch."
-    return 0
-  fi
-  local installed_ver data_dir
+  case "$family" in
+    nixos) info "NixOS 请从配置中移除 services.keytao-app.enable = true; 并运行 sudo nixos-rebuild switch。" "On NixOS, remove services.keytao-app.enable = true; and run sudo nixos-rebuild switch."; return 0 ;;
+    deb|rpm-dnf|rpm-zypper|arch) ;;
+    *) die "无法识别包管理器，请手动卸载 ${KEYTAO_PKG}。" "Unknown package manager; remove ${KEYTAO_PKG} manually." ;;
+  esac
+  local installed_ver data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/keytao"
   installed_ver="$(get_installed_version "$family")"
-  data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/keytao"
   if [[ -z "$installed_ver" ]]; then
     info "未检测到已安装的 KeyTao 软件包。" "KeyTao package is not installed."
     [[ -d "$data_dir" ]] && info "你的词库和方案仍在：${data_dir}" "Your dictionaries and schemes remain at: ${data_dir}"
@@ -312,62 +307,41 @@ do_uninstall() {
   fi
   local -a rm_cmd=()
   case "$family" in
-    deb) rm_cmd=(apt-get purge -y "$KEYTAO_PKG") ;;
-    rpm-dnf) rm_cmd=(dnf remove -y "$KEYTAO_PKG") ;;
-    rpm-zypper) rm_cmd=(zypper --non-interactive remove "$KEYTAO_PKG") ;;
-    arch) rm_cmd=(pacman -R --noconfirm "$KEYTAO_PKG") ;;
-    *) die "无法识别包管理器，请手动卸载 ${KEYTAO_PKG}。" "Unknown package manager; remove ${KEYTAO_PKG} manually." ;;
+    deb) require_cmd apt-get; rm_cmd=(env DEBIAN_FRONTEND=noninteractive apt-get purge -y "$KEYTAO_PKG") ;;
+    rpm-dnf) require_cmd dnf; rm_cmd=(dnf remove -y "$KEYTAO_PKG") ;;
+    rpm-zypper) require_cmd zypper; rm_cmd=(zypper --non-interactive remove "$KEYTAO_PKG") ;;
+    arch) require_cmd pacman; rm_cmd=(pacman -R --noconfirm "$KEYTAO_PKG") ;;
   esac
-  require_cmd "${rm_cmd[0]}"
-  if [[ "$family" == "deb" ]]; then
-    rm_cmd=(env DEBIAN_FRONTEND=noninteractive "${rm_cmd[@]}")
-  fi
   info "即将使用 sudo 卸载 ${KEYTAO_PKG}（${installed_ver}）：${rm_cmd[*]}。不会删除个人词库。" "About to remove ${KEYTAO_PKG} (${installed_ver}) with sudo: ${rm_cmd[*]}. Personal words will be kept."
   run_privileged "${rm_cmd[@]}" </dev/null
   info "已卸载 KeyTao。你的词库和方案已保留在：${data_dir}" "KeyTao has been uninstalled. Your dictionaries and schemes are kept at: ${data_dir}"
 }
 
-proc_running() {
-  have_cmd pgrep && pgrep -u "$(id -u)" -x "$1" >/dev/null 2>&1
-}
+proc_running() { have_cmd pgrep && pgrep -u "$(id -u)" -x "$1" >/dev/null 2>&1; }
 
 check_old_session() {
-  local is_gnome="$1" ime_running="$2"
-  if (( ime_running )) && have_cmd pgrep; then
-    local pid exe
-    while IFS= read -r pid; do
-      [[ -n "$pid" ]] || continue
-      exe="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
-      [[ "$exe" == *" (deleted)" ]] && return 0
-    done < <(pgrep -u "$(id -u)" -x keytao-ime 2>/dev/null || true)
-  fi
-  local xml_path="${KEYTAO_ROOT}/usr/share/ibus/component/keytao.xml"
-  if (( is_gnome )) && [[ -f "$xml_path" ]] && have_cmd pgrep && have_cmd stat; then
-    local ibus_pid
-    ibus_pid="$(pgrep -u "$(id -u)" -x ibus-daemon 2>/dev/null | head -n 1 || true)"
-    [[ -n "$ibus_pid" && -d "/proc/${ibus_pid}" ]] \
-      && (( $(stat -c %Y "$xml_path" 2>/dev/null || printf 0) > $(stat -c %Y "/proc/${ibus_pid}" 2>/dev/null || printf 0) )) \
-      && return 0
-  fi
-  local bin_path="${KEYTAO_ROOT}/usr/lib/KeyTao/keytao-ime"
-  if (( ! ime_running )) && [[ -f "$bin_path" && -n "${XDG_RUNTIME_DIR:-}" && -d "$XDG_RUNTIME_DIR" ]] && have_cmd stat; then
-    (( $(stat -c %Y "$bin_path" 2>/dev/null || printf 0) > $(stat -c %Y "$XDG_RUNTIME_DIR" 2>/dev/null || printf 0) )) && return 0
-  fi
+  local ime_running="$1" pid exe
+  (( ime_running )) && have_cmd pgrep || return 1
+  while IFS= read -r pid; do
+    [[ -n "$pid" ]] || continue
+    exe="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
+    [[ "$exe" == *" (deleted)" ]] && return 0
+  done < <(pgrep -u "$(id -u)" -x keytao-ime 2>/dev/null || true)
   return 1
 }
 
 check_wm_autostart() {
-  local main_file="$1" extra_glob="$2" path
-  # shellcheck disable=SC2206
-  local -a files=("$main_file" $extra_glob)
-  for path in "${files[@]}"; do
-    [[ -f "$path" && -r "$path" ]] || continue
-    grep -Eq '^[[:space:]]*(exec|exec-once)[[:space:]]*=?[[:space:]]*.*keytao-ime([[:space:]]|$)' "$path" 2>/dev/null && return 0
-  done
+  local main_file="$1" extra_dir="$2" pat='^[[:space:]]*(exec|exec-once)[[:space:]]*=?[[:space:]]*.*keytao-ime([[:space:]]|$)'
+  [[ -f "$main_file" && -r "$main_file" ]] && grep -Eq "$pat" "$main_file" 2>/dev/null && return 0
+  local -a inc=()
+  [[ -n "${3:-}" ]] && inc=(--include="$3")
+  [[ -d "$extra_dir" ]] && grep -rqE "${inc[@]}" "$pat" "$extra_dir" 2>/dev/null && return 0
   return 1
 }
 
 do_check() {
+  detect_distro_family
+  [[ "$DISTRO_FAMILY" == "nixos" ]] && { print_nixos_instructions; return 0; }
   local issues=0 config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
   local install_cmd="curl -fsSL https://keytao.rea.ink/install.sh | bash"
   report_issue() {
@@ -387,37 +361,38 @@ do_check() {
     done
     (( ${#missing[@]} > 0 )) && report_issue "缺少桌面集成文件：${missing[*]}" "Missing desktop integration files: ${missing[*]}" "$install_cmd"
   fi
-  # 2. Graphical session
+  # 2. SSH / root / graphical session
+  if [[ -n "${SSH_CONNECTION:-}" || "$(id -u)" -eq 0 ]]; then
+    info "[信息] 请以普通用户在图形桌面终端中运行 --check，当前仅检查软件包。" "[INFO] Run --check as the normal user in a desktop terminal; checking the package only."
+    (( issues == 0 )) || return 1
+    return 0
+  fi
   local session_type="${XDG_SESSION_TYPE:-}"
   if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" && "$session_type" != "wayland" && "$session_type" != "x11" ]]; then
     info "[信息] 当前没有图形桌面会话，跳过桌面和进程检查（请在图形桌面终端中运行 --check）。" "[INFO] No graphical session detected; skipping desktop and process checks (run --check inside a desktop terminal)."
-    (( issues == 0 ))
-    return $?
+    (( issues == 0 )) || return 1
+    return 0
   fi
   local desktop_lc="${XDG_CURRENT_DESKTOP:-}"
   desktop_lc="${desktop_lc,,}"
   local is_gnome=0 is_ibus=0 is_kde=0 is_sway=0 is_hypr=0 is_wayland=0 ime_running=0
   [[ "$session_type" == "wayland" || -n "${WAYLAND_DISPLAY:-}" ]] && is_wayland=1
-  [[ "$desktop_lc" == *gnome* ]] && is_gnome=1
   case "$desktop_lc" in
-    *gnome*|*unity*|*budgie*|*pantheon*|*cinnamon*) is_ibus=1 ;;
+    *gnome*) is_gnome=1; is_ibus=1 ;;
+    *unity*|*budgie*|*pantheon*|*cinnamon*) have_cmd ibus && is_ibus=1 ;;
   esac
   [[ "$desktop_lc" == *kde* || "$desktop_lc" == *plasma* ]] && is_kde=1
   [[ "$desktop_lc" == *sway* || -n "${SWAYSOCK:-}" ]] && is_sway=1
   [[ "$desktop_lc" == *hyprland* || -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && is_hypr=1
   proc_running keytao-ime && ime_running=1
   # 3. Old session & daemon
-  if check_old_session "$is_gnome" "$ime_running"; then
+  if check_old_session "$ime_running"; then
     local session_fix="注销并重新登录 (log out and log back in)"
     (( is_gnome )) && session_fix="ibus restart   # 或注销重登 / or log out and back in"
     report_issue "当前仍是安装或更新前的旧登录会话" "Still in the old login session from before install/update" "$session_fix"
   fi
-  if (( ! ime_running )); then
-    if (( is_gnome )); then
-      report_issue "keytao-ime 未运行（GNOME 在切换到 KeyTao 后由系统 IBus 启动）" "keytao-ime is not running (GNOME starts it via IBus when KeyTao is selected)" "ibus restart"
-    else
-      report_issue "keytao-ime 守护进程未运行" "keytao-ime daemon is not running" "nohup keytao-ime >/dev/null 2>&1 &"
-    fi
+  if (( ! ime_running && ! is_gnome )); then
+    report_issue "keytao-ime 守护进程未运行" "keytao-ime daemon is not running" "nohup keytao-ime >/dev/null 2>&1 &"
   fi
   # 4. Environment variables & conflicting IMEs
   local -a conflicts=()
@@ -428,14 +403,15 @@ do_check() {
     val_lc="${val,,}"
     if [[ "$val_lc" == *fcitx* || "$val_lc" == *uim* || "$val_lc" == *scim* || "$val_lc" == *gcin* || "$val_lc" == *hime* ]] \
       || [[ "$var" == "XMODIFIERS" && "$is_ibus" == "0" && "$val" != "@im=keytao" ]] \
-      || [[ "$is_gnome" == "1" && ( "$var" == "GTK_IM_MODULE" || "$var" == "QT_IM_MODULE" ) && "$val_lc" != "ibus" && "$val_lc" != "wayland" ]]; then
+      || [[ "$is_gnome" == "1" && "$var" == "GTK_IM_MODULE" && "$val_lc" != "ibus" && "$val_lc" != "wayland" ]] \
+      || [[ "$is_gnome" == "1" && "$var" == "QT_IM_MODULE" && "$val_lc" != *wayland* && "$val_lc" != *ibus* ]]; then
       conflicts+=("${var}=${val}")
     fi
   done
   (( is_gnome )) && [[ -n "${IBUS_ADDRESS:-}" ]] && conflicts+=("IBUS_ADDRESS=${IBUS_ADDRESS}")
   if (( ${#conflicts[@]} > 0 )); then
     report_issue "环境变量设置了其他输入法：${conflicts[*]}" "Environment variables point to another input method: ${conflicts[*]}" \
-      "grep -rnE 'XMODIFIERS|GTK_IM_MODULE|QT_IM_MODULE|IBUS_ADDRESS|fcitx' ~/.config/environment.d ~/.profile ~/.xprofile ~/.bashrc ~/.zshrc 2>/dev/null"
+      "grep -rnE 'XMODIFIERS|GTK_IM_MODULE|QT_IM_MODULE|SDL_IM_MODULE|INPUT_METHOD|GLFW_IM_MODULE|IBUS_ADDRESS|fcitx|uim|scim|gcin|hime' /etc/environment ~/.config/environment.d ~/.profile ~/.xprofile ~/.bashrc ~/.zshrc 2>/dev/null"
   fi
   if (( ! is_ibus && ! is_wayland )) && [[ -z "${XMODIFIERS:-}" ]]; then
     local xmod_fix="printf '\\nexport XMODIFIERS=\"@im=keytao\"\\n' >> ~/.profile"
@@ -449,7 +425,7 @@ do_check() {
   if (( is_ibus )); then
     local engines=""
     have_cmd ibus && engines="$(ibus list-engine 2>/dev/null || true)"
-    printf '%s\n' "$engines" | grep -qi 'keytao' || report_issue "IBus 尚未注册 keytao 引擎" "KeyTao engine is not registered in IBus" "ibus restart && ibus list-engine | grep -i keytao"
+    [[ "${engines,,}" == *keytao* ]] || report_issue "IBus 尚未注册 keytao 引擎" "KeyTao engine is not registered in IBus" "ibus restart && ibus list-engine | grep -i keytao"
     if (( is_gnome )); then
       local sources=""
       have_cmd gsettings && sources="$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
@@ -463,10 +439,18 @@ do_check() {
   if (( is_kde && is_wayland )); then
     local kw_im="" kw_cmd="kwriteconfig6" kwinrc="${config_dir}/kwinrc"
     if [[ -r "$kwinrc" ]]; then
-      kw_im="$(tr -d '\r' < "$kwinrc" | sed -n '/^[[:space:]]*\[Wayland\][[:space:]]*$/,/^[[:space:]]*\[/{s/^[[:space:]]*InputMethod\(\[[^]]*\]\)\{0,1\}[[:space:]]*=[[:space:]]*//p;}' | head -n 1)"
+      local in_wl=0 kline
+      while IFS= read -r kline || [[ -n "$kline" ]]; do
+        kline="${kline%$'\r'}"; kline="${kline#"${kline%%[![:space:]]*}"}"; kline="${kline%"${kline##*[![:space:]]}"}"
+        case "$kline" in
+          "[Wayland]") in_wl=1 ;;
+          "["*) in_wl=0 ;;
+          *) (( in_wl )) && [[ "$kline" =~ ^InputMethod(\[[^]]*\])?[[:space:]]*=[[:space:]]*(.+)$ ]] && { kw_im="${BASH_REMATCH[2]}"; break; } ;;
+        esac
+      done < "$kwinrc"
     fi
     ! have_cmd kwriteconfig6 && have_cmd kwriteconfig5 && kw_cmd="kwriteconfig5"
-    local kw_fix="${kw_cmd} --file \"\$HOME/.config/kwinrc\" --group Wayland --key InputMethod keytao-wayland-launcher.desktop"
+    local kw_fix="${kw_cmd} --notify --file \"\${XDG_CONFIG_HOME:-\$HOME/.config}/kwinrc\" --group Wayland --key InputMethod /usr/share/applications/keytao-wayland-launcher.desktop"
     if [[ "$kw_im" != "keytao-wayland-launcher.desktop" && "$kw_im" != */keytao-wayland-launcher.desktop ]]; then
       if [[ -n "$kw_im" ]]; then
         report_issue "KDE 虚拟键盘已配置为其他输入法（${kw_im}），KeyTao 不会自动覆盖" "KDE virtual keyboard is set to another input method (${kw_im}); KeyTao will not overwrite it" "$kw_fix"
@@ -475,11 +459,13 @@ do_check() {
       fi
     fi
   fi
-  if (( is_sway )) && ! check_wm_autostart "${config_dir}/sway/config" "${config_dir}/sway/config.d/*"; then
-    report_issue "Sway 配置中缺少 keytao-ime 开机启动" "Sway config is missing keytao-ime autostart" "printf '\\nexec keytao-ime\\n' >> \"\${XDG_CONFIG_HOME:-\$HOME/.config}/sway/config\" && swaymsg reload"
+  if (( is_sway )) && ! check_wm_autostart "${config_dir}/sway/config" "${config_dir}/sway/config.d"; then
+    report_issue "Sway 配置中缺少 keytao-ime 开机启动" "Sway config is missing keytao-ime autostart" \
+      "d=\"\${XDG_CONFIG_HOME:-\$HOME/.config}/sway\"; mkdir -p \"\$d\" && { [ -f \"\$d/config\" ] || [ ! -f /etc/sway/config ] || cp /etc/sway/config \"\$d/config\"; } && printf '\\nexec keytao-ime\\n' >> \"\$d/config\" && swaymsg reload"
   fi
-  if (( is_hypr )) && ! check_wm_autostart "${config_dir}/hypr/hyprland.conf" "${config_dir}/hypr/*.conf"; then
-    report_issue "Hyprland 配置中缺少 keytao-ime 开机启动" "Hyprland config is missing keytao-ime autostart" "printf '\\nexec-once = keytao-ime\\n' >> \"\${XDG_CONFIG_HOME:-\$HOME/.config}/hypr/hyprland.conf\" && hyprctl reload"
+  if (( is_hypr )) && ! check_wm_autostart "${config_dir}/hypr/hyprland.conf" "${config_dir}/hypr" "*.conf"; then
+    report_issue "Hyprland 配置中缺少 keytao-ime 开机启动" "Hyprland config is missing keytao-ime autostart" \
+      "d=\"\${XDG_CONFIG_HOME:-\$HOME/.config}/hypr\"; mkdir -p \"\$d\" && { [ -f \"\$d/hyprland.conf\" ] || [ ! -f /usr/share/hypr/hyprland.conf ] || cp /usr/share/hypr/hyprland.conf \"\$d/hyprland.conf\"; } && printf '\\nexec-once = keytao-ime\\n' >> \"\$d/hyprland.conf\" && hyprctl reload"
   fi
   (( issues == 0 )) || return 1
   info "[正常] 未发现问题。" "[OK] No issues found."
@@ -491,10 +477,8 @@ do_install() {
   detect_distro_family
   local family="$DISTRO_FAMILY"
   case "$family" in
-    nixos)
-      print_nixos_instructions
-      return 0
-      ;;
+    nixos) print_nixos_instructions; return 0 ;;
+    immutable) die "暂不支持不可变/事务型系统（${OS_NAME}），未做任何修改。" "Immutable/transactional systems (${OS_NAME}) are not supported; no changes were made." ;;
     unsupported-musl) die "暂不支持 musl libc 系统（${OS_NAME}），KeyTao 安装包需要 glibc。" "musl libc systems (${OS_NAME}) are not supported; KeyTao requires glibc." ;;
     unknown) die "暂不支持当前发行版（${OS_NAME}），未做任何修改。" "Unsupported Linux distribution (${OS_NAME}); no changes were made." ;;
   esac
@@ -512,7 +496,7 @@ do_install() {
   require_cmd curl
   [[ "$family" == rpm-* ]] && pkg_format="rpm"
 
-  _TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/keytao-install.XXXXXXXXXX")"
+  _TMP_DIR="$(mktemp -d /tmp/keytao-install.XXXXXXXXXX)"
   trap '[[ -n "${_TMP_DIR:-}" ]] && rm -rf -- "$_TMP_DIR"' EXIT
 
   local query="arch=${arch}&format=${pkg_format}&channel=${channel}"
@@ -523,30 +507,39 @@ do_install() {
   [[ "$http_code" == "404" ]] && die "未找到可用的 Linux (${arch}/${pkg_format}) 安装包。" "No Linux (${arch}/${pkg_format}) package found."
   [[ "$http_code" == "200" ]] || die "获取版本信息失败（HTTP ${http_code}）：${meta_url}" "Failed to fetch release metadata (HTTP ${http_code}): ${meta_url}."
 
-  local line="" target_ver="" pkg_url="" fallback_url="" expected_sha="" meta_glibc=""
+  local line="" pipes="" target_ver="" pkg_url="" fallback_url="" expected_sha=""
   IFS= read -r line < "$meta_file" || true
-  IFS='|' read -r target_ver pkg_url fallback_url expected_sha meta_glibc <<< "${line%$'\r'}"
+  line="${line%$'\r'}"
+  pipes="${line//[^|]/}"
+  [[ "${#pipes}" -eq 3 ]] || die "发布数据格式无效。" "Invalid release metadata format."
+  IFS='|' read -r target_ver pkg_url fallback_url expected_sha <<< "$line"
   [[ "$target_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "发布数据中的版本号格式无效。" "Invalid version string in release metadata."
   [[ "$expected_sha" =~ ^[0-9a-fA-F]{64}$ ]] || die "发布数据缺少有效的 SHA-256 校验值，已中止安装。" "Release metadata is missing a valid SHA-256 checksum; aborting."
   is_trusted_url "$pkg_url" || die "下载地址不在受信任域名范围内，已中止安装。" "Download URL is not on a trusted host; aborting."
 
   local installed_ver
   installed_ver="$(get_installed_version "$family")"
-  if [[ -n "$installed_ver" && "$(normalize_ver "$installed_ver")" == "$(normalize_ver "$target_ver")" ]]; then
-    info "KeyTao ${target_ver} 已是最新。" "KeyTao ${target_ver} is already up to date."
-    return 0
+  if [[ -n "$installed_ver" ]]; then
+    if [[ "$(normalize_ver "$installed_ver")" == "$(normalize_ver "$target_ver")" ]]; then
+      info "KeyTao ${target_ver} 已是最新。" "KeyTao ${target_ver} is already up to date."
+      return 0
+    fi
+    if [[ -z "$req_ver" ]] && ver_lt "$target_ver" "$installed_ver"; then
+      info "已安装更新的 KeyTao ${installed_ver}（当前通道版本为 ${target_ver}），未做任何修改。继续使用测试版请加 --alpha；如需回退，请运行 --version ${target_ver}。" \
+        "Newer KeyTao ${installed_ver} is already installed (channel has ${target_ver}); no changes were made. Use --alpha to stay on test versions, or --version ${target_ver} to downgrade."
+      return 0
+    fi
   fi
-  check_min_glibc "$host_glibc" "$meta_glibc" "$target_ver"
   info "准备安装 KeyTao ${target_ver}（${arch}/${pkg_format}）。" "Preparing to install KeyTao ${target_ver} (${arch}/${pkg_format})."
 
   local pkg_file="$_TMP_DIR/keytao-app-${target_ver}-linux-${arch}.${pkg_format}"
   info "正在下载：${pkg_url}" "Downloading: ${pkg_url}"
-  if ! curl -fSL --retry 2 --connect-timeout 15 -o "$pkg_file" "$pkg_url"; then
+  if ! curl -fSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 -o "$pkg_file" "$pkg_url"; then
     if [[ -z "$fallback_url" ]] || ! is_trusted_url "$fallback_url"; then
       die "安装包下载失败。" "Failed to download package."
     fi
     info "主线路下载失败，尝试备用地址：${fallback_url}" "Primary download failed; trying fallback: ${fallback_url}"
-    curl -fSL --retry 2 --connect-timeout 15 -o "$pkg_file" "$fallback_url" || die "安装包下载失败。" "Failed to download package."
+    curl -fSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 -o "$pkg_file" "$fallback_url" || die "安装包下载失败。" "Failed to download package."
   fi
 
   require_cmd sha256sum
@@ -556,9 +549,14 @@ do_install() {
   [[ "${actual_sha,,}" == "${expected_sha,,}" ]] || die "安装包 SHA-256 校验不匹配（期望 ${expected_sha,,}，实际 ${actual_sha,,}），已中止安装。" "Package SHA-256 mismatch (expected ${expected_sha,,}, got ${actual_sha,,}); aborting."
 
   check_min_glibc "$host_glibc" "$(read_package_min_glibc "$pkg_format" "$pkg_file")" "$target_ver"
-  [[ "$family" != "rpm-zypper" ]] || ! rpm -qp --requires "$pkg_file" 2>/dev/null | grep -x 'procps-ng' >/dev/null \
+  [[ "$family" != "rpm-zypper" ]] || ! LC_ALL=C rpm -qp --requires "$pkg_file" 2>/dev/null | grep -x 'procps-ng' >/dev/null \
     || die "KeyTao ${target_ver} 的安装包不支持 openSUSE，未做任何修改。想用预览版，在命令后面加 -s -- --alpha" "The KeyTao ${target_ver} package does not support openSUSE; no changes were made. For the preview, append -s -- --alpha to the command."
-  install_package_file "$family" "$pkg_file" "$target_ver" "$arch" "$installed_ver"
+  install_package_file "$family" "$pkg_file" "$target_ver" "$arch"
+  local final_ver
+  final_ver="$(get_installed_version "$family")"
+  if [[ -z "$final_ver" || "$(normalize_ver "$final_ver")" != "$(normalize_ver "$target_ver")" ]]; then
+    die "安装后检测到的版本（${final_ver:-未安装}）与目标版本（${target_ver}）不一致，请检查包管理器输出。" "Installed version (${final_ver:-none}) does not match target (${target_ver}); check package manager output."
+  fi
   info "KeyTao ${target_ver} 已安装完成。请注销并重新登录，然后打开 KeyTao 安装方案。" "KeyTao ${target_ver} is installed. Log out and back in, then open KeyTao to install a scheme."
 }
 
@@ -568,28 +566,18 @@ main() {
     case "$1" in
       --alpha) channel="alpha" ;;
       --version|--version=*)
-        if [[ "$1" == "--version" ]]; then
-          shift
-          req_ver="${1:-}"
-        else
-          req_ver="${1#--version=}"
-        fi
+        if [[ "$1" == "--version" ]]; then shift; req_ver="${1:-}"; else req_ver="${1#--version=}"; fi
         req_ver="${req_ver#v}"
         [[ -n "$req_ver" ]] || die "选项 --version 需要指定版本号。" "Option --version requires a version value."
         ;;
       --check) mode="check" ;;
       --uninstall) mode="uninstall" ;;
-      -h|--help)
-        info "用法: install.sh [--alpha | --version VER | --check | --uninstall | -h]" "Usage: install.sh [--alpha | --version VER | --check | --uninstall | -h]"
-        return 0
-        ;;
+      -h|--help) info "用法: install.sh [--alpha | --version VER | --check | --uninstall | -h]" "Usage: install.sh [--alpha | --version VER | --check | --uninstall | -h]"; return 0 ;;
       *) die "未知参数：$1（使用 --help 查看用法）" "Unknown option: $1 (use --help for usage)" ;;
     esac
     shift
   done
-  if [[ -n "$req_ver" && ! "$req_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-    die "版本号格式无效：${req_ver}" "Invalid version format: ${req_ver}"
-  fi
+  [[ -z "$req_ver" || "$req_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "版本号格式无效：${req_ver}" "Invalid version format: ${req_ver}"
   case "$mode" in
     install) do_install "$channel" "$req_ver" ;;
     check) do_check ;;
@@ -598,3 +586,4 @@ main() {
 }
 
 main "$@"
+}
