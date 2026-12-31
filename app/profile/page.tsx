@@ -478,7 +478,7 @@ export default function ProfilePage() {
                       size="sm"
                       color="danger"
                       variant="flat"
-                      isDisabled={!inputMemory || inputMemory.count === 0 || isClearingMemory}
+                      isDisabled={!inputMemory || (inputMemory.count === 0 && inputMemory.bytes === 0) || isClearingMemory}
                       onPress={() => {
                         setClearMemoryError('')
                         setIsClearMemoryOpen(true)

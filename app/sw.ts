@@ -10,6 +10,12 @@ declare global {
 
 declare const self: ServiceWorkerGlobalScope
 
+const PRACTICE_CACHEABLE_API_PATHS = new Set([
+  '/api/practice/articles',
+  '/api/practice/keytao-config',
+  '/api/practice/scheme-release',
+])
+
 const practiceRuntimeCache: RuntimeCaching[] = [
   {
     matcher: ({ sameOrigin, url }) => sameOrigin && url.pathname.startsWith('/librime-wasm/'),
@@ -38,11 +44,7 @@ const practiceRuntimeCache: RuntimeCaching[] = [
     }),
   },
   {
-    matcher: ({ sameOrigin, url }) => sameOrigin && [
-      '/api/practice/articles',
-      '/api/practice/keytao-config',
-      '/api/practice/scheme-release',
-    ].includes(url.pathname),
+    matcher: ({ sameOrigin, url }) => sameOrigin && PRACTICE_CACHEABLE_API_PATHS.has(url.pathname),
     handler: new NetworkFirst({
       cacheName: 'practice-api-data',
       plugins: [
@@ -63,13 +65,9 @@ const securityBypassRules: RuntimeCaching[] = [
     handler: new NetworkOnly(),
   },
   {
-    matcher: ({ sameOrigin, url }) => sameOrigin && (
-      url.pathname.startsWith('/api/billing/')
-      || url.pathname.startsWith('/api/ai/')
-      || url.pathname.startsWith('/api/admin/')
-      || url.pathname.startsWith('/api/market/')
-      || url.pathname.startsWith('/api/install/')
-    ),
+    matcher: ({ sameOrigin, url }) => sameOrigin
+      && (url.pathname === '/api' || url.pathname.startsWith('/api/'))
+      && !PRACTICE_CACHEABLE_API_PATHS.has(url.pathname),
     handler: new NetworkOnly(),
   },
 ]

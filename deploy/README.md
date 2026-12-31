@@ -21,7 +21,7 @@ Keep `rea.ink` on Cloudflare:
 2. Copy `deploy/` (or clone repo) into `/opt/keytao/deploy`.
 3. Create `.env` (from `.env.example`) and `.env.app` (application secrets without `DATABASE_URL`).
    - For market CDN files and scheme packages, set `FILES_SIGNING_SECRET` in ECS `/opt/keytao/deploy/.env.app` to the same value configured via `wrangler secret put FILES_SIGNING_SECRET` on the Cloudflare `keytao-scheme-files` Worker (optional overrides: `FILES_BASE_URL`, `CDN_PUBLIC_BASE_URL`). Never commit real values.
-   - For user input memory sync (`/api/user/input-memory/content`), set `INPUT_MEMORY_KEY` in `/opt/keytao/deploy/.env.app` (generate once with `openssl rand -base64 32`). Keep it backed up and unchanged across deployments: losing `INPUT_MEMORY_KEY` makes all stored input memory permanently unreadable (users can only clear and re-sync from devices). Without it, `/api/user/input-memory/content` returns `503`.
+   - For user input memory sync (`/api/user/input-memory/content`), set `INPUT_MEMORY_KEY` in `/opt/keytao/deploy/.env.app`: generate this key once (`openssl rand -base64 32`), keep it with the backups, and never change it (losing it makes stored memory permanently unreadable; without it `/api/user/input-memory/content` returns `503`).
 4. Start PostgreSQL and restore the latest dump from `./backups/`:
    ```bash
    docker compose up -d postgres pg-backup
@@ -88,3 +88,16 @@ cd /opt/keytao/deploy && ./update.sh
    Themes and keyboards created on the new server still have their full JSON in `market_items.content`, so the previous server continues serving `/content`.
 4. **Do not revert database migrations:** PostgreSQL enum values cannot be dropped in place, and once no `'scheme'` rows exist, the added nullable columns, `market_downloads`, and `market_files` tables are harmless to the older server.
 5. **Workers:** Both `public-cdn` and `scheme-files` remain backward compatible with legacy traffic and can stay deployed or be rolled back independently via `wrangler rollback`.
+
+## Cloud Memory & Package Kind: Rollback
+
+1. **Before rolling `keytao-next` back to an earlier image (`origin/main`), check for `theme` / `keyboard` rows:**
+   ```bash
+   docker exec keytao-postgres psql -U keytao -d keytao -c "SELECT id, kind, \"storageKey\" FROM \"scheme_packages\" WHERE kind <> 'scheme';"
+   ```
+   The older `GET /api/user/scheme-packages` does not filter by `kind`, so any `theme` or `keyboard` rows would be returned to Apps as Rime schemes.
+2. **If any rows exist, delete their objects from the private R2 bucket (`keytao-scheme-packages`) and remove the rows (or do not roll back past this release):**
+   ```bash
+   docker exec keytao-postgres psql -U keytao -d keytao -c "DELETE FROM \"scheme_packages\" WHERE kind <> 'scheme';"
+   ```
+3. **Keep the schema additive:** leave `user_input_memories`, `storage_deletions`, and `scheme_packages.kind` (default `'scheme'`) in place — the older image ignores the new tables and inserts `scheme` rows safely.
