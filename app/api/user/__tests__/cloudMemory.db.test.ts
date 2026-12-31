@@ -306,7 +306,6 @@ describe('input memory routes (PostgreSQL)', () => {
       method: 'PUT',
       headers: { 'Content-Type': 'application/gzip', 'X-Memory-Base': '0' },
       body: slowBody,
-      // @ts-expect-error node fetch duplex
       duplex: 'half',
     })
     const firstPromise = contentRoute.PUT(firstReq)
@@ -336,7 +335,6 @@ describe('input memory routes (PostgreSQL)', () => {
         method: 'PUT',
         headers: { 'Content-Type': 'application/gzip', 'X-Memory-Base': '0' },
         body: stream,
-        // @ts-expect-error node fetch duplex
         duplex: 'half',
       })))
       await new Promise(resolve => setTimeout(resolve, 25))
