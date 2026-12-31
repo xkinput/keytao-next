@@ -25,6 +25,7 @@ const DATABASE_BACKED_TESTS = [
   'lib/services/__tests__/adminBatchEdit.test.ts',
   'lib/services/__tests__/marketApi.test.ts',
   'lib/services/__tests__/marketRepairProof.test.ts',
+  'app/api/user/__tests__/cloudMemory.db.test.ts',
 ]
 
 export default defineConfig({

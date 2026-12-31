@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   headObject: vi.fn(),
   deleteObject: vi.fn(),
   profile: { findUnique: vi.fn(), upsert: vi.fn() },
+  subscription: { findUnique: vi.fn() },
   packages: {
     findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(),
     count: vi.fn(), create: vi.fn(), update: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('@/lib/objectStorage', async importOriginal => ({
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     schemeProfile: mocks.profile,
+    userSubscription: mocks.subscription,
     schemePackage: mocks.packages,
     $queryRaw: mocks.queryRaw,
     $transaction: mocks.transaction,
@@ -46,7 +48,7 @@ const USER_ID = 7
 const SHA256 = 'a'.repeat(64)
 const CREATED_AT = new Date('2026-11-11T01:00:00Z')
 const pendingPackage = {
-  id: 12, userId: USER_ID, schemeKey: 'keytao', name: 'My scheme', version: '1.0',
+  id: 12, userId: USER_ID, kind: 'scheme' as const, schemeKey: 'keytao', name: 'My scheme', version: '1.0',
   size: 1024, sha256: SHA256, storageKey: 'scheme-packages/7/example.zip',
   status: 'PENDING', createAt: CREATED_AT,
 }
@@ -78,7 +80,7 @@ const routeCases = [
   },
   {
     name: 'packages GET', storage: true,
-    invoke: async () => (await import('./scheme-packages/route')).GET(),
+    invoke: async () => (await import('./scheme-packages/route')).GET(request('GET')),
   },
   {
     name: 'packages POST', storage: true,
@@ -114,6 +116,7 @@ beforeEach(() => {
   mocks.deleteObject.mockResolvedValue(undefined)
   mocks.profile.findUnique.mockResolvedValue(null)
   mocks.profile.upsert.mockResolvedValue({ data: {}, updateAt: CREATED_AT })
+  mocks.subscription.findUnique.mockResolvedValue(null)
   mocks.packages.findMany.mockResolvedValue([])
   mocks.packages.findFirst.mockResolvedValue(pendingPackage)
   mocks.packages.findUnique.mockResolvedValue(pendingPackage)
@@ -125,7 +128,12 @@ beforeEach(() => {
   mocks.queryRaw.mockResolvedValue([{ id: USER_ID }])
   mocks.transaction.mockImplementation(async (operation: unknown) => {
     if (typeof operation === 'function') {
-      return operation({ schemeProfile: mocks.profile, schemePackage: mocks.packages, $queryRaw: mocks.queryRaw })
+      return operation({
+        schemeProfile: mocks.profile,
+        userSubscription: mocks.subscription,
+        schemePackage: mocks.packages,
+        $queryRaw: mocks.queryRaw,
+      })
     }
     return Promise.all(operation as Promise<unknown>[])
   })
@@ -232,11 +240,11 @@ describe('scheme profiles', () => {
 describe('scheme package metadata', () => {
   it('lists READY packages belonging to the current user without exposing storage keys', async () => {
     const { GET } = await import('./scheme-packages/route')
-    const res = await GET()
+    const res = await GET(request('GET'))
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ packages: [] })
     expect(mocks.packages.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { userId: USER_ID, status: 'READY' },
+      where: { userId: USER_ID, kind: 'scheme', status: 'READY' },
       select: { id: true, schemeKey: true, name: true, version: true, size: true, sha256: true, createAt: true },
     }))
   })
@@ -285,14 +293,45 @@ describe('scheme package metadata', () => {
     expect(mocks.packages.create).not.toHaveBeenCalled()
   })
 
-  it.each([['READY', 20], ['PENDING', 5]])('enforces the %s package quota', async (status, count) => {
-    mocks.packages.count.mockImplementation(async ({ where }) => where.status === status ? count : 0)
+  it('enforces the PENDING package quota', async () => {
+    mocks.packages.count.mockImplementation(async ({ where }) => where.status === 'PENDING' ? 5 : 0)
     const { POST } = await import('./scheme-packages/route')
     const res = await POST(request('POST', packageMetadata))
     expect(res.status).toBe(400)
     for (const [query] of mocks.packages.count.mock.calls) {
       expect(query.where.userId).toBe(USER_ID)
     }
+    expect(mocks.packages.create).not.toHaveBeenCalled()
+    expect(mocks.presignPut).not.toHaveBeenCalled()
+  })
+
+  it('enforces the distinct-key plan quota and returns 403 cloud_limit', async () => {
+    mocks.packages.findMany.mockImplementation(async ({ where }) =>
+      where.status === 'READY'
+        ? [{ schemeKey: 's1' }, { schemeKey: 's2' }, { schemeKey: 's3' }]
+        : [])
+    const { POST } = await import('./scheme-packages/route')
+    const res = await POST(request('POST', { ...packageMetadata, schemeKey: 's4' }))
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({
+      error: expect.any(String),
+      code: 'cloud_limit',
+      kind: 'scheme',
+      used: 3,
+      limit: 3,
+    })
+    expect(mocks.packages.create).not.toHaveBeenCalled()
+    expect(mocks.presignPut).not.toHaveBeenCalled()
+  })
+
+  it('enforces the stored scheme version cap', async () => {
+    mocks.packages.findMany.mockImplementation(async ({ where }) =>
+      where.status === 'READY'
+        ? Array.from({ length: 20 }, () => ({ schemeKey: packageMetadata.schemeKey }))
+        : [])
+    const { POST } = await import('./scheme-packages/route')
+    const res = await POST(request('POST', packageMetadata))
+    expect(res.status).toBe(400)
     expect(mocks.packages.create).not.toHaveBeenCalled()
     expect(mocks.presignPut).not.toHaveBeenCalled()
   })
@@ -319,7 +358,9 @@ describe('scheme package metadata', () => {
       pendingPackage,
     ]
     mocks.packages.findMany.mockImplementation(async ({ where }) =>
-      records.filter(record => record.createAt < where.createAt.lt))
+      where.status === 'PENDING'
+        ? records.filter(record => record.createAt < where.createAt.lt)
+        : [])
     const { POST } = await import('./scheme-packages/route')
     const res = await POST(request('POST', packageMetadata))
     expect(res.status).toBe(201)
@@ -357,8 +398,33 @@ describe('scheme package completion and ownership', () => {
     expect(mocks.packages.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 12 }, data: { status: 'READY' } }))
   })
 
-  it('enforces the READY quota again when completing pending uploads', async () => {
-    mocks.packages.count.mockImplementation(async ({ where }) => where.status === 'READY' ? 20 : 0)
+  it('enforces the distinct-key plan quota again when completing pending uploads', async () => {
+    mocks.packages.findMany.mockResolvedValue([
+      { id: 1, schemeKey: 's1', storageKey: 'scheme-packages/7/1.zip' },
+      { id: 2, schemeKey: 's2', storageKey: 'scheme-packages/7/2.zip' },
+      { id: 3, schemeKey: 's3', storageKey: 'scheme-packages/7/3.zip' },
+    ])
+    const { POST } = await import('./scheme-packages/[id]/complete/route')
+    const res = await POST(request('POST', undefined, '/12/complete'), context())
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({
+      error: expect.any(String),
+      code: 'cloud_limit',
+      kind: 'scheme',
+      used: 3,
+      limit: 3,
+    })
+    expect(mocks.packages.update).not.toHaveBeenCalled()
+  })
+
+  it('enforces the stored scheme version cap again when completing pending uploads', async () => {
+    mocks.packages.findMany.mockResolvedValue(
+      Array.from({ length: 20 }, (_, i) => ({
+        id: i + 100,
+        schemeKey: pendingPackage.schemeKey,
+        storageKey: `scheme-packages/7/${i}.zip`,
+      })),
+    )
     const { POST } = await import('./scheme-packages/[id]/complete/route')
     const res = await POST(request('POST', undefined, '/12/complete'), context())
     expect(res.status).toBe(400)
