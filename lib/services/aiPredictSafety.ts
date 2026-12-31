@@ -155,6 +155,19 @@ export function isBlockedInputContext(context: string, candidates?: readonly str
 }
 
 /**
+ * Drops any user-habit entry that looks like a prompt injection or contains blocked
+ * safety terms (including attacks split across multiple habit entries).
+ */
+export function filterSafeHabits(habits?: readonly string[]): string[] | undefined {
+  if (!habits || habits.length === 0) return undefined
+  const isBlocked = (text: string) => isPromptInjectionAttempt(text) || containsBlockedSafetyTerm(text)
+  const safe = habits.filter(habit => !isBlocked(habit))
+  if (safe.length === 0) return undefined
+  if (safe.length > 1 && isBlocked(safe.join(' '))) return undefined
+  return safe
+}
+
+/**
  * Returns true if a generated prediction item is unsafe or malicious and must be dropped.
  * Evaluates both the standalone candidate and the combined context+candidate phrase so
  * split sensitive terms (e.g. "习近" + "平" or "某人是" + "傻逼") are caught.
