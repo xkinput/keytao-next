@@ -1,9 +1,8 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { NextRequest } from 'next/server'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { prisma } from '@/lib/prisma'
-import { deleteUserAccount } from '@/lib/services/accountDeletion'
 import { getUserAiEntitlement } from '@/lib/services/aiEntitlement'
 import { resetRateLimit } from '@/lib/sharedRateLimit'
 
@@ -41,7 +40,6 @@ const TEST_KEY = randomBytes(32).toString('base64')
 const OTHER_KEY = randomBytes(32).toString('base64')
 
 const createdUserIds: number[] = []
-const createdCodeHashes: string[] = []
 const uploadedObjects = new Map<string, { size: number; sha256: string }>()
 
 async function createUser(label: string) {
@@ -150,9 +148,6 @@ afterAll(async () => {
     delete process.env.INPUT_MEMORY_KEY
   } else {
     process.env.INPUT_MEMORY_KEY = ORIGINAL_MEMORY_KEY
-  }
-  if (createdCodeHashes.length > 0) {
-    await prisma.redemptionCode.deleteMany({ where: { codeHash: { in: createdCodeHashes } } })
   }
   if (createdUserIds.length > 0) {
     await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } })
@@ -497,95 +492,5 @@ describe('scheme packages kind, replaces, cloud limits, old App compat, and usag
     expect(litePlan?.cloudLimits).toEqual({ themes: 10, keyboards: 10, schemes: 10 })
     expect(proPlan?.cloudLimits).toEqual({ themes: 30, keyboards: 30, schemes: 20 })
     expect(maxPlan?.cloudLimits).toEqual({ themes: 100, keyboards: 100, schemes: 50 })
-  })
-})
-
-describe('account deletion cascades and storage cleanup (PostgreSQL)', () => {
-  it('deletes all database records and storage objects when deleting a user account', async () => {
-    const user = await createUser('del_acct')
-    const now = new Date()
-    const codeHash = createHash('sha256').update(`CM-DEL-${randomUUID()}`).digest('hex')
-    createdCodeHashes.push(codeHash)
-
-    const pkgKey1 = `scheme-packages/${user.id}/${randomUUID()}.zip`
-    const pkgKey2 = `scheme-packages/${user.id}/${randomUUID()}.zip`
-    const marketKey = `market/themes/${randomUUID()}.json`
-    uploadedObjects.set(pkgKey1, { size: 100, sha256: SHA256 })
-    uploadedObjects.set(pkgKey2, { size: 200, sha256: SHA256 })
-    uploadedObjects.set(marketKey, { size: 50, sha256: SHA256 })
-
-    await prisma.userInputMemory.create({
-      data: { userId: user.id, revision: 1, count: 2, bytes: 32, content: Uint8Array.from([1, 2, 3]), updatedAt: now },
-    })
-    await prisma.schemeProfile.create({
-      data: { userId: user.id, data: { active: 'keytao' } },
-    })
-    await prisma.schemePackage.createMany({
-      data: [
-        { userId: user.id, kind: 'scheme', schemeKey: 's1', name: 'S1', size: 100, sha256: SHA256, storageKey: pkgKey1, status: 'READY' },
-        { userId: user.id, kind: 'theme', schemeKey: 't1', name: 'T1', size: 200, sha256: SHA256, storageKey: pkgKey2, status: 'READY' },
-      ],
-    })
-    await prisma.userDictionaryEntry.create({
-      data: { userId: user.id, word: '测试词', code: 'csc', type: 'Phrase' },
-    })
-    await prisma.userSubscription.create({
-      data: { userId: user.id, tier: 'lite', status: 'ACTIVE', source: 'ADMIN_GRANT', startsAt: now },
-    })
-    await prisma.paymentOrder.create({
-      data: { orderNo: `ORD-${randomUUID().slice(0, 12)}`, userId: user.id, channel: 'TRIAL', amountFen: 0, status: 'PAID' },
-    })
-    await prisma.aiUsageDaily.create({
-      data: { userId: user.id, dateKey: '2026-12-31', predictCount: 3 },
-    })
-    await prisma.redemptionCode.create({
-      data: { codeHash, codePreview: 'CM-DEL', durationDays: 30, usedByUserId: user.id, usedAt: now },
-    })
-    const marketItem = await prisma.marketItem.create({
-      data: {
-        id: `mk_${randomUUID().slice(0, 12)}`,
-        userId: user.id,
-        kind: 'theme',
-        name: 'My Market Theme',
-        formatVersion: 1,
-        content: '{}',
-        contentHash: SHA256,
-        contentBytes: 2,
-      },
-    })
-    await prisma.marketFile.create({
-      data: {
-        id: `mf_${randomUUID().slice(0, 12)}`,
-        userId: user.id,
-        itemId: marketItem.id,
-        size: 50,
-        sha256: SHA256,
-        storageKey: marketKey,
-        inPublic: true,
-      },
-    })
-
-    const result = await deleteUserAccount(user.id)
-    expect(result.deleted).toBe(true)
-    expect(result.deletedStorageKeys.sort()).toEqual([marketKey, pkgKey1, pkgKey2].sort())
-    expect(mocks.deleteObject).toHaveBeenCalledWith(pkgKey1)
-    expect(mocks.deleteObject).toHaveBeenCalledWith(pkgKey2)
-    expect(mocks.deleteObject).toHaveBeenCalledWith(marketKey)
-
-    expect(await prisma.user.findUnique({ where: { id: user.id } })).toBeNull()
-    expect(await prisma.userInputMemory.findUnique({ where: { userId: user.id } })).toBeNull()
-    expect(await prisma.schemeProfile.findUnique({ where: { userId: user.id } })).toBeNull()
-    expect(await prisma.schemePackage.count({ where: { userId: user.id } })).toBe(0)
-    expect(await prisma.userDictionaryEntry.count({ where: { userId: user.id } })).toBe(0)
-    expect(await prisma.userSubscription.findUnique({ where: { userId: user.id } })).toBeNull()
-    expect(await prisma.paymentOrder.count({ where: { userId: user.id } })).toBe(0)
-    expect(await prisma.aiUsageDaily.count({ where: { userId: user.id } })).toBe(0)
-    expect(await prisma.marketItem.count({ where: { userId: user.id } })).toBe(0)
-    expect(await prisma.marketFile.findUnique({ where: { storageKey: marketKey } })).toBeNull()
-
-    // Redemption code remains spent (usedAt intact) with user link cleared
-    const code = await prisma.redemptionCode.findUniqueOrThrow({ where: { codeHash } })
-    expect(code.usedByUserId).toBeNull()
-    expect(code.usedAt).not.toBeNull()
   })
 })

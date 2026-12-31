@@ -25,9 +25,3 @@ CREATE INDEX "scheme_packages_userId_kind_status_idx" ON "scheme_packages"("user
 ALTER TABLE "user_input_memories"
 ADD CONSTRAINT "user_input_memories_userId_fkey"
 FOREIGN KEY ("userId") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE;
-
--- Ensure account deletion cascades PaymentOrder rows instead of blocking on RESTRICT
-ALTER TABLE "PaymentOrder" DROP CONSTRAINT IF EXISTS "PaymentOrder_userId_fkey";
-ALTER TABLE "PaymentOrder"
-ADD CONSTRAINT "PaymentOrder_userId_fkey"
-FOREIGN KEY ("userId") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE;

@@ -79,7 +79,15 @@ const deleteItems = [
   },
   {
     title: '删除账号',
-    detail: '删除账号时，账号资料、输入法设置、自造词、输入记忆词条，以及私有对象存储和关联市场文件都会一并清除。',
+    detail: (
+      <>
+        请通过
+        <Link href="/ai" className="mx-1 text-primary hover:underline underline-offset-4">
+          KeyTao AI
+        </Link>
+        页底部的客服方式联系我们处理。
+      </>
+    ),
   },
 ]
 

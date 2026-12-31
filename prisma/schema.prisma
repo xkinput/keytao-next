@@ -283,7 +283,7 @@ model PaymentOrder {
   id Int @id @default(autoincrement())
   orderNo String @unique
   userId Int
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id])
   purpose String @default("SUBSCRIPTION")
   planId Int?
   plan SubscriptionPlan? @relation(fields: [planId], references: [id])
@@ -317,7 +317,7 @@ model RedemptionCode {
   bonusPredict Int @default(0)
   bonusTransform Int @default(0)
   usedByUserId Int?
-  usedBy User? @relation(fields: [usedByUserId], references: [id], onDelete: SetNull)
+  usedBy User? @relation(fields: [usedByUserId], references: [id])
   usedAt DateTime?
   expiresAt DateTime?
   revokedAt DateTime?
