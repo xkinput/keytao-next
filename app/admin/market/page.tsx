@@ -23,6 +23,15 @@ interface AdminMarketSchemeSummary {
   hasScripts: boolean
 }
 
+interface AdminMarketPicture {
+  id: string
+  url?: string
+  previewUrl?: string
+  bytes: number
+  width: number
+  height: number
+}
+
 interface AdminMarketItem {
   id: string
   kind: 'theme' | 'keyboard' | 'scheme'
@@ -30,6 +39,7 @@ interface AdminMarketItem {
   description: string
   source?: string
   scheme?: AdminMarketSchemeSummary
+  pictures?: AdminMarketPicture[]
   author: { id: string; name: string }
   formatVersion: number
   contentHash: string
@@ -194,6 +204,36 @@ export default function AdminMarketPage() {
 
                 {item.description && (
                   <p className="text-sm text-default-700 break-words">{item.description}</p>
+                )}
+
+                {item.pictures && item.pictures.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {item.pictures.some((pic) => pic.previewUrl) ? (
+                      item.pictures.map((pic) =>
+                        pic.previewUrl ? (
+                          <a
+                            key={pic.id}
+                            href={pic.url || pic.previewUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block overflow-hidden rounded-lg border border-default-200 bg-default-100"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={pic.previewUrl}
+                              alt={pic.id}
+                              loading="lazy"
+                              className="h-20 w-auto max-w-36 object-cover"
+                            />
+                          </a>
+                        ) : null,
+                      )
+                    ) : (
+                      <span className="text-xs text-default-400">
+                        含 {item.pictures.length} 张图片（已隐藏）
+                      </span>
+                    )}
+                  </div>
                 )}
 
                 {item.kind === 'scheme' && item.source && (

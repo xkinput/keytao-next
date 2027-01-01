@@ -51,7 +51,7 @@ const MARKET_CACHE_CONTROL = 'public, max-age=3600, s-maxage=3600'
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, s-maxage=31536000, immutable'
 
 const MARKET_KEY_PATTERN =
-  /^market\/(?:(?:themes|keyboards)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json|schemes\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.zip)$/
+  /^market\/(?:(?:themes|keyboards)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json|schemes\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.zip|pictures\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-480)?\.(?:jpg|png))$/
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -105,6 +105,8 @@ export function normalizeObjectKey(pathname: string): string | null {
 export function inferContentType(key: string): string {
   const lower = key.toLowerCase()
   if (lower.endsWith('.json')) return 'application/json; charset=utf-8'
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
+  if (lower.endsWith('.png')) return 'image/png'
   if (lower.endsWith('.zip')) return 'application/zip'
   if (lower.endsWith('.dmg')) return 'application/x-apple-diskimage'
   if (lower.endsWith('.exe')) return 'application/vnd.microsoft.portable-executable'
@@ -197,7 +199,9 @@ function buildObjectHeaders(key: string, meta: R2ObjectMeta): Headers {
   if (sha256) {
     headers.set('X-Checksum-Sha256', sha256)
   }
-  if (!isManifest && !key.toLowerCase().endsWith('.json')) {
+  if (key.startsWith('market/pictures/')) {
+    headers.set('Content-Disposition', 'inline')
+  } else if (!isManifest && !key.toLowerCase().endsWith('.json')) {
     const basename = key.slice(key.lastIndexOf('/') + 1)
     headers.set(
       'Content-Disposition',

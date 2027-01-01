@@ -155,6 +155,7 @@ model User {
   marketReports MarketReport[] @relation("UserMarketReports")
   marketDownloads MarketDownload[] @relation("UserMarketDownloads")
   marketFiles MarketFile[] @relation("UserMarketFiles")
+  marketPictures MarketPicture[] @relation("UserMarketPictures")
 
   @@map("users")
 }
@@ -878,6 +879,7 @@ model MarketItem {
   reports       MarketReport[]
   downloads     MarketDownload[]
   file          MarketFile?
+  pictures      MarketPicture[]
 
   @@unique([userId, kind, contentHash])
   @@index([status, kind, publishedAt(sort: Desc), id(sort: Desc)])
@@ -934,4 +936,25 @@ model MarketFile {
   @@index([itemId, inPublic, createAt])
   @@index([userId, itemId, createAt])
   @@map("market_files")
+}
+
+model MarketPicture {
+  id         String      @id
+  userId     Int?
+  user       User?       @relation("UserMarketPictures", fields: [userId], references: [id], onDelete: SetNull)
+  itemId     String?
+  item       MarketItem? @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  sha256     String
+  format     String
+  size       Int
+  width      Int
+  height     Int
+  storageKey String      @unique
+  previewKey String      @unique
+  inPublic   Boolean     @default(false)
+  createAt   DateTime    @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')"))
+
+  @@index([itemId, inPublic, createAt])
+  @@index([userId, itemId, createAt])
+  @@map("market_pictures")
 }

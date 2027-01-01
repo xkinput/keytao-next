@@ -8,10 +8,14 @@ const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 const MARKET_THEME_KEY_PATTERN = new RegExp(`^market/themes/${UUID_PATTERN}\\.json$`)
 const MARKET_KEYBOARD_KEY_PATTERN = new RegExp(`^market/keyboards/${UUID_PATTERN}\\.json$`)
 const MARKET_SCHEME_KEY_PATTERN = new RegExp(`^market/schemes/${UUID_PATTERN}\\.zip$`)
+const MARKET_PICTURE_KEY_PATTERN = new RegExp(`^market/pictures/${UUID_PATTERN}\\.(?:jpg|png)$`)
+const MARKET_PICTURE_PREVIEW_KEY_PATTERN = new RegExp(`^market/pictures/${UUID_PATTERN}-480\\.(?:jpg|png)$`)
 
 export const MARKET_THEME_MAX_FILE_BYTES = 64 * 1024
 export const MARKET_KEYBOARD_MAX_FILE_BYTES = 256 * 1024
 export const MARKET_SCHEME_MAX_FILE_BYTES = 30 * 1024 * 1024
+export const MARKET_PICTURE_MAX_FILE_BYTES = 1024 * 1024
+export const MARKET_PICTURE_PREVIEW_MAX_FILE_BYTES = 256 * 1024
 
 export function isLegacySchemeKey(key: string): boolean {
   return LEGACY_KEY_PATTERN.test(key)
@@ -21,7 +25,9 @@ export function isMarketKey(key: string): boolean {
   return (
     MARKET_THEME_KEY_PATTERN.test(key) ||
     MARKET_KEYBOARD_KEY_PATTERN.test(key) ||
-    MARKET_SCHEME_KEY_PATTERN.test(key)
+    MARKET_SCHEME_KEY_PATTERN.test(key) ||
+    MARKET_PICTURE_KEY_PATTERN.test(key) ||
+    MARKET_PICTURE_PREVIEW_KEY_PATTERN.test(key)
   )
 }
 
@@ -29,6 +35,8 @@ export function maxPutSizeForKey(key: string): number | null {
   if (MARKET_THEME_KEY_PATTERN.test(key)) return MARKET_THEME_MAX_FILE_BYTES
   if (MARKET_KEYBOARD_KEY_PATTERN.test(key)) return MARKET_KEYBOARD_MAX_FILE_BYTES
   if (MARKET_SCHEME_KEY_PATTERN.test(key)) return MARKET_SCHEME_MAX_FILE_BYTES
+  if (MARKET_PICTURE_KEY_PATTERN.test(key)) return MARKET_PICTURE_MAX_FILE_BYTES
+  if (MARKET_PICTURE_PREVIEW_KEY_PATTERN.test(key)) return MARKET_PICTURE_PREVIEW_MAX_FILE_BYTES
   return null
 }
 

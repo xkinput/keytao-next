@@ -5,6 +5,10 @@ const uuid = '12345678-1234-1234-1234-123456789abc'
 const themeKey = `market/themes/${uuid}.json`
 const keyboardKey = `market/keyboards/${uuid}.json`
 const schemeKey = `market/schemes/${uuid}.zip`
+const pictureJpgKey = `market/pictures/${uuid}.jpg`
+const picturePngKey = `market/pictures/${uuid}.png`
+const picturePreviewJpgKey = `market/pictures/${uuid}-480.jpg`
+const picturePreviewPngKey = `market/pictures/${uuid}-480.png`
 const sha256Hex = 'cd'.repeat(32)
 const sha256Buf = new Uint8Array(32).fill(0xcd).buffer
 
@@ -89,5 +93,54 @@ describe('public CDN Worker market files', () => {
       `attachment; filename="${uuid}.zip"; filename*=UTF-8''${uuid}.zip`,
     )
     expect(res.headers.get('X-Checksum-Sha256')).toBe(sha256Hex)
+  })
+
+  it('accepts market picture keys (.jpg, .png, -480.jpg, -480.png) and rejects bad extensions', () => {
+    expect(normalizeObjectKey(`/${pictureJpgKey}`)).toBe(pictureJpgKey)
+    expect(normalizeObjectKey(`/${picturePngKey}`)).toBe(picturePngKey)
+    expect(normalizeObjectKey(`/${picturePreviewJpgKey}`)).toBe(picturePreviewJpgKey)
+    expect(normalizeObjectKey(`/${picturePreviewPngKey}`)).toBe(picturePreviewPngKey)
+
+    expect(normalizeObjectKey(`/market/pictures/${uuid}-240.jpg`)).toBeNull()
+    expect(normalizeObjectKey(`/market/pictures/${uuid}-240.png`)).toBeNull()
+    expect(normalizeObjectKey(`/market/pictures/${uuid}.webp`)).toBeNull()
+    expect(normalizeObjectKey(`/market/pictures/${uuid}.svg`)).toBeNull()
+    expect(normalizeObjectKey(`/market/pictures/not-a-uuid.jpg`)).toBeNull()
+  })
+
+  it('serves market pictures inline with image content-type, nosniff and 1-hour market cache', async () => {
+    for (const [key, expectedType] of [
+      [pictureJpgKey, 'image/jpeg'],
+      [picturePngKey, 'image/png'],
+      [picturePreviewJpgKey, 'image/jpeg'],
+      [picturePreviewPngKey, 'image/png'],
+    ] as const) {
+      const body = new Uint8Array([1, 2, 3, 4])
+      bucket.get.mockResolvedValue({
+        size: body.byteLength,
+        httpEtag: '"pic-1"',
+        checksums: { sha256: sha256Buf },
+        httpMetadata: {
+          contentType: 'text/html',
+          cacheControl: 'public, max-age=31536000, immutable',
+          contentDisposition: 'attachment; filename="evil.html"',
+        },
+        body: new Response(body).body,
+      })
+
+      const res = await handleCdnRequest(
+        new Request(`https://dl.keytao.rea.ink/${key}`),
+        env,
+        undefined,
+        null,
+      )
+
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Content-Type')).toBe(expectedType)
+      expect(res.headers.get('Cache-Control')).toBe('public, max-age=3600, s-maxage=3600')
+      expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
+      expect(res.headers.get('Content-Disposition')).toBe('inline')
+      expect(res.headers.get('X-Checksum-Sha256')).toBe(sha256Hex)
+    }
   })
 })

@@ -32,7 +32,10 @@ const routes: Record<string, { method: string; op: FileToken['op'] }> = {
 }
 
 function contentTypeForKey(key: string): string {
-  return key.endsWith('.json') ? 'application/json; charset=utf-8' : 'application/zip'
+  if (key.endsWith('.json')) return 'application/json; charset=utf-8'
+  if (key.endsWith('.jpg')) return 'image/jpeg'
+  if (key.endsWith('.png')) return 'image/png'
+  return 'application/zip'
 }
 
 function sha256Hex(checksums: { sha256?: ArrayBuffer }): string | null {
@@ -122,10 +125,13 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     case 'get': {
       const object = await env.BUCKET.get(token.key)
       if (!object) return new Response('Not found', { status: 404 })
+      const disposition = token.key.startsWith('market/pictures/')
+        ? 'inline'
+        : contentDisposition(token.filename)
       return new Response(object.body, { headers: {
         'Content-Type': contentTypeForKey(token.key),
         'Content-Length': String(object.size),
-        'Content-Disposition': contentDisposition(token.filename),
+        'Content-Disposition': disposition,
       } })
     }
     case 'head': {

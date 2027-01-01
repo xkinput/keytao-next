@@ -4,7 +4,12 @@ import { Prisma } from '@prisma/client'
 import type { MarketItemKind, MarketItemStatus, MarketReportReason } from '@prisma/client'
 import { AuthInfrastructureError, getSession } from '@/lib/auth'
 import { checkIsAdmin } from '@/lib/adminAuth'
-import { InvalidJsonBodyError, readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody'
+import {
+  InvalidJsonBodyError,
+  readLimitedJson,
+  RequestBodyTimeoutError,
+  RequestBodyTooLargeError,
+} from '@/lib/limitedJsonBody'
 import {
   isObjectNotFoundError,
   isObjectStorageConfigured,
@@ -20,13 +25,22 @@ import {
   assertObjectStorageAvailable,
   collectMarketFileGarbage,
   createMarketSchemeItem,
+  deleteUnlinkedMarketAsset,
   demoteUnlinkedMarketFile,
+  demoteUnlinkedMarketPicture,
   parseStoredSchemeSummary,
   syncMarketItemFileLocation,
   validateAndCleanSchemeSource,
   withStorageKeyLock,
+  withStorageKeysLock,
   type MarketSchemeSummary,
 } from '@/lib/services/marketScheme'
+import {
+  MARKET_PICTURE_LINK_MAX_AGE_MS,
+  MARKET_PICTURE_MAX_PER_THEME,
+  toMarketPictureDto,
+  type MarketPictureDto,
+} from '@/lib/services/marketPictures'
 import { consumeRateLimit } from '@/lib/sharedRateLimit'
 
 export const MARKET_ITEM_LIMIT = 30
@@ -166,8 +180,11 @@ export type MarketErrorCode =
   | 'text_rejected'
   | 'too_large'
   | 'limit_reached'
+  | 'picture_missing'
   | 'not_downloaded'
   | 'rate_limited'
+  | 'timeout'
+  | 'aborted'
   | 'unavailable'
 
 export class MarketError extends Error {
@@ -209,6 +226,7 @@ export interface PublicMarketItem {
   fileUrl?: string
   source?: string
   scheme?: MarketSchemeSummary
+  pictures?: MarketPictureDto[]
 }
 
 export interface MarketStatsResult {
@@ -268,6 +286,17 @@ export const MARKET_ITEM_META_SELECT = {
   file: {
     select: {
       storageKey: true,
+    },
+  },
+  pictures: {
+    orderBy: [{ createAt: 'asc' }, { id: 'asc' }],
+    select: {
+      sha256: true,
+      size: true,
+      width: true,
+      height: true,
+      storageKey: true,
+      previewKey: true,
     },
   },
 } satisfies Prisma.MarketItemSelect
@@ -387,6 +416,10 @@ function toPublicItem(row: SelectedMarketItem): PublicMarketItem {
       item.scheme = scheme
     }
   }
+  if (row.kind === 'theme' && row.pictures && row.pictures.length > 0) {
+    const includeUrls = row.status === 'PUBLISHED'
+    item.pictures = row.pictures.map((pic) => toMarketPictureDto(pic, includeUrls))
+  }
   return item
 }
 
@@ -479,35 +512,46 @@ export function assertJsonDepthWithinLimit(root: unknown, maxDepth: number): voi
  * 1. Every `backgroundImage` is a string matching empty / short built-in / custom-<64 hex>
  * 2. No string value or key contains `data:image`
  * 3. Collects all strings (and keys) longer than 1 character for safety word check
+ * 4. Collects every distinct `custom-<64 hex>` picture id appearing anywhere in the document
  */
 function inspectParsedContent(
   root: Record<string, unknown>,
-): { contentStrings: string[] } {
+): { contentStrings: string[]; customPictureIds: string[] } {
   const contentStrings: string[] = []
+  const customPictureIdSet = new Set<string>()
   const stack: unknown[] = [root]
 
   while (stack.length > 0) {
     const value = stack.pop()!
     if (Array.isArray(value)) {
+      const nested: unknown[] = []
       for (let i = 0; i < value.length; i++) {
         const item = value[i]
         if (typeof item === 'string') {
           if (containsDataImage(item)) {
             throw new MarketError('不允许包含图片数据', 400, 'invalid')
           }
+          if (CUSTOM_BACKGROUND_ID_PATTERN.test(item)) {
+            customPictureIdSet.add(item)
+          }
           if (charLength(item) > 1) {
             contentStrings.push(item)
           }
         } else if (item !== null && typeof item === 'object') {
-          stack.push(item)
+          nested.push(item)
         }
+      }
+      for (let i = nested.length - 1; i >= 0; i--) {
+        stack.push(nested[i])
       }
       continue
     }
 
     if (value !== null && typeof value === 'object') {
       const record = value as Record<string, unknown>
-      for (const key of Object.keys(record)) {
+      const keys = Object.keys(record)
+      const nested: unknown[] = []
+      for (const key of keys) {
         if (FORBIDDEN_OBJECT_KEYS.has(key)) {
           throw new MarketError('内容包含非法字段名', 400, 'invalid')
         }
@@ -529,17 +573,23 @@ function inspectParsedContent(
           if (containsDataImage(prop)) {
             throw new MarketError('不允许包含图片数据', 400, 'invalid')
           }
+          if (CUSTOM_BACKGROUND_ID_PATTERN.test(prop)) {
+            customPictureIdSet.add(prop)
+          }
           if (charLength(prop) > 1) {
             contentStrings.push(prop)
           }
         } else if (prop !== null && typeof prop === 'object') {
-          stack.push(prop)
+          nested.push(prop)
         }
+      }
+      for (let i = nested.length - 1; i >= 0; i--) {
+        stack.push(nested[i])
       }
     }
   }
 
-  return { contentStrings }
+  return { contentStrings, customPictureIds: [...customPictureIdSet] }
 }
 
 function validateMetaId(kind: MarketItemKind, id: unknown): void {
@@ -891,6 +941,7 @@ export interface ValidatedMarketUpload {
   content: string
   contentHash: string
   contentBytes: number
+  pictureIds: string[]
 }
 
 /**
@@ -935,8 +986,18 @@ export function validateAndNormalizeMarketUpload(rawBody: unknown): ValidatedMar
   }
   validateKindSpecificTopLevel(kind, parsedUnknown)
 
-  // 7. backgroundImage & no data:image
-  const { contentStrings } = inspectParsedContent(parsedUnknown)
+  // 7. backgroundImage, custom picture ids & no data:image
+  const { contentStrings, customPictureIds } = inspectParsedContent(parsedUnknown)
+  if (kind === 'keyboard' && customPictureIds.length > 0) {
+    throw new MarketError('键盘不支持自定义背景图片', 400, 'invalid')
+  }
+  if (kind === 'theme' && customPictureIds.length > MARKET_PICTURE_MAX_PER_THEME) {
+    throw new MarketError(
+      `每个主题最多包含 ${MARKET_PICTURE_MAX_PER_THEME} 张自定义图片`,
+      400,
+      'invalid',
+    )
+  }
 
   // 8. Name & description cleaning and character-length checks
   const name = validateAndCleanName(rawBody.name)
@@ -961,6 +1022,7 @@ export function validateAndNormalizeMarketUpload(rawBody: unknown): ValidatedMar
     content,
     contentHash,
     contentBytes,
+    pictureIds: customPictureIds,
   }
 }
 
@@ -1144,6 +1206,12 @@ export function marketErrorResponse(error: unknown): NextResponse {
             ? { 'Retry-After': String(error.retryAfterSeconds) }
             : undefined,
       },
+    )
+  }
+  if (error instanceof RequestBodyTimeoutError) {
+    return marketJson(
+      { error: error.message || '上传超时，请重试', code: 'timeout' },
+      { status: 408, cacheControl: 'private, no-store' },
     )
   }
   if (error instanceof RequestBodyTooLargeError) {
@@ -1342,6 +1410,33 @@ export async function listPublicMarketItems(
   }
 }
 
+async function syncLinkedItemsForPictures(
+  pictures: readonly { id: string }[],
+): Promise<void> {
+  if (pictures.length === 0) return
+  const rows = await prisma.marketPicture.findMany({
+    where: { id: { in: pictures.map((p) => p.id) }, itemId: { not: null } },
+    select: { id: true, itemId: true },
+  })
+  const itemIds = new Set<string>()
+  for (const row of rows) {
+    if (row.itemId) itemIds.add(row.itemId)
+  }
+  if (itemIds.size === 0) return
+  // Ensure inPublic=true before syncing so GC R1 converges any HIDDEN item if sync fails transiently.
+  await prisma.marketPicture
+    .updateMany({
+      where: { id: { in: rows.map((r) => r.id) }, itemId: { not: null } },
+      data: { inPublic: true },
+    })
+    .catch(() => {})
+  for (const linkedItemId of itemIds) {
+    await syncMarketItemFileLocation(linkedItemId).catch((syncErr) => {
+      console.error('[market] post-publish picture sync failed for item:', linkedItemId, syncErr)
+    })
+  }
+}
+
 export async function createMarketItem(request: Request): Promise<{
   item: OwnMarketItem
   created: boolean
@@ -1397,6 +1492,40 @@ export async function createMarketItem(request: Request): Promise<{
     throw new MarketError(`每位用户最多分享 ${MARKET_ITEM_LIMIT} 个条目`, 409, 'limit_reached')
   }
 
+  // Resolve unused pictures belonging to this user for themes carrying custom pictures.
+  interface ResolvedPictureRow {
+    id: string
+    sha256: string
+    storageKey: string
+    previewKey: string
+  }
+  const resolvedPictures: ResolvedPictureRow[] = []
+  if (validated.pictureIds.length > 0) {
+    const requiredSha256s = validated.pictureIds.map((id) => id.slice('custom-'.length))
+    const candidatePictures = await prisma.$queryRaw<ResolvedPictureRow[]>`
+      SELECT id, sha256, "storageKey", "previewKey"
+      FROM "market_pictures"
+      WHERE "userId" = ${session.id}
+        AND "itemId" IS NULL
+        AND sha256 IN (${Prisma.join(requiredSha256s)})
+        AND "createAt" > (clock_timestamp() AT TIME ZONE 'UTC') - (${MARKET_PICTURE_LINK_MAX_AGE_MS} * INTERVAL '1 millisecond')
+      ORDER BY "createAt" DESC, id DESC
+    `
+    const bySha = new Map<string, ResolvedPictureRow>()
+    for (const pic of candidatePictures) {
+      if (!bySha.has(pic.sha256)) {
+        bySha.set(pic.sha256, pic)
+      }
+    }
+    for (const sha of requiredSha256s) {
+      const pic = bySha.get(sha)
+      if (!pic) {
+        throw new MarketError('图片尚未上传或已失效，请重新上传', 409, 'picture_missing')
+      }
+      resolvedPictures.push(pic)
+    }
+  }
+
   // The market_files row exists before uploading so any failure is tracked for garbage collection.
   const storageKey =
     validated.kind === 'theme'
@@ -1416,9 +1545,9 @@ export async function createMarketItem(request: Request): Promise<{
     select: { id: true, storageKey: true },
   })
 
-  // Upload to private bucket and publish to CDN outside any DB lock.
-  // Keep inPublic=false while in flight so concurrent GC never deletes this live upload;
-  // commit sets inPublic=true, and any failure marks inPublic=true only if demote fails.
+  // Upload to private bucket and publish JSON + all theme pictures to CDN outside any DB lock.
+  // Pictures go public before the item row becomes visible; on failure the JSON file is demoted
+  // immediately while unused user pictures stay untouched until they expire after 1 hour.
   try {
     await withStorageKeyLock(fileRow.storageKey, async () => {
       await putObject(fileRow.storageKey, validated.content, { sha256: validated.contentHash })
@@ -1432,6 +1561,40 @@ export async function createMarketItem(request: Request): Promise<{
     })
     throw new MarketError('文件上传失败，请稍后重试', 503, 'unavailable')
   }
+
+  const attemptedPictures: ResolvedPictureRow[] = []
+  for (const pic of resolvedPictures) {
+    attemptedPictures.push(pic)
+    try {
+      await withStorageKeysLock([pic.storageKey, pic.previewKey], async () => {
+        await prisma.marketPicture.updateMany({
+          where: { id: pic.id },
+          data: { inPublic: true },
+        })
+        await publishObject(pic.storageKey)
+        await publishObject(pic.previewKey)
+      })
+    } catch (error) {
+      const missing = isObjectNotFoundError(error)
+      console.error('[market] failed to publish theme picture:', pic.id, error)
+      await demoteUnlinkedMarketFile(fileRow.id, fileRow.storageKey, { detachUser: true })
+      if (missing) {
+        // Detach instead of deleting: nobody can link it any more, a commit that already did wins,
+        // and the next upload of the same bytes gets a fresh row. Garbage collection removes the rest.
+        await prisma.marketPicture.updateMany({
+          where: { id: pic.id, itemId: null },
+          data: { userId: null, inPublic: true },
+        })
+      }
+      await syncLinkedItemsForPictures(attemptedPictures)
+      if (missing) {
+        throw new MarketError('图片尚未上传或已失效，请重新上传', 409, 'picture_missing')
+      }
+      throw new MarketError('文件上传失败，请稍后重试', 503, 'unavailable')
+    }
+  }
+
+  const sortedPictureIds = resolvedPictures.map((p) => p.id).sort()
 
   // Serialize per user so concurrent uploads cannot bypass the 30-item limit
   // and concurrent retries cleanly return the existing row without duplicating.
@@ -1465,6 +1628,32 @@ export async function createMarketItem(request: Request): Promise<{
           throw new MarketError(`每位用户最多分享 ${MARKET_ITEM_LIMIT} 个条目`, 409, 'limit_reached')
         }
 
+        if (sortedPictureIds.length > 0) {
+          const lockedPics = await tx.$queryRaw<
+            Array<{ id: string; userId: number | null; itemId: string | null; ageMs: number }>
+          >`
+            SELECT id, "userId", "itemId",
+                   (EXTRACT(EPOCH FROM ((clock_timestamp() AT TIME ZONE 'UTC') - "createAt")) * 1000)::double precision AS "ageMs"
+            FROM "market_pictures"
+            WHERE id IN (${Prisma.join(sortedPictureIds)})
+            ORDER BY id ASC
+            FOR UPDATE
+          `
+          // Re-check age against DB clock inside the committing transaction: with statement_timeout=10s,
+          // commit completes strictly before 59m10s, leaving a 50s disjoint gap before GC at 60m.
+          if (
+            lockedPics.length !== sortedPictureIds.length ||
+            lockedPics.some(
+              (p) =>
+                p.userId !== session.id ||
+                p.itemId !== null ||
+                p.ageMs >= MARKET_PICTURE_LINK_MAX_AGE_MS,
+            )
+          ) {
+            throw new MarketError('图片已被使用或已失效，请重新上传', 409, 'picture_missing')
+          }
+        }
+
         const now = new Date()
         const itemId = generateMarketItemId()
         await tx.marketItem.create({
@@ -1487,6 +1676,19 @@ export async function createMarketItem(request: Request): Promise<{
           where: { id: fileRow.id },
           data: { itemId, inPublic: true },
         })
+        if (sortedPictureIds.length > 0) {
+          const linked = await tx.marketPicture.updateMany({
+            where: {
+              id: { in: sortedPictureIds },
+              userId: session.id,
+              itemId: null,
+            },
+            data: { itemId, inPublic: true },
+          })
+          if (linked.count !== sortedPictureIds.length) {
+            throw new MarketError('图片已被使用或已失效，请重新上传', 409, 'picture_missing')
+          }
+        }
 
         const created = await tx.marketItem.findUniqueOrThrow({
           where: { id: itemId },
@@ -1499,11 +1701,13 @@ export async function createMarketItem(request: Request): Promise<{
     )
   } catch (error) {
     await demoteUnlinkedMarketFile(fileRow.id, fileRow.storageKey, { detachUser: true })
+    await syncLinkedItemsForPictures(resolvedPictures)
     throw error
   }
 
   if (!result.created) {
     await demoteUnlinkedMarketFile(fileRow.id, fileRow.storageKey, { detachUser: true })
+    await syncLinkedItemsForPictures(resolvedPictures)
   }
 
   await collectMarketFileGarbage()
@@ -1914,7 +2118,7 @@ export async function deleteOwnMarketItem(id: string): Promise<void> {
   assertItemId(id)
   const session = await requireMarketSession()
 
-  const detachedFile = await prisma.$transaction(
+  const { detachedFile, detachedPictures } = await prisma.$transaction(
     async (tx) => {
       await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
       const [existing] = await tx.$queryRaw<
@@ -1950,18 +2154,39 @@ export async function deleteOwnMarketItem(id: string): Promise<void> {
         })
       }
 
+      const pictures = await tx.marketPicture.findMany({
+        where: { itemId: existing.id },
+        orderBy: [{ createAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, storageKey: true, previewKey: true },
+      })
+      if (pictures.length > 0) {
+        await tx.marketPicture.updateMany({
+          where: { id: { in: pictures.map((p) => p.id) } },
+          data: { itemId: null, userId: null, inPublic: true },
+        })
+      }
+
       await tx.marketItem.delete({
         where: { id: existing.id },
       })
-      return file
+      return { detachedFile: file, detachedPictures: pictures }
     },
     { timeout: 10_000 },
   )
 
-  // Immediately pull the deleted item's file off the public CDN without failing DELETE
-  // if the store is temporarily unreachable (inPublic stays true for prioritized GC).
-  if (detachedFile && isObjectStorageConfigured()) {
-    await demoteUnlinkedMarketFile(detachedFile.id, detachedFile.storageKey, { detachUser: true })
+  // Immediately pull the deleted item's file off the public CDN and delete its picture objects
+  // without failing DELETE if the store is temporarily unreachable (inPublic stays true for GC).
+  if (isObjectStorageConfigured()) {
+    if (detachedFile) {
+      await demoteUnlinkedMarketFile(detachedFile.id, detachedFile.storageKey, { detachUser: true })
+    }
+    for (const pic of detachedPictures) {
+      try {
+        await deleteUnlinkedMarketAsset('picture', pic.id, [pic.storageKey, pic.previewKey])
+      } catch (error) {
+        console.error('[market] failed to delete picture for deleted item:', pic.id, error)
+      }
+    }
   }
 
   await collectMarketFileGarbage()
@@ -2422,7 +2647,7 @@ export async function moderateAdminMarketItem(
     // Database goes first (hidden at once), then sync deletes the public CDN copy.
     // Open reports stay unhandled until sync succeeds so a failed hide remains visible in
     // filter=reported, and GC also converges any HIDDEN item whose file is still inPublic (R1).
-    const { hadFile } = await prisma.$transaction(
+    const { hasAssets } = await prisma.$transaction(
       async (tx) => {
         await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
         const [locked] = await tx.$queryRaw<Array<{ id: string }>>`
@@ -2435,19 +2660,22 @@ export async function moderateAdminMarketItem(
           where: { itemId: id },
           select: { id: true },
         })
-        if (file && !isObjectStorageConfigured()) {
+        const pictureCount = await tx.marketPicture.count({
+          where: { itemId: id },
+        })
+        if ((file || pictureCount > 0) && !isObjectStorageConfigured()) {
           throw new MarketError('文件存储服务暂不可用，请稍后重试', 503, 'unavailable')
         }
         await tx.marketItem.update({
           where: { id },
           data: { status: 'HIDDEN', note: hideNote },
         })
-        return { hadFile: Boolean(file) }
+        return { hasAssets: Boolean(file) || pictureCount > 0 }
       },
       { timeout: 10_000 },
     )
 
-    if (hadFile || isObjectStorageConfigured()) {
+    if (hasAssets || isObjectStorageConfigured()) {
       try {
         await syncMarketItemFileLocation(id)
       } catch (error) {
@@ -2483,8 +2711,8 @@ export async function moderateAdminMarketItem(
     return { item: toAdminItem(fresh) }
   }
 
-  // action === 'show': publish the current file outside the row lock, commit PUBLISHED only if
-  // the file did not change underneath us, then run syncMarketItemFileLocation to converge races.
+  // action === 'show': publish current file + pictures outside the row lock, commit PUBLISHED
+  // only if assets did not change underneath us, then run syncMarketItemFileLocation to converge.
   const MAX_SHOW_ATTEMPTS = 5
   for (let attempt = 0; attempt < MAX_SHOW_ATTEMPTS; attempt++) {
     const snapshot = await prisma.$transaction(
@@ -2498,7 +2726,12 @@ export async function moderateAdminMarketItem(
           where: { itemId: id },
           select: { id: true, storageKey: true },
         })
-        return { file }
+        const pictures = await tx.marketPicture.findMany({
+          where: { itemId: id },
+          orderBy: [{ createAt: 'asc' }, { id: 'asc' }],
+          select: { id: true, storageKey: true, previewKey: true },
+        })
+        return { file, pictures }
       },
       { timeout: 10_000 },
     )
@@ -2507,44 +2740,78 @@ export async function moderateAdminMarketItem(
     }
 
     const expectedFile = snapshot.file
-    if (expectedFile) {
-      assertObjectStorageAvailable()
-      let missingObject = false
-      try {
-        await withStorageKeyLock(expectedFile.storageKey, async () => {
-          await prisma.marketFile.updateMany({
-            where: { id: expectedFile.id },
-            data: { inPublic: true },
-          })
-          await publishObject(expectedFile.storageKey)
+    const expectedPictures = snapshot.pictures
+    const expectedPictureIds = expectedPictures.map((p) => p.id)
+
+    const rollbackShowFailure = async (keepInPublic: boolean) => {
+      await syncMarketItemFileLocation(id, { keepInPublic }).catch((syncErr) => {
+        console.error('[market] post-failure sync during admin show failed:', id, syncErr)
+      })
+      if (expectedFile) {
+        await demoteUnlinkedMarketFile(expectedFile.id, expectedFile.storageKey, {
+          detachUser: false,
+          keepInPublic,
         })
-      } catch (error) {
-        if (isObjectNotFoundError(error)) {
-          missingObject = true
-        } else {
-          console.error('[market] publishObject failed during admin show:', id, error)
-          // Best-effort cleanup if publish already wrote to CDN before timing out, while keeping
-          // inPublic=true so the next GC pass sweeps any late-finishing CDN.put after timeout (R2).
-          await syncMarketItemFileLocation(id, { keepInPublic: true }).catch((syncErr) => {
-            console.error('[market] post-failure sync during admin show failed:', id, syncErr)
+      }
+      for (const pic of expectedPictures) {
+        await demoteUnlinkedMarketPicture(pic.id, pic.storageKey, pic.previewKey, {
+          detachUser: false,
+          keepInPublic,
+        })
+      }
+    }
+
+    if (expectedFile || expectedPictures.length > 0) {
+      assertObjectStorageAvailable()
+      let missingFileObject = false
+
+      if (expectedFile) {
+        try {
+          await withStorageKeyLock(expectedFile.storageKey, async () => {
+            await prisma.marketFile.updateMany({
+              where: { id: expectedFile.id },
+              data: { inPublic: true },
+            })
+            await publishObject(expectedFile.storageKey)
           })
-          await demoteUnlinkedMarketFile(expectedFile.id, expectedFile.storageKey, {
-            detachUser: false,
-            keepInPublic: true,
+        } catch (error) {
+          if (isObjectNotFoundError(error)) {
+            missingFileObject = true
+          } else {
+            console.error('[market] publishObject failed during admin show:', id, error)
+            await rollbackShowFailure(true)
+            throw new MarketError('文件上架失败，请稍后重试', 503, 'unavailable')
+          }
+        }
+
+        if (missingFileObject) {
+          const currentFile = await prisma.marketFile.findUnique({
+            where: { itemId: id },
+            select: { id: true },
           })
+          if (currentFile && currentFile.id !== expectedFile.id) {
+            continue
+          }
+          await rollbackShowFailure(false)
           throw new MarketError('文件上架失败，请稍后重试', 503, 'unavailable')
         }
       }
 
-      if (missingObject) {
-        const currentFile = await prisma.marketFile.findUnique({
-          where: { itemId: id },
-          select: { id: true },
-        })
-        if (currentFile && currentFile.id !== expectedFile.id) {
-          continue
+      for (const pic of expectedPictures) {
+        try {
+          await withStorageKeysLock([pic.storageKey, pic.previewKey], async () => {
+            await prisma.marketPicture.updateMany({
+              where: { id: pic.id },
+              data: { inPublic: true },
+            })
+            await publishObject(pic.storageKey)
+            await publishObject(pic.previewKey)
+          })
+        } catch (error) {
+          console.error('[market] publishObject failed for picture during admin show:', id, pic.id, error)
+          await rollbackShowFailure(!isObjectNotFoundError(error))
+          throw new MarketError('文件上架失败，请稍后重试', 503, 'unavailable')
         }
-        throw new MarketError('文件上架失败，请稍后重试', 503, 'unavailable')
       }
     }
 
@@ -2561,7 +2828,15 @@ export async function moderateAdminMarketItem(
           where: { itemId: id },
           select: { id: true },
         })
-        if ((currentFile?.id ?? null) !== (expectedFile?.id ?? null)) {
+        const currentPictures = await tx.marketPicture.findMany({
+          where: { itemId: id },
+          orderBy: [{ createAt: 'asc' }, { id: 'asc' }],
+          select: { id: true },
+        })
+        const picturesMatch =
+          currentPictures.length === expectedPictureIds.length &&
+          currentPictures.every((p, i) => p.id === expectedPictureIds[i])
+        if ((currentFile?.id ?? null) !== (expectedFile?.id ?? null) || !picturesMatch) {
           return { outcome: 'file_changed' as const }
         }
         await tx.marketItem.update({
@@ -2579,6 +2854,11 @@ export async function moderateAdminMarketItem(
           detachUser: true,
         })
       }
+      for (const pic of expectedPictures) {
+        await demoteUnlinkedMarketPicture(pic.id, pic.storageKey, pic.previewKey, {
+          detachUser: true,
+        })
+      }
       throw new MarketError('条目不存在', 404, 'not_found')
     }
 
@@ -2588,10 +2868,15 @@ export async function moderateAdminMarketItem(
           detachUser: false,
         })
       }
+      for (const pic of expectedPictures) {
+        await demoteUnlinkedMarketPicture(pic.id, pic.storageKey, pic.previewKey, {
+          detachUser: false,
+        })
+      }
       continue
     }
 
-    if (expectedFile || isObjectStorageConfigured()) {
+    if (expectedFile || expectedPictures.length > 0 || isObjectStorageConfigured()) {
       try {
         await syncMarketItemFileLocation(id)
       } catch (error) {

@@ -207,4 +207,24 @@ describe('object storage requests', () => {
     vi.stubEnv('CDN_PUBLIC_BASE_URL', 'https://cdn.example.test///')
     expect(marketFileUrl(keyPath)).toBe(`https://cdn.example.test/${keyPath}`)
   })
+
+  it('signs picture uploads with image/jpeg and image/png content types', async () => {
+    const jpgKey = 'market/pictures/12345678-1234-1234-1234-123456789abc.jpg'
+    const pngKey = 'market/pictures/12345678-1234-1234-1234-123456789abc.png'
+    const previewJpgKey = 'market/pictures/12345678-1234-1234-1234-123456789abc-480.jpg'
+    const previewPngKey = 'market/pictures/12345678-1234-1234-1234-123456789abc-480.png'
+
+    expect(presignPut(jpgKey, { contentLength: 100, sha256 }).headers['Content-Type']).toBe(
+      'image/jpeg',
+    )
+    expect(presignPut(pngKey, { contentLength: 100, sha256 }).headers['Content-Type']).toBe(
+      'image/png',
+    )
+    expect(presignPut(previewJpgKey, { contentLength: 100, sha256 }).headers['Content-Type']).toBe(
+      'image/jpeg',
+    )
+    expect(presignPut(previewPngKey, { contentLength: 100, sha256 }).headers['Content-Type']).toBe(
+      'image/png',
+    )
+  })
 })

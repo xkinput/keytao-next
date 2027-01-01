@@ -14,6 +14,7 @@ import {
 } from '@/lib/objectStorage'
 import { PACKAGE_UPLOAD_RETENTION_MS } from '@/lib/schemeSync'
 import { containsBlockedSafetyTerm } from '@/lib/services/aiPredictSafety'
+import { MARKET_PICTURE_ORPHAN_RETENTION_MS } from '@/lib/services/marketPictures'
 import { consumeRateLimit } from '@/lib/sharedRateLimit'
 import {
   assertJsonDepthWithinLimit,
@@ -591,6 +592,18 @@ export async function withStorageKeyLock<T>(
   }
 }
 
+export async function withStorageKeysLock<T>(
+  storageKeys: readonly string[],
+  fn: () => Promise<T>,
+): Promise<T> {
+  const sorted = [...new Set(storageKeys)].sort()
+  const acquire = (index: number): Promise<T> => {
+    if (index >= sorted.length) return fn()
+    return withStorageKeyLock(sorted[index], () => acquire(index + 1))
+  }
+  return await acquire(0)
+}
+
 async function unpublishObjectIgnoreNotFound(storageKey: string): Promise<void> {
   try {
     await unpublishObject(storageKey)
@@ -602,13 +615,72 @@ async function unpublishObjectIgnoreNotFound(storageKey: string): Promise<void> 
   }
 }
 
-interface ItemFileTarget {
-  status: MarketItemStatus
-  fileId: string | null
-  storageKey: string | null
+export type MarketStoredAssetKind = 'file' | 'picture'
+
+export interface MarketStoredAsset {
+  kind: MarketStoredAssetKind
+  id: string
+  keys: readonly string[]
 }
 
-async function readItemFileTarget(itemId: string): Promise<ItemFileTarget | null> {
+interface ItemAssetsTarget {
+  status: MarketItemStatus
+  fileId: string | null
+  pictureIds: string[]
+  assets: MarketStoredAsset[]
+}
+
+async function findAssetLinkState(
+  kind: MarketStoredAssetKind,
+  id: string,
+): Promise<{ itemId: string | null; userId: number | null } | null> {
+  if (kind === 'file') {
+    return await prisma.marketFile.findUnique({ where: { id }, select: { itemId: true, userId: true } })
+  }
+  return await prisma.marketPicture.findUnique({ where: { id }, select: { itemId: true, userId: true } })
+}
+
+async function updateUnlinkedAsset(
+  kind: MarketStoredAssetKind,
+  id: string,
+  data: { inPublic?: boolean; userId?: null },
+): Promise<void> {
+  if (kind === 'file') {
+    await prisma.marketFile.updateMany({ where: { id, itemId: null }, data })
+  } else {
+    await prisma.marketPicture.updateMany({ where: { id, itemId: null, userId: null }, data })
+  }
+}
+
+async function markAssetInPublic(kind: MarketStoredAssetKind, id: string): Promise<void> {
+  if (kind === 'file') {
+    await prisma.marketFile.updateMany({ where: { id }, data: { inPublic: true } })
+  } else {
+    await prisma.marketPicture.updateMany({ where: { id }, data: { inPublic: true } })
+  }
+}
+
+async function clearLinkedAssetInPublic(
+  kind: MarketStoredAssetKind,
+  id: string,
+  itemId: string,
+): Promise<void> {
+  if (kind === 'file') {
+    await prisma.marketFile.updateMany({ where: { id, itemId }, data: { inPublic: false } })
+  } else {
+    await prisma.marketPicture.updateMany({ where: { id, itemId }, data: { inPublic: false } })
+  }
+}
+
+async function deleteUnlinkedAssetRow(kind: MarketStoredAssetKind, id: string): Promise<void> {
+  if (kind === 'file') {
+    await prisma.marketFile.deleteMany({ where: { id, itemId: null } })
+  } else {
+    await prisma.marketPicture.deleteMany({ where: { id, itemId: null } })
+  }
+}
+
+async function readItemAssetsTarget(itemId: string): Promise<ItemAssetsTarget | null> {
   return await prisma.$transaction(
     async (tx) => {
       await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`
@@ -623,30 +695,78 @@ async function readItemFileTarget(itemId: string): Promise<ItemFileTarget | null
         where: { itemId },
         select: { id: true, storageKey: true },
       })
+      const pictures = await tx.marketPicture.findMany({
+        where: { itemId },
+        orderBy: [{ createAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, storageKey: true, previewKey: true },
+      })
+      const assets: MarketStoredAsset[] = []
+      if (file) {
+        assets.push({ kind: 'file', id: file.id, keys: [file.storageKey] })
+      }
+      for (const pic of pictures) {
+        assets.push({ kind: 'picture', id: pic.id, keys: [pic.storageKey, pic.previewKey] })
+      }
       return {
         status: item.status,
         fileId: file?.id ?? null,
-        storageKey: file?.storageKey ?? null,
+        pictureIds: pictures.map((p) => p.id),
+        assets,
       }
     },
     { timeout: 10_000 },
   )
 }
 
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
 /**
- * Ensures an unlinked market_files row is not left in the public CDN bucket.
+ * Deletes an unlinked market_files or market_pictures row and all of its objects
+ * from both buckets under the storage key locks.
+ */
+export async function deleteUnlinkedMarketAsset(
+  kind: MarketStoredAssetKind,
+  assetId: string,
+  storageKeys: readonly string[],
+): Promise<boolean> {
+  if (!isObjectStorageConfigured()) return false
+  let deleted = false
+  await withStorageKeysLock(storageKeys, async () => {
+    const current = await findAssetLinkState(kind, assetId)
+    if (!current || current.itemId !== null) {
+      return
+    }
+    for (const key of storageKeys) {
+      await deleteObject(key)
+    }
+    await deleteUnlinkedAssetRow(kind, assetId)
+    deleted = true
+  })
+  return deleted
+}
+
+/**
+ * Ensures an unlinked market_files or deleted-item market_pictures row is not left in the public CDN bucket.
+ * Linkable user pictures (itemId IS NULL and userId set) are left alone until they expire.
  * Never holds a DB lock across the store call; if the row was concurrently linked
  * to an item while unpublishing, re-syncs that item afterwards.
  */
-export async function demoteUnlinkedMarketFile(
-  fileId: string,
-  storageKey: string,
+export async function demoteUnlinkedMarketAsset(
+  kind: MarketStoredAssetKind,
+  assetId: string,
+  storageKeys: readonly string[],
   options: { detachUser: boolean; keepInPublic?: boolean },
 ): Promise<boolean> {
   if (!isObjectStorageConfigured()) {
-    await prisma.marketFile.updateMany({
-      where: { id: fileId, itemId: null },
-      data: { inPublic: true, ...(options.detachUser ? { userId: null } : {}) },
+    await updateUnlinkedAsset(kind, assetId, {
+      inPublic: true,
+      ...(options.detachUser ? { userId: null } : {}),
     })
     return false
   }
@@ -654,44 +774,37 @@ export async function demoteUnlinkedMarketFile(
   let linkedItemId: string | null = null
   let demoted = false
   try {
-    await withStorageKeyLock(storageKey, async () => {
-      const current = await prisma.marketFile.findUnique({
-        where: { id: fileId },
-        select: { itemId: true },
-      })
+    await withStorageKeysLock(storageKeys, async () => {
+      const current = await findAssetLinkState(kind, assetId)
       if (!current || current.itemId !== null) {
         return
       }
-      if (options.detachUser) {
-        await prisma.marketFile.updateMany({
-          where: { id: fileId, itemId: null },
-          data: { userId: null },
-        })
+      if (kind === 'picture' && current.userId !== null) {
+        return
       }
-      await unpublishObjectIgnoreNotFound(storageKey)
-      const after = await prisma.marketFile.findUnique({
-        where: { id: fileId },
-        select: { itemId: true },
-      })
+      if (options.detachUser) {
+        await updateUnlinkedAsset(kind, assetId, { userId: null })
+      }
+      for (const key of storageKeys) {
+        await unpublishObjectIgnoreNotFound(key)
+      }
+      const after = await findAssetLinkState(kind, assetId)
       if (after?.itemId) {
         linkedItemId = after.itemId
       } else {
-        await prisma.marketFile.updateMany({
-          where: { id: fileId, itemId: null },
-          data: { inPublic: options.keepInPublic ? true : false },
+        await updateUnlinkedAsset(kind, assetId, {
+          inPublic: options.keepInPublic ? true : false,
         })
         demoted = true
       }
     })
   } catch (error) {
-    console.error('[market] failed to demote unlinked file from public CDN:', fileId, error)
+    console.error(`[market] failed to demote unlinked ${kind} from public CDN:`, assetId, error)
     // Mark inPublic=true so prioritized GC removes it as soon as the store recovers.
-    await prisma.marketFile
-      .updateMany({
-        where: { id: fileId, itemId: null },
-        data: { inPublic: true, ...(options.detachUser ? { userId: null } : {}) },
-      })
-      .catch(() => {})
+    await updateUnlinkedAsset(kind, assetId, {
+      inPublic: true,
+      ...(options.detachUser ? { userId: null } : {}),
+    }).catch(() => {})
     return false
   }
 
@@ -705,10 +818,27 @@ export async function demoteUnlinkedMarketFile(
   return demoted
 }
 
+export async function demoteUnlinkedMarketFile(
+  fileId: string,
+  storageKey: string,
+  options: { detachUser: boolean; keepInPublic?: boolean },
+): Promise<boolean> {
+  return await demoteUnlinkedMarketAsset('file', fileId, [storageKey], options)
+}
+
+export async function demoteUnlinkedMarketPicture(
+  pictureId: string,
+  storageKey: string,
+  previewKey: string,
+  options: { detachUser: boolean; keepInPublic?: boolean },
+): Promise<boolean> {
+  return await demoteUnlinkedMarketAsset('picture', pictureId, [storageKey, previewKey], options)
+}
+
 /**
- * Converges the object store location of an item's current file with what the DB says:
+ * Converges the object store location of an item's current file and pictures with what the DB says:
  * PUBLISHED -> public CDN, HIDDEN -> private BUCKET.
- * Reads state under a short FOR UPDATE lock, performs the store move with no DB lock held,
+ * Reads state under a short FOR UPDATE lock, performs store moves with no DB lock held,
  * and re-verifies under the row lock (repeating a bounded number of times on concurrent changes).
  */
 export async function syncMarketItemFileLocation(
@@ -718,42 +848,70 @@ export async function syncMarketItemFileLocation(
   assertObjectStorageAvailable()
 
   for (let attempt = 0; attempt < MAX_FILE_SYNC_ATTEMPTS; attempt++) {
-    const target = await readItemFileTarget(itemId)
-    if (!target || !target.fileId || !target.storageKey) {
+    const target = await readItemAssetsTarget(itemId)
+    if (!target || target.assets.length === 0) {
       return
     }
 
-    const { status, fileId, storageKey } = target
+    const { status, fileId, pictureIds, assets } = target
     let objectMissing = false
     let storeError: unknown = null
+    const touchedAssets: MarketStoredAsset[] = []
 
-    await withStorageKeyLock(storageKey, async () => {
-      if (status === 'PUBLISHED') {
-        await prisma.marketFile.updateMany({
-          where: { id: fileId },
-          data: { inPublic: true },
+    for (const asset of assets) {
+      await withStorageKeysLock(asset.keys, async () => {
+        // The status may have changed while waiting for the lock: never act on the old one.
+        const current = await prisma.marketItem.findUnique({
+          where: { id: itemId },
+          select: { status: true },
         })
-        try {
-          await publishObject(storageKey)
-        } catch (error) {
-          if (isObjectNotFoundError(error)) {
-            objectMissing = true
-            return
+        if (current?.status !== status) return
+        if (status === 'PUBLISHED') {
+          await markAssetInPublic(asset.kind, asset.id)
+          touchedAssets.push(asset)
+          for (const key of asset.keys) {
+            try {
+              await publishObject(key)
+            } catch (error) {
+              if (isObjectNotFoundError(error)) {
+                objectMissing = true
+                return
+              }
+              storeError = error
+              return
+            }
           }
-          storeError = error
-        }
-      } else {
-        try {
-          await unpublishObject(storageKey)
-        } catch (error) {
-          if (isObjectNotFoundError(error)) {
-            objectMissing = true
-            return
+        } else {
+          let unpublished = true
+          for (const key of asset.keys) {
+            try {
+              await unpublishObject(key)
+            } catch (error) {
+              if (isObjectNotFoundError(error)) {
+                // Object is absent from both BUCKET and CDN (already not public); log and converge.
+                console.error(
+                  `[market] missing ${asset.kind} object while unpublishing hidden item:`,
+                  itemId,
+                  asset.id,
+                  key,
+                )
+                continue
+              }
+              storeError = error
+              unpublished = false
+            }
           }
-          storeError = error
+          // inPublic only changes under the key lock, so a later publish always wins the flag
+          // and garbage collection still finds the object.
+          if (unpublished && !options?.keepInPublic) {
+            await clearLinkedAssetInPublic(asset.kind, asset.id, itemId)
+          }
         }
+      })
+      if (status === 'PUBLISHED' && (storeError || objectMissing)) {
+        break
       }
-    })
+    }
 
     const after = await prisma.$transaction(
       async (tx) => {
@@ -767,15 +925,19 @@ export async function syncMarketItemFileLocation(
         if (!item) return null
         const file = await tx.marketFile.findUnique({
           where: { itemId },
-          select: { id: true, storageKey: true },
+          select: { id: true },
         })
-        if (item.status === status && file?.id === fileId) {
-          if (status === 'HIDDEN' && !storeError && !options?.keepInPublic) {
-            await tx.marketFile.updateMany({
-              where: { id: fileId, itemId },
-              data: { inPublic: false },
-            })
-          }
+        const pictures = await tx.marketPicture.findMany({
+          where: { itemId },
+          orderBy: [{ createAt: 'asc' }, { id: 'asc' }],
+          select: { id: true },
+        })
+        const currentPictureIds = pictures.map((p) => p.id)
+        if (
+          item.status === status &&
+          (file?.id ?? null) === fileId &&
+          sameStringList(currentPictureIds, pictureIds)
+        ) {
           return { matched: true as const }
         }
         return { matched: false as const }
@@ -793,16 +955,18 @@ export async function syncMarketItemFileLocation(
       return
     }
 
-    // DB changed while the store call was in flight (even if the store call timed out after working!).
-    // If we tried to publish `storageKey` and that file is now unlinked, pull it out of CDN immediately.
-    if (status === 'PUBLISHED' && !objectMissing) {
-      await demoteUnlinkedMarketFile(fileId, storageKey, { detachUser: false })
+    // DB changed while store calls were in flight (even if a call timed out after working!).
+    // Pull any now-unlinked published assets off public CDN immediately.
+    if (status === 'PUBLISHED') {
+      for (const asset of touchedAssets) {
+        await demoteUnlinkedMarketAsset(asset.kind, asset.id, asset.keys, { detachUser: false })
+      }
     }
 
     if (!after) {
       return
     }
-    // Otherwise status or fileId changed on the still-existing item -> loop and converge!
+    // Otherwise status or asset links changed on the still-existing item -> loop and converge!
   }
 
   throw new MarketError('条目状态正在变更，请稍后重试', 503, 'unavailable')
@@ -811,18 +975,26 @@ export async function syncMarketItemFileLocation(
 export async function collectMarketFileGarbage(): Promise<void> {
   if (!isObjectStorageConfigured()) return
   try {
-    // R1: converge HIDDEN items whose file is still marked inPublic (failed hide, crash-mid-show,
-    // or late publish finishing CDN.put after a client timeout).
-    const staleHiddenFiles = await prisma.$queryRaw<Array<{ itemId: string }>>`
-      SELECT mf."itemId"
-      FROM "market_files" mf
-      INNER JOIN "market_items" mi ON mi.id = mf."itemId"
+    // R1: converge HIDDEN items whose file or any picture is still marked inPublic
+    // (failed hide, crash-mid-show, or late publish finishing CDN.put after a client timeout).
+    const staleHiddenItems = await prisma.$queryRaw<Array<{ itemId: string }>>`
+      SELECT mi.id AS "itemId"
+      FROM "market_items" mi
       WHERE mi.status = 'HIDDEN'
-        AND mf."inPublic" = true
-      ORDER BY mf."createAt" ASC, mf.id ASC
+        AND (
+          EXISTS (
+            SELECT 1 FROM "market_files" mf
+            WHERE mf."itemId" = mi.id AND mf."inPublic" = true
+          )
+          OR EXISTS (
+            SELECT 1 FROM "market_pictures" mp
+            WHERE mp."itemId" = mi.id AND mp."inPublic" = true
+          )
+        )
+      ORDER BY mi."createAt" ASC, mi.id ASC
       LIMIT ${MARKET_GARBAGE_BATCH_LIMIT}
     `
-    for (const row of staleHiddenFiles) {
+    for (const row of staleHiddenItems) {
       try {
         await syncMarketItemFileLocation(row.itemId)
       } catch (error) {
@@ -830,7 +1002,7 @@ export async function collectMarketFileGarbage(): Promise<void> {
       }
     }
 
-    const candidates = await prisma.$queryRaw<
+    const fileCandidates = await prisma.$queryRaw<
       Array<{
         id: string
         userId: number | null
@@ -850,7 +1022,7 @@ export async function collectMarketFileGarbage(): Promise<void> {
       ORDER BY "inPublic" DESC, "createAt" ASC, id ASC
       LIMIT ${MARKET_GARBAGE_BATCH_LIMIT}
     `
-    for (const row of candidates) {
+    for (const row of fileCandidates) {
       try {
         // S-2: for any scheme upload younger than the upload token retention window (regardless of
         // whether userId was detached by DELETE), only remove the public CDN copy and keep the
@@ -863,14 +1035,36 @@ export async function collectMarketFileGarbage(): Promise<void> {
           await demoteUnlinkedMarketFile(row.id, row.storageKey, { detachUser: false })
           continue
         }
-        await withStorageKeyLock(row.storageKey, async () => {
-          await deleteObject(row.storageKey)
-          await prisma.marketFile.deleteMany({
-            where: { id: row.id, itemId: null },
-          })
-        })
+        await deleteUnlinkedMarketAsset('file', row.id, [row.storageKey])
       } catch (error) {
         console.error('[market] garbage collection failed for file:', row.id, error)
+      }
+    }
+
+    // Clean up unlinked pictures that belong to no user and may be on CDN (deleted item/user),
+    // or any unlinked picture (including staging and unused user uploads) older than 60 minutes.
+    const pictureCandidates = await prisma.$queryRaw<
+      Array<{
+        id: string
+        storageKey: string
+        previewKey: string
+      }>
+    >`
+      SELECT id, "storageKey", "previewKey"
+      FROM "market_pictures"
+      WHERE "itemId" IS NULL
+        AND (
+          ("userId" IS NULL AND "inPublic" = true)
+          OR "createAt" <= (clock_timestamp() AT TIME ZONE 'UTC') - (${MARKET_PICTURE_ORPHAN_RETENTION_MS} * INTERVAL '1 millisecond')
+        )
+      ORDER BY "inPublic" DESC, "createAt" ASC, id ASC
+      LIMIT ${MARKET_GARBAGE_BATCH_LIMIT}
+    `
+    for (const row of pictureCandidates) {
+      try {
+        await deleteUnlinkedMarketAsset('picture', row.id, [row.storageKey, row.previewKey])
+      } catch (error) {
+        console.error('[market] garbage collection failed for picture:', row.id, error)
       }
     }
   } catch (error) {

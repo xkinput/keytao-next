@@ -52,7 +52,10 @@ export function marketFileUrl(storageKey: string): string {
 }
 
 function contentTypeForKey(key: string): string {
-  return key.endsWith('.json') ? 'application/json; charset=utf-8' : 'application/zip'
+  if (key.endsWith('.json')) return 'application/json; charset=utf-8'
+  if (key.endsWith('.jpg')) return 'image/jpeg'
+  if (key.endsWith('.png')) return 'image/png'
+  return 'application/zip'
 }
 
 function signedUrl(path: string, payload: FileToken) {

@@ -556,6 +556,80 @@ describe('market validation & helpers', () => {
     )
   })
 
+  it('collects up to 4 distinct custom picture ids on themes, rejects > 4, and rejects custom ids on keyboards', () => {
+    const id1 = `custom-${'1'.repeat(64)}`
+    const id2 = `custom-${'2'.repeat(64)}`
+    const id3 = `custom-${'3'.repeat(64)}`
+    const id4 = `custom-${'4'.repeat(64)}`
+    const id5 = `custom-${'5'.repeat(64)}`
+
+    // 4 distinct ids (with duplicate reused in dark + extra field) -> passes with 4 unique ids.
+    const fourIds = validateAndNormalizeMarketUpload({
+      kind: 'theme',
+      name: '四图主题',
+      content: validThemeJson({
+        backgroundImage: id1,
+        light: {
+          pc: { panel: { backgroundImage: id2 } },
+          mobile: { keyboard: { backgroundImage: id3 } },
+        },
+        dark: {
+          pc: { panel: { backgroundImage: id4 } },
+          mobile: { keyboard: { backgroundImage: id1 } },
+        },
+      }),
+    })
+    expect(fourIds.pictureIds).toEqual([id1, id2, id3, id4])
+
+    // 5th distinct id (even outside backgroundImage) -> 400 invalid.
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'theme',
+          name: '五图主题',
+          content: validThemeJson({
+            backgroundImage: id1,
+            light: {
+              pc: { panel: { backgroundImage: id2 } },
+              mobile: { keyboard: { backgroundImage: id3 } },
+            },
+            dark: {
+              pc: { panel: { backgroundImage: id4 } },
+              extra: { customRef: id5 },
+            },
+          }),
+        }),
+      400,
+      'invalid',
+    )
+
+    // Keyboard carrying custom-... id anywhere -> 400 invalid.
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: '带图键盘',
+          content: validKeyboardJson({
+            rows: [[{ label: 'a', value: id1 }]],
+          }),
+        }),
+      400,
+      'invalid',
+    )
+    expectMarketError(
+      () =>
+        validateAndNormalizeMarketUpload({
+          kind: 'keyboard',
+          name: '带背景图键盘',
+          content: validKeyboardJson({
+            backgroundImage: id1,
+          }),
+        }),
+      400,
+      'invalid',
+    )
+  })
+
   it('counts name/description length in Unicode characters after stripping control & direction chars', () => {
     expect(cleanMarketText('\u202A\u200F  hello\r\nworld \u2066')).toBe('helloworld')
 

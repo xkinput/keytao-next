@@ -1,11 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { NextRequest } from 'next/server'
+import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { signToken } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { createTestUser } from '@/lib/test/helpers'
 import { MARKET_ITEM_LIMIT } from '@/lib/services/market'
+import { stripPngToAllowedChunks } from '@/lib/services/marketPictures'
 import {
   collectMarketFileGarbage,
   MARKET_SCHEME_LIMIT,
@@ -38,6 +40,7 @@ import { POST as postItem } from '@/app/api/market/items/route'
 import { DELETE as deleteItem, PATCH as patchItem } from '@/app/api/market/items/[id]/route'
 import { POST as reportItem } from '@/app/api/market/items/[id]/report/route'
 import { POST as postPackage } from '@/app/api/market/packages/route'
+import { POST as postPicture } from '@/app/api/market/pictures/route'
 import { GET as listAdminMarket } from '@/app/api/admin/market/route'
 import { POST as adminModerate } from '@/app/api/admin/market/[id]/route'
 
@@ -175,11 +178,30 @@ function makeRequest(
   })
 }
 
-function sampleTheme(tag: string) {
+function sampleTheme(tag: string, picIds: string[] = []) {
   return JSON.stringify({
     version: 3,
     meta: { id: `my.theme-${tag}`, name: `Local ${tag}` },
-    light: { pc: { panel: { background: '#FFFFFF', backgroundImage: 'ink-mist' } } },
+    light: {
+      pc: { panel: { background: '#FFFFFF', backgroundImage: picIds[0] ?? 'ink-mist' } },
+      mobile: { keyboard: { backgroundImage: picIds[1] ?? '' } },
+    },
+  })
+}
+
+function makePictureRequest(
+  bytes: Buffer,
+  contentType: 'image/jpeg' | 'image/png',
+  token: string,
+): NextRequest {
+  setAuth(token)
+  return new NextRequest('http://localhost/api/market/pictures', {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': contentType,
+    },
+    body: new Uint8Array(bytes),
   })
 }
 
@@ -232,36 +254,78 @@ describe('Market server review repair proofs (M1-M5)', () => {
 
   async function assertRules1And2() {
     const items = await prisma.marketItem.findMany({
-      select: { id: true, status: true, file: { select: { id: true, storageKey: true } } },
+      select: {
+        id: true,
+        status: true,
+        file: { select: { id: true, storageKey: true } },
+        pictures: { select: { id: true, storageKey: true, previewKey: true } },
+      },
     })
     const expectedPublicKeys = new Set<string>()
     for (const item of items) {
-      if (!item.file) continue
-      const inCdn = cdnBucket.objects.has(item.file.storageKey)
-      const inPrivate = privateBucket.objects.has(item.file.storageKey)
-      if (item.status === 'PUBLISHED') {
-        expect(inCdn, `PUBLISHED item ${item.id} file ${item.file.storageKey} must be in CDN`).toBe(
-          true,
-        )
-        expect(
-          inPrivate,
-          `PUBLISHED item ${item.id} file ${item.file.storageKey} must keep master copy in private BUCKET`,
-        ).toBe(true)
-        expectedPublicKeys.add(item.file.storageKey)
-      } else {
-        expect(inCdn, `HIDDEN item ${item.id} file ${item.file.storageKey} must NOT be in CDN`).toBe(
-          false,
-        )
-        expect(
-          inPrivate,
-          `HIDDEN item ${item.id} file ${item.file.storageKey} must be in private BUCKET`,
-        ).toBe(true)
+      if (item.file) {
+        const inCdn = cdnBucket.objects.has(item.file.storageKey)
+        const inPrivate = privateBucket.objects.has(item.file.storageKey)
+        if (item.status === 'PUBLISHED') {
+          expect(inCdn, `PUBLISHED item ${item.id} file ${item.file.storageKey} must be in CDN`).toBe(
+            true,
+          )
+          expect(
+            inPrivate,
+            `PUBLISHED item ${item.id} file ${item.file.storageKey} must keep master copy in private BUCKET`,
+          ).toBe(true)
+          expectedPublicKeys.add(item.file.storageKey)
+        } else {
+          expect(inCdn, `HIDDEN item ${item.id} file ${item.file.storageKey} must NOT be in CDN`).toBe(
+            false,
+          )
+          expect(
+            inPrivate,
+            `HIDDEN item ${item.id} file ${item.file.storageKey} must be in private BUCKET`,
+          ).toBe(true)
+        }
+      }
+      for (const pic of item.pictures) {
+        for (const key of [pic.storageKey, pic.previewKey]) {
+          const inCdn = cdnBucket.objects.has(key)
+          const inPrivate = privateBucket.objects.has(key)
+          if (item.status === 'PUBLISHED') {
+            expect(inCdn, `PUBLISHED item ${item.id} picture ${key} must be in CDN`).toBe(true)
+            expect(
+              inPrivate,
+              `PUBLISHED item ${item.id} picture ${key} must keep master copy in private BUCKET`,
+            ).toBe(true)
+            expectedPublicKeys.add(key)
+          } else {
+            expect(inCdn, `HIDDEN item ${item.id} picture ${key} must NOT be in CDN`).toBe(false)
+            expect(
+              inPrivate,
+              `HIDDEN item ${item.id} picture ${key} must be in private BUCKET`,
+            ).toBe(true)
+          }
+        }
       }
     }
-    // Rule 2: No file without a PUBLISHED item may be in CDN.
+    // Rule 3: No linkable picture (itemId IS NULL and userId set) may be missing from private BUCKET.
+    // Unused linkable pictures may still lie on CDN until they expire after 1 hour.
+    const linkablePictures = await prisma.marketPicture.findMany({
+      where: { itemId: null, userId: { not: null } },
+      select: { id: true, storageKey: true, previewKey: true },
+    })
+    const allowedUnusedPictureKeys = new Set<string>()
+    for (const pic of linkablePictures) {
+      for (const key of [pic.storageKey, pic.previewKey]) {
+        expect(
+          privateBucket.objects.has(key),
+          `Linkable picture ${pic.id} key ${key} must NOT be missing from private BUCKET`,
+        ).toBe(true)
+        allowedUnusedPictureKeys.add(key)
+      }
+    }
+    // Rule 2: No file, hidden item asset, or deleted picture may be in CDN.
     for (const key of cdnBucket.objects.keys()) {
       expect(
-        expectedPublicKeys.has(key),
+        expectedPublicKeys.has(key) || allowedUnusedPictureKeys.has(key),
         `Orphaned or hidden file ${key} must NOT be in public CDN`,
       ).toBe(true)
     }
@@ -370,6 +434,7 @@ describe('Market server review repair proofs (M1-M5)', () => {
     resetPredictionGuardState()
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
+    await prisma.marketPicture.deleteMany()
     await prisma.marketFile.deleteMany()
     await prisma.schemePackage.deleteMany()
   })
@@ -1099,9 +1164,46 @@ describe('Market server review repair proofs (M1-M5)', () => {
 
     const tracked: TrackedItem[] = []
     const retryPackages: PendingScheme[] = []
+    const retryPictureIds: string[] = []
     let seq = 0
     let publishTimeoutsInjected = 0
     let retrySuccesses = 0
+    let picturedThemesCreated = 0
+
+    // Pre-build a small pool of tiny clean JPEGs & transparent PNGs so pictured themes run fast.
+    const fuzzPicturePool: Array<{ bytes: Buffer; contentType: 'image/jpeg' | 'image/png' }> = []
+    for (let i = 0; i < 16; i++) {
+      if (i % 2 === 0) {
+        const bytes = await sharp({
+          create: {
+            width: 32,
+            height: 32,
+            channels: 3,
+            background: { r: (i * 29 + 10) % 256, g: (i * 53 + 20) % 256, b: (i * 97 + 30) % 256 },
+          },
+        })
+          .jpeg({ quality: 80, progressive: false })
+          .toBuffer()
+        fuzzPicturePool.push({ bytes, contentType: 'image/jpeg' })
+      } else {
+        const rawPng = await sharp({
+          create: {
+            width: 32,
+            height: 32,
+            channels: 4,
+            background: {
+              r: (i * 41 + 15) % 256,
+              g: (i * 67 + 25) % 256,
+              b: (i * 83 + 35) % 256,
+              alpha: 0.6,
+            },
+          },
+        })
+          .png()
+          .toBuffer()
+        fuzzPicturePool.push({ bytes: stripPngToAllowedChunks(rawPng), contentType: 'image/png' })
+      }
+    }
 
     const makeOp = async (opKind: number): Promise<void> => {
       // Clear rate limits periodically so all 220 rounds exercise DB + storage paths.
@@ -1110,14 +1212,42 @@ describe('Market server review repair proofs (M1-M5)', () => {
       }
 
       if (opKind === 0) {
-        // Create theme
+        // Create theme (~80% with 1-2 custom pictures, including retrying unused pictures after 503).
         const tag = `ft${++seq}`
+        const picIds: string[] = []
+        if (rand() < 0.8) {
+          const desiredPics = rand() < 0.5 ? 1 : 2
+          for (let p = 0; p < desiredPics; p++) {
+            if (retryPictureIds.length > 0 && rand() < 0.5) {
+              const reusedId = retryPictureIds.shift()!
+              if (!picIds.includes(reusedId)) {
+                picIds.push(reusedId)
+                continue
+              }
+            }
+            const sample = fuzzPicturePool[(seq + p) % fuzzPicturePool.length]
+            const upRes = await runWithAuth(ownerToken, () =>
+              postPicture(makePictureRequest(sample.bytes, sample.contentType, ownerToken)),
+            )
+            expect([200, 201, 409, 503]).toContain(upRes.status)
+            if (upRes.status === 200 || upRes.status === 201) {
+              const { picture } = await upRes.json()
+              if (!picIds.includes(picture.id)) {
+                picIds.push(picture.id)
+              }
+            }
+          }
+        }
         const res = await runWithAuth(ownerToken, () =>
           postItem(
             makeRequest('http://localhost/api/market/items', {
               method: 'POST',
               token: ownerToken,
-              body: JSON.stringify({ kind: 'theme', name: `FuzzT-${tag}`, content: sampleTheme(tag) }),
+              body: JSON.stringify({
+                kind: 'theme',
+                name: `FuzzT-${tag}`,
+                content: sampleTheme(tag, picIds),
+              }),
             }),
           ),
         )
@@ -1125,6 +1255,9 @@ describe('Market server review repair proofs (M1-M5)', () => {
         if (res.status === 201) {
           const { item } = await res.json()
           tracked.push({ id: item.id, kind: 'theme' })
+          if (picIds.length > 0) picturedThemesCreated++
+        } else if (res.status === 503 && picIds.length > 0) {
+          for (const id of picIds) retryPictureIds.push(id)
         }
         return
       }
@@ -1371,7 +1504,8 @@ describe('Market server review repair proofs (M1-M5)', () => {
       await Promise.all(ops)
       fetchHook = null
 
-      // Check Rules 1 and 2 after EVERY single round!
+      // Check Rules 1, 2 and 3 after EVERY single round (after clean-up so hidden items are converged).
+      await collectMarketFileGarbage()
       await assertRules1And2()
     }
 
@@ -1400,6 +1534,7 @@ describe('Market server review repair proofs (M1-M5)', () => {
 
     expect(publishTimeoutsInjected).toBeGreaterThan(10)
     expect(retrySuccesses).toBeGreaterThan(0)
+    expect(picturedThemesCreated).toBeGreaterThan(10)
   }, 60_000)
 
   it('P1A: late publish after 30s timeout during scheme POST /items never deletes BUCKET master copy and retry succeeds', async () => {

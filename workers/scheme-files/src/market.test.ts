@@ -14,6 +14,10 @@ const uuid = '12345678-1234-1234-1234-123456789abc'
 const themeKey = `market/themes/${uuid}.json`
 const keyboardKey = `market/keyboards/${uuid}.json`
 const schemeKey = `market/schemes/${uuid}.zip`
+const pictureJpgKey = `market/pictures/${uuid}.jpg`
+const picturePngKey = `market/pictures/${uuid}.png`
+const picturePreviewJpgKey = `market/pictures/${uuid}-480.jpg`
+const picturePreviewPngKey = `market/pictures/${uuid}-480.png`
 const legacyKey = `scheme-packages/7/${uuid}.zip`
 const sha256 = 'a'.repeat(64)
 const checksum = new Uint8Array(32).fill(0xaa).buffer
@@ -325,5 +329,73 @@ describe('scheme files Worker market support', () => {
     )
     expect(putRes.status).toBe(409)
     expect(bucket.put).not.toHaveBeenCalled()
+  })
+
+  it('validates market picture key patterns, size limits, content-type and inline disposition', async () => {
+    const maxPictureBytes = 1024 * 1024
+    const maxPreviewBytes = 256 * 1024
+
+    for (const [key, maxSize] of [
+      [pictureJpgKey, maxPictureBytes],
+      [picturePngKey, maxPictureBytes],
+      [picturePreviewJpgKey, maxPreviewBytes],
+      [picturePreviewPngKey, maxPreviewBytes],
+    ] as const) {
+      const okPayload: FileToken = { op: 'put', key, size: maxSize, sha256, exp }
+      const token = await signToken(okPayload, secret)
+      expect(await verifyToken(token, secret, 'put', now)).toEqual(okPayload)
+
+      await expect(
+        signToken({ op: 'put', key, size: maxSize + 1, sha256, exp }, secret),
+      ).rejects.toThrow('Invalid file token claims')
+    }
+
+    for (const badKey of [
+      `market/pictures/${uuid}-320.jpg`,
+      `market/pictures/${uuid}-320.png`,
+      `market/pictures/${uuid}.webp`,
+      `market/pictures/not-a-uuid.png`,
+    ]) {
+      await expect(
+        signToken({ op: 'publish', key: badKey, exp }, secret),
+      ).rejects.toThrow('Invalid file token claims')
+    }
+
+    // PUT stores image/jpeg and image/png in BUCKET, and GET returns inline + nosniff.
+    for (const [key, expectedType] of [
+      [pictureJpgKey, 'image/jpeg'],
+      [picturePngKey, 'image/png'],
+      [picturePreviewJpgKey, 'image/jpeg'],
+      [picturePreviewPngKey, 'image/png'],
+    ] as const) {
+      const putToken = await signToken({ op: 'put', key, size: 4, sha256, exp }, secret)
+      const putReq = new Request(`https://files.keytao.rea.ink/u/${putToken}`, {
+        method: 'PUT',
+        body: 'img!',
+        headers: { 'Content-Length': '4' },
+      })
+      const putRes = await worker.fetch(putReq, env)
+      expect(putRes.status).toBe(201)
+      expect(bucket.put).toHaveBeenCalledWith(key, putReq.body, {
+        sha256,
+        httpMetadata: { contentType: expectedType },
+        onlyIf: { etagDoesNotMatch: '*' },
+      })
+
+      bucket.get.mockResolvedValueOnce({
+        size: 4,
+        checksums: { sha256: checksum },
+        body: new Response('img!').body!,
+      })
+      const getToken = await signToken({ op: 'get', key, filename: 'pic.jpg', exp }, secret)
+      const getRes = await worker.fetch(
+        new Request(`https://files.keytao.rea.ink/d/${getToken}`),
+        env,
+      )
+      expect(getRes.status).toBe(200)
+      expect(getRes.headers.get('Content-Type')).toBe(expectedType)
+      expect(getRes.headers.get('Content-Disposition')).toBe('inline')
+      expect(getRes.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    }
   })
 })
