@@ -10,12 +10,18 @@ import {
   parseMarketSortParam,
 } from '@/lib/marketInstall'
 import { MarketBrowseClient } from './_components/MarketBrowseClient'
+import { SHARE_IMAGE } from '@/lib/shareImage'
 
 export const dynamic = 'force-dynamic'
 
 export const metadata: Metadata = {
   title: '在线市场',
   description: '浏览和预览 KeyTao 主题、方案与键盘，一键前往输入法安装。',
+  openGraph: {
+    title: 'KeyTao 在线市场',
+    description: '浏览和预览 KeyTao 主题、方案与键盘，一键前往输入法安装。',
+    images: [SHARE_IMAGE],
+  },
 }
 
 interface MarketPageProps {

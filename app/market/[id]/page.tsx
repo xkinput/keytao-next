@@ -1,3 +1,4 @@
+import { SHARE_IMAGE } from '@/lib/shareImage'
 import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { loadMarketItemBase, loadMarketItemDetail } from '@/lib/services/marketBrowse'
@@ -40,24 +41,11 @@ export async function generateMetadata({ params }: MarketItemPageProps): Promise
       type: 'website',
       title: item.name,
       description,
-      ...(card
-        ? {
-            images: [
-              {
-                url: card.url,
-                width: card.width,
-                height: card.height,
-                alt: `${item.name} 预览`,
-              },
-            ],
-          }
-        : {}),
-    },
-    twitter: {
-      card: card ? 'summary_large_image' : 'summary',
-      title: item.name,
-      description,
-      ...(card ? { images: [card.url] } : {}),
+      images: [
+        card
+          ? { url: card.url, width: card.width, height: card.height, alt: `${item.name} 预览` }
+          : SHARE_IMAGE,
+      ],
     },
   }
 }

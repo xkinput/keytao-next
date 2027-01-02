@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { SHARE_IMAGE } from '@/lib/shareImage'
 
 export const metadata: Metadata = {
   title: 'KeyTao AI 智能服务与订阅',
@@ -8,6 +9,7 @@ export const metadata: Metadata = {
     title: 'KeyTao AI 智能服务与订阅',
     description:
       'PC 与移动端输入法内直接完成边输边译、4 种风格润色、8 国语言互译、云端联想与原地纠错。',
+    images: [SHARE_IMAGE],
   },
 }
 

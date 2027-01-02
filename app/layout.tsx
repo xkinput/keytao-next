@@ -9,6 +9,7 @@ import ChatWidget from '@/app/components/ChatWidget'
 import KeytaoIntroModal from '@/app/components/KeytaoIntroModal'
 import MotionEffects from '@/app/components/MotionEffects'
 import PageViewTracker from '@/app/components/PageViewTracker'
+import { SHARE_IMAGE } from '@/lib/shareImage'
 
 const APP_NAME = 'KeyTao'
 const APP_TITLE = 'KeyTao 星空键道6词库管理系统'
@@ -25,6 +26,7 @@ const geistMono = Geist_Mono({
 })
 
 export const metadata: Metadata = {
+  metadataBase: new URL('https://keytao.rea.ink'),
   applicationName: APP_NAME,
   title: {
     default: APP_TITLE,
@@ -55,11 +57,11 @@ export const metadata: Metadata = {
     siteName: APP_NAME,
     title: APP_TITLE,
     description: APP_DESCRIPTION,
+    images: [SHARE_IMAGE],
   },
+  // Title, text and picture come from openGraph, so every page keeps its own.
   twitter: {
-    card: 'summary',
-    title: APP_TITLE,
-    description: APP_DESCRIPTION,
+    card: 'summary_large_image',
   },
 }
 
