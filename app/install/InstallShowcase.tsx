@@ -45,7 +45,7 @@ interface AnimationShot {
 
 type ShowcaseShot = StillShot | AnimationShot
 
-const ASSET_BASE = '/images/keytao-app/4.0'
+const ASSET_BASE = '/images/keytao-app/4.0.0'
 
 function stillShot(
   name: string,
