@@ -396,30 +396,17 @@ export default function InstallPage() {
         </header>
 
         {/* Main 2-Column Layout: Left Showcase (Overview + Themes + Keyboard) | Right Sticky Download Side */}
-        <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,1fr)_375px] xl:grid-cols-[minmax(0,1fr)_395px]">
+        <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,1fr)_375px] lg:grid-rows-[auto_1fr] xl:grid-cols-[minmax(0,1fr)_395px]">
           {/* Left Main Column */}
-          <div className="min-w-0 space-y-6">
+          <div className="min-w-0">
             <InstallShowcase />
-
-            {/* Linux Installation */}
-            <section
-              id="linux-guide"
-              aria-labelledby="linux-guide-heading"
-              className="surface-panel rounded-2xl p-5 sm:p-6"
-            >
-              <LinuxGuide
-                channel={activeChannel}
-                linuxVariants={activeAppRelease?.platforms.linux ?? []}
-                releaseUrl={activeAppRelease?.releaseUrl || APP_RELEASES_URL}
-              />
-            </section>
           </div>
 
           {/* Right Side: Platform Selector + Standalone Rime Scheme Package */}
           <aside
             id="download-side"
             aria-label="选择系统平台与下载"
-            className="flex flex-col gap-4 lg:self-start"
+            className="flex flex-col gap-4 lg:row-span-2 lg:self-start"
           >
             {/* 1. Platform Selector & Client Download Card */}
             <section className="control-island shrink-0 rounded-2xl p-4 sm:p-5">
@@ -834,6 +821,21 @@ export default function InstallPage() {
               </div>
             </section>
           </aside>
+
+          {/* Linux Installation: below the download side on phones, so choosing Linux moves nothing above it */}
+          {selectedPlatformId === 'linux' && (
+            <section
+              id="linux-guide"
+              aria-labelledby="linux-guide-heading"
+              className="surface-panel min-w-0 rounded-2xl p-5 sm:p-6"
+            >
+              <LinuxGuide
+                channel={activeChannel}
+                linuxVariants={activeAppRelease?.platforms.linux ?? []}
+                releaseUrl={activeAppRelease?.releaseUrl || APP_RELEASES_URL}
+              />
+            </section>
+          )}
         </div>
       </div>
     </main>
