@@ -13,6 +13,9 @@ export default function SiteFooter() {
             <Link href="/install" className="transition-colors hover:text-foreground">
               下载安装
             </Link>
+            <Link href="/market" className="transition-colors hover:text-foreground">
+              市场
+            </Link>
             <Link href="/ai" className="transition-colors hover:text-foreground">
               KeyTao AI
             </Link>

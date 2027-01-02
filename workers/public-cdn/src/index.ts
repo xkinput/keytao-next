@@ -47,8 +47,13 @@ const MUTABLE_MANIFEST_KEYS = new Set([
 ])
 
 const MANIFEST_CACHE_CONTROL = 'public, max-age=300, s-maxage=300, stale-while-revalidate=600'
+const MARKET_PREVIEW_INDEX_KEY = 'market/previews/index.json'
+const MARKET_PREVIEW_INDEX_CACHE_CONTROL = 'public, max-age=60, s-maxage=60, stale-while-revalidate=120'
 const MARKET_CACHE_CONTROL = 'public, max-age=3600, s-maxage=3600'
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, s-maxage=31536000, immutable'
+
+const MARKET_PREVIEW_PICTURE_PATTERN =
+  /^market\/previews\/[A-Za-z0-9_-]{8,64}\/[0-9a-f]{16}-r[1-9]\d{0,2}\/(?:card|pc-light|pc-dark|phone-light|phone-dark|letters-light|letters-dark|numbers-light|numbers-dark|symbols-light|symbols-dark)\.webp$/
 
 const MARKET_KEY_PATTERN =
   /^market\/(?:(?:themes|keyboards)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json|schemes\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.zip|pictures\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-480)?\.(?:jpg|png))$/
@@ -96,7 +101,13 @@ export function normalizeObjectKey(pathname: string): string | null {
   ) {
     return null
   }
-  if (!key.startsWith('releases/app/') && !key.startsWith('schemes/') && !MARKET_KEY_PATTERN.test(key)) {
+  if (
+    !key.startsWith('releases/app/') &&
+    !key.startsWith('schemes/') &&
+    key !== MARKET_PREVIEW_INDEX_KEY &&
+    !MARKET_PREVIEW_PICTURE_PATTERN.test(key) &&
+    !MARKET_KEY_PATTERN.test(key)
+  ) {
     return null
   }
   return key
@@ -107,6 +118,7 @@ export function inferContentType(key: string): string {
   if (lower.endsWith('.json')) return 'application/json; charset=utf-8'
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
   if (lower.endsWith('.png')) return 'image/png'
+  if (lower.endsWith('.webp')) return 'image/webp'
   if (lower.endsWith('.zip')) return 'application/zip'
   if (lower.endsWith('.dmg')) return 'application/x-apple-diskimage'
   if (lower.endsWith('.exe')) return 'application/vnd.microsoft.portable-executable'
@@ -176,13 +188,17 @@ export function parseRangeHeader(value: string | null): ParsedRange {
 function buildObjectHeaders(key: string, meta: R2ObjectMeta): Headers {
   const headers = new Headers()
   const isManifest = MUTABLE_MANIFEST_KEYS.has(key)
+  const isPreviewIndex = key === MARKET_PREVIEW_INDEX_KEY
+  const isPreviewPicture = MARKET_PREVIEW_PICTURE_PATTERN.test(key)
   const isMarket = key.startsWith('market/')
   headers.set('Content-Type', isMarket ? inferContentType(key) : meta.httpMetadata?.contentType || inferContentType(key))
   headers.set(
     'Cache-Control',
-    isMarket
-      ? MARKET_CACHE_CONTROL
-      : meta.httpMetadata?.cacheControl || (isManifest ? MANIFEST_CACHE_CONTROL : IMMUTABLE_CACHE_CONTROL)
+    isPreviewIndex
+      ? MARKET_PREVIEW_INDEX_CACHE_CONTROL
+      : isMarket
+        ? MARKET_CACHE_CONTROL
+        : meta.httpMetadata?.cacheControl || (isManifest ? MANIFEST_CACHE_CONTROL : IMMUTABLE_CACHE_CONTROL)
   )
   headers.set('Accept-Ranges', 'bytes')
   if (meta.httpEtag) {
@@ -199,9 +215,9 @@ function buildObjectHeaders(key: string, meta: R2ObjectMeta): Headers {
   if (sha256) {
     headers.set('X-Checksum-Sha256', sha256)
   }
-  if (key.startsWith('market/pictures/')) {
+  if (key.startsWith('market/pictures/') || isPreviewPicture) {
     headers.set('Content-Disposition', 'inline')
-  } else if (!isManifest && !key.toLowerCase().endsWith('.json')) {
+  } else if (!isManifest && !isPreviewIndex && !key.toLowerCase().endsWith('.json')) {
     const basename = key.slice(key.lastIndexOf('/') + 1)
     headers.set(
       'Content-Disposition',

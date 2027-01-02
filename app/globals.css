@@ -169,6 +169,10 @@
     text-rendering: geometricPrecision;
   }
 
+  body:has(dialog:modal) {
+    overflow: hidden;
+  }
+
   ::selection {
     background: color-mix(in oklab, var(--accent) 24%, transparent);
   }
@@ -193,6 +197,15 @@
     border: 1px solid color-mix(in oklab, var(--separator) 88%, transparent);
     background: color-mix(in oklab, var(--surface) 94%, transparent);
     box-shadow: 0 1px 1px hsl(var(--shadow-color) / 0.05), 0 18px 42px hsl(var(--shadow-color) / 0.05);
+  }
+
+  .market-stage {
+    background-color: color-mix(in oklab, var(--surface-secondary) 86%, var(--accent-soft) 14%);
+    background-image: radial-gradient(
+      color-mix(in oklab, var(--separator) 72%, var(--muted) 28%) 1px,
+      transparent 1.4px
+    );
+    background-size: 16px 16px;
   }
 
   .workbench-toolbar {

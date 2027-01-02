@@ -11,6 +11,7 @@ import {
   IconChevronDown,
   IconPencil,
   IconDownload,
+  IconBuildingStore,
   IconBook,
   IconCode,
   IconCoffee,
@@ -130,6 +131,14 @@ function Navbar() {
       ]
     },
     {
+      key: 'market',
+      label: '市场',
+      icon: IconBuildingStore,
+      items: [
+        { label: '市场', href: '/market' },
+      ]
+    },
+    {
       key: 'learn',
       label: '学习',
       icon: IconBook,
@@ -228,7 +237,7 @@ function Navbar() {
   }, [])
 
   const navItemClass = (active: boolean) => [
-    'group inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium leading-none tracking-normal whitespace-nowrap transition-[background-color,color,box-shadow,transform] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.98]',
+    'group inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 xl:px-2.5 text-[13px] font-medium leading-none tracking-normal whitespace-nowrap transition-[background-color,color,box-shadow,transform] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] active:scale-[0.98]',
     active
       ? 'bg-foreground text-background shadow-[0_1px_1px_hsl(var(--shadow-color)/0.12),0_0_0_1px_color-mix(in_oklab,var(--neon-cyan)_26%,transparent)]'
       : 'text-default-600 hover:bg-content1 hover:text-foreground hover:shadow-[0_0_0_1px_color-mix(in_oklab,var(--neon-cyan)_18%,transparent)]'
@@ -262,8 +271,8 @@ function Navbar() {
                         {category.items.map((item) => (
                           <Button
                             key={item.href}
-                            variant={pathname === item.href ? 'flat' : 'light'}
-                            color={pathname === item.href ? 'primary' : 'default'}
+                            variant={isItemActive(item.href) ? 'flat' : 'light'}
+                            color={isItemActive(item.href) ? 'primary' : 'default'}
                             className="w-full justify-start pl-7 font-normal h-9"
                             size="sm"
                             onPress={() => {
@@ -290,7 +299,7 @@ function Navbar() {
       <nav className="sticky top-0 z-60 border-b border-default-200/70 bg-background/82 backdrop-blur-xl">
         <div className="app-container">
           <div className="flex h-16 items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-3 nav:gap-4">
+            <div className="flex min-w-0 items-center gap-3 nav:gap-3 xl:gap-4">
               <Logo size={32} />
               {/* Desktop Navigation */}
               <div className="hidden nav:flex h-10 items-center gap-0.5 rounded-xl border border-default-200/80 bg-content2/70 p-1 shadow-[inset_0_1px_0_color-mix(in_oklab,var(--surface)_70%,transparent),0_0_0_1px_color-mix(in_oklab,var(--neon-cyan)_8%,transparent)]">

@@ -143,4 +143,106 @@ describe('public CDN Worker market files', () => {
       expect(res.headers.get('X-Checksum-Sha256')).toBe(sha256Hex)
     }
   })
+
+  it('accepts market preview index and valid preview webp paths, rejecting invalid preview keys', () => {
+    expect(normalizeObjectKey('/market/previews/index.json')).toBe('market/previews/index.json')
+
+    const validPreviewNames = [
+      'card',
+      'pc-light',
+      'pc-dark',
+      'phone-light',
+      'phone-dark',
+      'letters-light',
+      'letters-dark',
+      'numbers-light',
+      'numbers-dark',
+      'symbols-light',
+      'symbols-dark',
+    ]
+    for (const name of validPreviewNames) {
+      const key = `market/previews/item_12345678/0123456789abcdef-r1/${name}.webp`
+      expect(normalizeObjectKey(`/${key}`)).toBe(key)
+    }
+    expect(
+      normalizeObjectKey('/market/previews/aB-_0123456789/abcdef0123456789-r999/card.webp'),
+    ).toBe('market/previews/aB-_0123456789/abcdef0123456789-r999/card.webp')
+
+    // Reject invalid item IDs, dir formats, renderer numbers, names, and extensions
+    expect(normalizeObjectKey('/market/previews/short7/0123456789abcdef-r1/card.webp')).toBeNull()
+    expect(
+      normalizeObjectKey(`/market/previews/${'a'.repeat(65)}/0123456789abcdef-r1/card.webp`),
+    ).toBeNull()
+    expect(normalizeObjectKey('/market/previews/item_12345678/0123456789abcdef-r0/card.webp')).toBeNull()
+    expect(normalizeObjectKey('/market/previews/item_12345678/0123456789abcdef-r01/card.webp')).toBeNull()
+    expect(normalizeObjectKey('/market/previews/item_12345678/0123456789abcdef-r1000/card.webp')).toBeNull()
+    expect(normalizeObjectKey('/market/previews/item_12345678/0123456789ABCDEF-r1/card.webp')).toBeNull()
+    expect(normalizeObjectKey('/market/previews/item_12345678/0123456789abcde-r1/card.webp')).toBeNull()
+    expect(normalizeObjectKey('/market/previews/item_12345678/0123456789abcdef-r1/other.webp')).toBeNull()
+    expect(normalizeObjectKey('/market/previews/item_12345678/0123456789abcdef-r1/card.png')).toBeNull()
+    expect(normalizeObjectKey('/market/previews/item_12345678/0123456789abcdef-r1/card.WEBP')).toBeNull()
+    expect(normalizeObjectKey('/market/previews/index.json.bak')).toBeNull()
+    expect(normalizeObjectKey('/market/previews/other.json')).toBeNull()
+    expect(normalizeObjectKey('/market/previews/item_12345678/0123456789abcdef-r1/../card.webp')).toBeNull()
+  })
+
+  it('serves market preview index with manifest rules at 60 s cache and no disposition', async () => {
+    const body = JSON.stringify({ version: 1, items: {} })
+    bucket.get.mockResolvedValue({
+      size: body.length,
+      httpEtag: '"preview-idx-1"',
+      httpMetadata: {
+        contentType: 'text/html',
+        cacheControl: 'public, max-age=31536000, immutable',
+        contentDisposition: 'attachment; filename="index.json"',
+      },
+      body: new Response(body).body,
+    })
+
+    const res = await handleCdnRequest(
+      new Request('https://dl.keytao.rea.ink/market/previews/index.json'),
+      env,
+      undefined,
+      null,
+    )
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Content-Type')).toBe('application/json; charset=utf-8')
+    expect(res.headers.get('Cache-Control')).toBe(
+      'public, max-age=60, s-maxage=60, stale-while-revalidate=120',
+    )
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    expect(res.headers.get('Content-Disposition')).toBeNull()
+    expect(await res.text()).toBe(body)
+  })
+
+  it('serves market preview webp pictures inline with image/webp and 1-hour cache', async () => {
+    const key = 'market/previews/item_12345678/0123456789abcdef-r2/card.webp'
+    const body = new Uint8Array([0x52, 0x49, 0x46, 0x46])
+    bucket.get.mockResolvedValue({
+      size: body.byteLength,
+      httpEtag: '"preview-pic-1"',
+      checksums: { sha256: sha256Buf },
+      httpMetadata: {
+        contentType: 'text/html',
+        cacheControl: 'public, max-age=31536000, immutable',
+        contentDisposition: 'attachment; filename="evil.html"',
+      },
+      body: new Response(body).body,
+    })
+
+    const res = await handleCdnRequest(
+      new Request(`https://dl.keytao.rea.ink/${key}`),
+      env,
+      undefined,
+      null,
+    )
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Content-Type')).toBe('image/webp')
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=3600, s-maxage=3600')
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    expect(res.headers.get('Content-Disposition')).toBe('inline')
+    expect(res.headers.get('X-Checksum-Sha256')).toBe(sha256Hex)
+  })
 })
