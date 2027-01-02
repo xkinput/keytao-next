@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: '下载与安装 KeyTao 输入法',
     description:
-      '支持五个系统的开源输入法 KeyTao，内置多种拼音与音形方案、四十多套可改主题与按键特效，同时提供 KeyTao Rime 方案包下载。',
+      '支持五个系统的开源输入法 KeyTao，内置多种拼音与音形方案、13 套可改的主题与按键特效，同时提供 KeyTao Rime 方案包下载。',
   },
 }
 

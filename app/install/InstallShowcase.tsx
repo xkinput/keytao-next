@@ -45,7 +45,7 @@ interface AnimationShot {
 
 type ShowcaseShot = StillShot | AnimationShot
 
-const ASSET_BASE = '/images/keytao-app/v4'
+const ASSET_BASE = '/images/keytao-app/4.0'
 
 function stillShot(
   name: string,
@@ -152,7 +152,7 @@ const TAB_SHOTS: Record<Exclude<MainTab, 'overview'>, readonly ShowcaseShot[]> =
       1280,
       800,
       '桌面端皮肤与键盘页，展示多套内置主题与双端预览',
-      'App 自带四十多套主题，有素色的也有图片背景的，挑一套改成自己的后可导出分享。',
+      'App 自带 13 套主题，有素色的也有图片背景的，挑一套改成自己的后可导出分享。',
     ),
   ],
   effects: [
@@ -178,8 +178,8 @@ const TAB_SHOTS: Record<Exclude<MainTab, 'overview'>, readonly ShowcaseShot[]> =
     stillShot(
       'candidate',
       '电脑候选框',
-      1881,
-      417,
+      1727,
+      382,
       '桌面端横排候选框',
       '横排竖排都可以选',
       'candidate',
@@ -241,7 +241,7 @@ const TAB_SHOTS: Record<Exclude<MainTab, 'overview'>, readonly ShowcaseShot[]> =
 
 const QUICK_HIGHLIGHTS = [
   { icon: IconDeviceDesktop, label: '五个系统用同一个 App，设置可以导出带走' },
-  { icon: IconPalette, label: '四十多套主题，边改边看' },
+  { icon: IconPalette, label: '13 套主题，边改边看' },
   { icon: IconCpu, label: '拼音、双拼、键道6 等方案，点一下就能下载' },
   { icon: IconSparkles, label: 'AI 联想、纠错、翻译和润色，默认关闭' },
 ]

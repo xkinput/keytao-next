@@ -114,7 +114,7 @@ export function AiFeatureExamples() {
             </div>
             <div className="flex items-center gap-1.5">
               <IconDeviceMobile className="h-3.5 w-3.5 shrink-0 text-default-400" aria-hidden="true" />
-              <span>移动端：键盘上方滑出悬浮云条，轻点胶囊补全上屏</span>
+              <span>移动端：直接显示在候选栏里，轻点补全上屏</span>
             </div>
           </div>
         </article>

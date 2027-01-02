@@ -89,8 +89,7 @@ jobs:
       - name: Pull image and verify installer (${{ matrix.distro.name }} / ${{ matrix.channel }})
         env:
           IMAGE: ${{ matrix.distro.image }}
-          # The stable 3.x rpm cannot be installed on openSUSE; drop this once stable is 4.0.
-          EXPECT: ${{ matrix.distro.name == 'opensuse-tumbleweed' && matrix.channel == 'stable' && 'install-or-refuse' || matrix.distro.expect }}
+          EXPECT: ${{ matrix.distro.expect }}
           OPTIONAL: ${{ matrix.distro.optional }}
           CHANNEL: ${{ matrix.channel }}
           TEST_TRUNCATION: ${{ matrix.distro.name == 'ubuntu-24.04' && matrix.channel == 'stable' && '1' || '0' }}

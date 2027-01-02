@@ -13,7 +13,7 @@ import {
 describe('Linux install shared metadata and /install/linux.md route', () => {
   it('formats the exact approved supported-systems summary', () => {
     expect(formatLinuxSupportedSummary()).toBe(
-      'Ubuntu 24.04、Debian 13、Fedora 40 及更新版本，openSUSE Tumbleweed（KeyTao 4.0 起），Arch。'
+      'Ubuntu 24.04、Debian 13、Fedora 40 及更新版本，openSUSE Tumbleweed，Arch。'
     )
   })
 

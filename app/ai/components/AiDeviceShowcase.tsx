@@ -1,20 +1,27 @@
 'use client'
 
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useRef, useState, type ReactNode } from 'react'
 import {
   IconBolt,
   IconCheck,
+  IconClipboard,
   IconCloud,
   IconCopy,
+  IconCursorText,
   IconDeviceDesktop,
   IconDeviceMobile,
   IconKeyboard,
+  IconKeyboardHide,
   IconLanguage,
+  IconLayoutGrid,
+  IconLayoutSidebar,
+  IconMoodSmile,
   IconPencil,
   IconRotateClockwise,
   IconShieldCheck,
   IconSparkles,
   IconWifi,
+  IconX,
 } from '@tabler/icons-react'
 
 type PcScene = 'live' | 'panel' | 'predict'
@@ -134,7 +141,7 @@ const PC_TABS: { key: PcScene; label: string; badge: string }[] = [
 ]
 
 const MOBILE_TABS: { key: MobileScene; label: string; badge: string }[] = [
-  { key: 'cloud', label: '云条联想纠错', badge: '轻点上屏' },
+  { key: 'cloud', label: '联想与纠错', badge: '轻点上屏' },
   { key: 'live', label: '边打边译', badge: '输入即译' },
   { key: 'panel', label: '润色翻译面板', badge: '4风格·8语种' },
 ]
@@ -1032,41 +1039,43 @@ export function AiDeviceShowcase() {
                 </div>
               )}
 
-              {/* Mobile Scene 3: Floating Cloud Strip + Full QWERTY Keyboard */}
+              {/* Mobile Scene 3: suggestions inside the candidate row of the keyboard */}
               {mobileScene === 'cloud' && (
-                <>
-                  <div className="flex items-center gap-1.5 border-b border-primary/20 bg-content1/95 px-2.5 py-2">
-                    <KeytaoSparkleIcon className="h-3.5 w-3.5 shrink-0 text-primary" />
-                    {mobileCloudMode === 'correction' ? (
-                      <button
-                        type="button"
-                        onClick={() => setMobileCloudApplied(v => !v)}
-                        className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/12 px-2.5 py-0.5 text-[11px]"
-                      >
-                        <span className="text-danger line-through">吃反</span>
-                        <span className="text-default-400">→</span>
-                        <span className="font-semibold text-primary">吃饭</span>
-                      </button>
-                    ) : (
-                      <div className="flex items-center gap-1 overflow-x-auto">
-                        <button
-                          type="button"
-                          onClick={() => setMobileCloudApplied(v => !v)}
-                          className="shrink-0 rounded-full border border-primary/30 bg-primary/12 px-2 py-0.5 text-[11px] font-semibold text-primary"
-                        >
-                          郊外露营
-                        </button>
-                        <span className="shrink-0 rounded-full bg-content2 px-2 py-0.5 text-[11px] text-default-700">
-                          附近公园
-                        </span>
-                        <span className="shrink-0 rounded-full bg-content2 px-2 py-0.5 text-[11px] text-default-700">
-                          看电影
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                  <MobileQwertyKeyboard />
-                </>
+                <MobileQwertyKeyboard
+                  row={
+                    mobileCloudApplied ? undefined : (
+                      <>
+                        <KeytaoSparkleIcon className="h-3.5 w-3.5 shrink-0 text-primary" />
+                        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+                          {mobileCloudMode === 'correction' ? (
+                            <button
+                              type="button"
+                              onClick={() => setMobileCloudApplied(true)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary px-2 py-0.5 font-semibold text-primary-foreground"
+                            >
+                              <span className="font-normal line-through opacity-80">吃反</span>
+                              <span aria-hidden="true">→</span>
+                              <span>吃饭</span>
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setMobileCloudApplied(true)}
+                                className="shrink-0 rounded-md bg-primary px-2 py-0.5 font-semibold text-primary-foreground"
+                              >
+                                郊外露营
+                              </button>
+                              <span className="shrink-0 px-2 py-0.5">附近公园</span>
+                              <span className="shrink-0 px-2 py-0.5">看电影</span>
+                            </>
+                          )}
+                        </div>
+                        <IconX className="h-3.5 w-3.5 shrink-0 text-default-600" aria-hidden="true" />
+                      </>
+                    )
+                  }
+                />
               )}
             </div>
           </div>
@@ -1160,13 +1169,13 @@ export function AiDeviceShowcase() {
               <>
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary">
                   <IconCloud className="h-3.5 w-3.5" />
-                  悬浮云条联想与原地错字修复
+                  候选栏联想与原地错字修复
                 </div>
                 <h3 className="text-lg font-bold text-foreground">
                   不用手动退格，轻点一下自动补全或修错字
                 </h3>
                 <p className="text-sm leading-relaxed text-default-600">
-                  手机打字最容易误触同音错字。KeyTao 结合上下文自动捕捉错词，在键盘上方以红色删除线直观对比「原词 → 修正词」，轻点一次原地改好；正常输入停顿时也会推荐贴合语境的后续词句。
+                  手机打字最容易误触同音错字。KeyTao 结合上下文自动捕捉错词，在候选栏里用删除线对比「原词 → 修正词」，轻点一次原地改好；正常输入停顿时也会推荐贴合语境的后续词句。
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -1204,21 +1213,24 @@ export function AiDeviceShowcase() {
   )
 }
 
-function MobileQwertyKeyboard() {
+const TOOLBAR_ICONS = [IconCursorText, IconClipboard, IconMoodSmile, IconLayoutSidebar]
+
+/** `row` takes the place of the toolbar above the keys. */
+function MobileQwertyKeyboard({ row }: { row?: ReactNode }) {
   return (
     <div className="select-none space-y-1.5 px-1.5 pb-2.5 pt-2 text-[11px] font-medium text-foreground">
-      {/* Toolbar */}
-      <div className="flex items-center justify-between px-1.5 pb-0.5 text-[10px] text-default-500">
-        <div className="flex items-center gap-2.5">
-          <span className="font-bold text-primary">K</span>
-          <span>中</span>
-          <span className="inline-flex items-center gap-0.5 rounded bg-primary/14 px-1.5 py-0.5 font-semibold text-primary">
-            <IconSparkles className="h-2.5 w-2.5" />
-            AI
-          </span>
-          <span>剪贴板</span>
-        </div>
-        <span>符号</span>
+      <div className="flex h-6 items-center gap-1.5 px-1.5">
+        {row ?? (
+          <div className="flex flex-1 items-center justify-between text-default-700" aria-hidden="true">
+            <IconLayoutGrid className="h-4 w-4" />
+            <span className="text-xs font-semibold">中</span>
+            <IconSparkles className="h-4 w-4 text-primary" />
+            {TOOLBAR_ICONS.map((Icon, index) => (
+              <Icon key={index} className="h-4 w-4" />
+            ))}
+            <IconKeyboardHide className="h-4 w-4" />
+          </div>
+        )}
       </div>
 
       {/* Row 1 */}

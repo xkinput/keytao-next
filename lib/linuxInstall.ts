@@ -43,7 +43,7 @@ export const LINUX_SUPPORTED_SYSTEMS: readonly LinuxSupportedSystem[] = [
   },
   {
     id: 'opensuse',
-    name: 'openSUSE Tumbleweed（KeyTao 4.0 起）',
+    name: 'openSUSE Tumbleweed',
     packageFormat: 'rpm',
     installMethod: 'zypper install --allow-unsigned-rpm',
     includedInOneLinerSummary: true,
@@ -176,7 +176,7 @@ Manual package commands (if the user already downloaded a \`.deb\` or \`.rpm\`):
 
 \`\`\`bash
 ${LINUX_INSTALL_COMMANDS.manual}
-${LINUX_INSTALL_COMMANDS.manualOpenSuse}   # openSUSE, KeyTao 4.0+
+${LINUX_INSTALL_COMMANDS.manualOpenSuse}   # openSUSE
 \`\`\`
 
 ## Step 3: Check Installation & Diagnose Issues
