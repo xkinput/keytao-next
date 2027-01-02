@@ -9,12 +9,14 @@ import {
   IconKeyboard,
   IconMoon,
   IconPalette,
+  IconPlayerPlay,
   IconSparkles,
   IconSun,
   IconWand,
 } from '@tabler/icons-react'
 
-type MainTab = 'overview' | 'theme' | 'effects' | 'keyboard' | 'schemes' | 'ai'
+type MainTab = 'film' | 'overview' | 'theme' | 'effects' | 'keyboard' | 'schemes' | 'ai'
+type ShotTab = Exclude<MainTab, 'film' | 'overview'>
 type PreviewTheme = 'auto' | 'light' | 'dark'
 type ShotStage = 'desktop' | 'phone' | 'keyboard' | 'candidate'
 
@@ -46,6 +48,9 @@ interface AnimationShot {
 type ShowcaseShot = StillShot | AnimationShot
 
 const ASSET_BASE = '/images/keytao-app/4.0.0'
+const FILM_COVER_SRC = `${ASSET_BASE}/film-cover.webp`
+const FILM_VIDEO_SRC = 'https://dl.keytao.rea.ink/media/4.0.0/keytao-4.0.mp4'
+const FILM_CAPTION = '54 秒看完 4.0：13 套主题、按键特效、手写、语音、联想和在线市场。'
 
 function stillShot(
   name: string,
@@ -92,6 +97,7 @@ function animShot(
 }
 
 const MAIN_TABS: { key: MainTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { key: 'film', label: '视频', icon: IconPlayerPlay },
   { key: 'overview', label: '总览', icon: IconDeviceDesktop },
   { key: 'theme', label: '主题编辑', icon: IconPalette },
   { key: 'effects', label: '按键特效', icon: IconWand },
@@ -119,7 +125,7 @@ const OVERVIEW_PHONE = stillShot(
   'phone',
 )
 
-const TAB_SHOTS: Record<Exclude<MainTab, 'overview'>, readonly ShowcaseShot[]> = {
+const TAB_SHOTS: Record<ShotTab, readonly ShowcaseShot[]> = {
   theme: [
     animShot(
       'theme-editing',
@@ -355,10 +361,10 @@ function shotImageClass(shot: ShowcaseShot): string {
 }
 
 export function InstallShowcase() {
-  const [activeTab, setActiveTab] = useState<MainTab>('overview')
+  const [activeTab, setActiveTab] = useState<MainTab>('film')
   const [previewTheme, setPreviewTheme] = useState<PreviewTheme>('auto')
   const isSiteDark = useIsSiteDark()
-  const [subIndices, setSubIndices] = useState<Record<Exclude<MainTab, 'overview'>, number>>({
+  const [subIndices, setSubIndices] = useState<Record<ShotTab, number>>({
     theme: 0,
     effects: 0,
     keyboard: 0,
@@ -367,31 +373,52 @@ export function InstallShowcase() {
   })
 
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
-  const onTabKeyDown = useCallback((e: React.KeyboardEvent, idx: number) => {
-    let next: number | null = null
-    if (e.key === 'ArrowRight') next = (idx + 1) % MAIN_TABS.length
-    else if (e.key === 'ArrowLeft') next = (idx - 1 + MAIN_TABS.length) % MAIN_TABS.length
-    else if (e.key === 'Home') next = 0
-    else if (e.key === 'End') next = MAIN_TABS.length - 1
-    if (next !== null) {
-      e.preventDefault()
-      const key = MAIN_TABS[next].key
-      setActiveTab(key)
-      tabRefs.current[key]?.focus()
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+
+  const selectTab = useCallback((nextTab: MainTab) => {
+    if (nextTab !== 'film') {
+      videoRef.current?.pause()
     }
+    setActiveTab(nextTab)
   }, [])
 
-  const activeShots = activeTab === 'overview' ? null : TAB_SHOTS[activeTab]
-  const activeShotIndex = activeTab === 'overview' ? 0 : subIndices[activeTab]
+  useEffect(() => {
+    if (activeTab !== 'film') return
+    const video = videoRef.current
+    return () => {
+      video?.pause()
+    }
+  }, [activeTab])
+
+  const onTabKeyDown = useCallback(
+    (e: React.KeyboardEvent, idx: number) => {
+      let next: number | null = null
+      if (e.key === 'ArrowRight') next = (idx + 1) % MAIN_TABS.length
+      else if (e.key === 'ArrowLeft') next = (idx - 1 + MAIN_TABS.length) % MAIN_TABS.length
+      else if (e.key === 'Home') next = 0
+      else if (e.key === 'End') next = MAIN_TABS.length - 1
+      if (next !== null) {
+        e.preventDefault()
+        const key = MAIN_TABS[next].key
+        selectTab(key)
+        tabRefs.current[key]?.focus()
+      }
+    },
+    [selectTab],
+  )
+
+  const activeShots = activeTab === 'film' || activeTab === 'overview' ? null : TAB_SHOTS[activeTab]
+  const activeShotIndex = activeTab === 'film' || activeTab === 'overview' ? 0 : subIndices[activeTab]
   const currentShot = activeShots ? activeShots[activeShotIndex] : null
   const supportsThemeToggle = activeTab === 'overview' || currentShot?.kind === 'still'
 
-  const setCurrentSubIndex = (tab: Exclude<MainTab, 'overview'>, idx: number) => {
+  const setCurrentSubIndex = (tab: ShotTab, idx: number) => {
     setSubIndices(prev => (prev[tab] === idx ? prev : { ...prev, [tab]: idx }))
   }
 
   return (
     <div className="min-w-0 space-y-4">
+      <link rel="preload" as="image" href={FILM_COVER_SRC} fetchPriority="high" />
       {/* Single Unified Tabbed Showcase Card */}
       <section aria-label="KeyTao 界面预览" className="surface-panel overflow-hidden rounded-2xl">
           {/* Top Tab Bar + Optional Light/Dark Switch */}
@@ -415,7 +442,7 @@ export function InstallShowcase() {
                     aria-controls={`install-panel-${tab.key}`}
                     tabIndex={selected ? 0 : -1}
                     onKeyDown={e => onTabKeyDown(e, idx)}
-                    onClick={() => setActiveTab(tab.key)}
+                    onClick={() => selectTab(tab.key)}
                     className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary ${
                       selected
                         ? 'bg-primary/12 text-primary'
@@ -475,7 +502,26 @@ export function InstallShowcase() {
             aria-labelledby={`install-tab-${activeTab}`}
             className="space-y-3 p-4 sm:p-5"
           >
-            {activeTab === 'overview' ? (
+            {activeTab === 'film' ? (
+              <figure className="space-y-2.5">
+                <div className="flex aspect-video max-h-[420px] w-full items-center justify-center overflow-hidden rounded-xl border border-default-200/80 bg-content2/30 p-1.5 sm:p-2">
+                  <video
+                    ref={videoRef}
+                    controls
+                    playsInline
+                    preload="none"
+                    poster={FILM_COVER_SRC}
+                    aria-label="KeyTao 输入法 4.0 介绍视频"
+                    className="aspect-video h-full max-w-full rounded-lg object-contain"
+                  >
+                    <source src={FILM_VIDEO_SRC} type="video/mp4" />
+                  </video>
+                </div>
+                <figcaption className="text-xs leading-relaxed text-default-600">
+                  {FILM_CAPTION}
+                </figcaption>
+              </figure>
+            ) : activeTab === 'overview' ? (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,11fr)_minmax(0,4fr)] sm:gap-3">
                 <figure className="space-y-2">
                   <div className="flex aspect-[16/10] w-full items-center justify-center overflow-hidden rounded-xl border border-default-200/80 bg-content2/30 p-1.5 sm:p-2">
@@ -483,7 +529,6 @@ export function InstallShowcase() {
                       shot={OVERVIEW_DESKTOP}
                       previewTheme={previewTheme}
                       isSiteDark={isSiteDark}
-                      priority
                       className="h-full w-full rounded-lg object-contain"
                     />
                   </div>
@@ -498,7 +543,6 @@ export function InstallShowcase() {
                       shot={OVERVIEW_PHONE}
                       previewTheme={previewTheme}
                       isSiteDark={isSiteDark}
-                      priority
                       className="h-full w-full rounded-lg object-contain"
                     />
                   </div>

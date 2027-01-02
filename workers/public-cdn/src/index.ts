@@ -60,6 +60,9 @@ const MARKET_PREVIEW_PICTURE_PATTERN =
 const MARKET_KEY_PATTERN =
   /^market\/(?:(?:themes|keyboards)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json|schemes\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.zip|pictures\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-480)?\.(?:jpg|png))$/
 
+const MEDIA_KEY_PATTERN =
+  /^media\/[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\/[a-z0-9.-]+\.mp4$/
+
 const DEFAULT_STATS_INGEST_URL = 'https://keytao.rea.ink/api/stats/download'
 const APP_INSTALLER_KEY_PATTERN =
   /^releases\/app\/v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\/[^/]+\.(?:dmg|exe|deb|rpm|apk|ipa)$/i
@@ -173,7 +176,8 @@ export function normalizeObjectKey(pathname: string): string | null {
     !key.startsWith('schemes/') &&
     key !== MARKET_PREVIEW_INDEX_KEY &&
     !MARKET_PREVIEW_PICTURE_PATTERN.test(key) &&
-    !MARKET_KEY_PATTERN.test(key)
+    !MARKET_KEY_PATTERN.test(key) &&
+    !MEDIA_KEY_PATTERN.test(key)
   ) {
     return null
   }
@@ -186,6 +190,7 @@ export function inferContentType(key: string): string {
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
   if (lower.endsWith('.png')) return 'image/png'
   if (lower.endsWith('.webp')) return 'image/webp'
+  if (lower.endsWith('.mp4')) return 'video/mp4'
   if (lower.endsWith('.zip')) return 'application/zip'
   if (lower.endsWith('.dmg')) return 'application/x-apple-diskimage'
   if (lower.endsWith('.exe')) return 'application/vnd.microsoft.portable-executable'
@@ -258,14 +263,20 @@ function buildObjectHeaders(key: string, meta: R2ObjectMeta): Headers {
   const isPreviewIndex = key === MARKET_PREVIEW_INDEX_KEY
   const isPreviewPicture = MARKET_PREVIEW_PICTURE_PATTERN.test(key)
   const isMarket = key.startsWith('market/')
-  headers.set('Content-Type', isMarket ? inferContentType(key) : meta.httpMetadata?.contentType || inferContentType(key))
+  const isMedia = MEDIA_KEY_PATTERN.test(key)
+  headers.set(
+    'Content-Type',
+    isMarket || isMedia ? inferContentType(key) : meta.httpMetadata?.contentType || inferContentType(key)
+  )
   headers.set(
     'Cache-Control',
     isPreviewIndex
       ? MARKET_PREVIEW_INDEX_CACHE_CONTROL
       : isMarket
         ? MARKET_CACHE_CONTROL
-        : meta.httpMetadata?.cacheControl || (isManifest ? MANIFEST_CACHE_CONTROL : IMMUTABLE_CACHE_CONTROL)
+        : isMedia
+          ? IMMUTABLE_CACHE_CONTROL
+          : meta.httpMetadata?.cacheControl || (isManifest ? MANIFEST_CACHE_CONTROL : IMMUTABLE_CACHE_CONTROL)
   )
   headers.set('Accept-Ranges', 'bytes')
   if (meta.httpEtag) {
@@ -282,7 +293,7 @@ function buildObjectHeaders(key: string, meta: R2ObjectMeta): Headers {
   if (sha256) {
     headers.set('X-Checksum-Sha256', sha256)
   }
-  if (key.startsWith('market/pictures/') || isPreviewPicture) {
+  if (key.startsWith('market/pictures/') || isPreviewPicture || isMedia) {
     headers.set('Content-Disposition', 'inline')
   } else if (!isManifest && !isPreviewIndex && !key.toLowerCase().endsWith('.json')) {
     const basename = key.slice(key.lastIndexOf('/') + 1)
