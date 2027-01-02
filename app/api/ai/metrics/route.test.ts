@@ -101,4 +101,50 @@ describe('POST /api/ai/metrics', () => {
     expect(await res.json()).toEqual({ ok: true, recorded: false })
     expect(mockRecordAiMetricsDelta).not.toHaveBeenCalled()
   })
+
+  it('forwards valid X-KeyTao-Platform and X-KeyTao-Client-Version headers', async () => {
+    const res = await POST(makeRequest(
+      { wordCommits: 5, aiShownCount: 2, aiAcceptedCount: 1 },
+      {
+        'X-KeyTao-Platform': 'ios',
+        'X-KeyTao-Client-Version': '4.0.1-alpha.2',
+      },
+    ))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true, recorded: true })
+    expect(mockRecordAiMetricsDelta).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({ wordCommits: 5, aiShownCount: 2, aiAcceptedCount: 1 }),
+      { platform: 'ios', version: '4.0.1-alpha.2' },
+    )
+  })
+
+  it('never refuses requests on unknown platform or nonsense/overlong version headers', async () => {
+    const res1 = await POST(makeRequest(
+      { wordCommits: 4 },
+      {
+        'X-KeyTao-Platform': 'solaris',
+        'X-KeyTao-Client-Version': 'not-a-version; DROP TABLE',
+      },
+    ))
+    expect(res1.status).toBe(200)
+    expect(mockRecordAiMetricsDelta).toHaveBeenLastCalledWith(
+      7,
+      expect.objectContaining({ wordCommits: 4 }),
+    )
+
+    const res2 = await POST(makeRequest(
+      { wordCommits: 3 },
+      {
+        'X-KeyTao-Platform': 'macos',
+        'X-KeyTao-Client-Version': `4.0.0-${'a'.repeat(40)}`,
+      },
+    ))
+    expect(res2.status).toBe(200)
+    expect(mockRecordAiMetricsDelta).toHaveBeenLastCalledWith(
+      7,
+      expect.objectContaining({ wordCommits: 3 }),
+      { platform: 'macos', version: '' },
+    )
+  })
 })

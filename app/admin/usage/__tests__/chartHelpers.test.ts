@@ -72,4 +72,31 @@ describe('admin usage chart helpers', () => {
     expect(computeMonthlyAxisStep(8)).toBe(2)
     expect(computeMonthlyAxisStep(12)).toBe(3)
   })
+
+  it('parses and serializes optional platform query parameter with range and month', () => {
+    expect(parseUsageSelectionFromSearch('?range=7&platform=ios')).toEqual({
+      mode: 'days',
+      days: 7,
+      platform: 'ios',
+    })
+    expect(parseUsageSelectionFromSearch('?month=2027-01&platform=windows')).toEqual({
+      mode: 'month',
+      month: '2027-01',
+      platform: 'windows',
+    })
+    expect(parseUsageSelectionFromSearch('?platform=macos')).toEqual({
+      mode: 'days',
+      days: 7,
+      platform: 'macos',
+    })
+    expect(parseUsageSelectionFromSearch('?range=30&platform=unknown')).toEqual({
+      mode: 'days',
+      days: 30,
+    })
+
+    expect(buildUsageSearchQuery({ mode: 'days', days: 7, platform: 'ios' })).toBe('?range=7&platform=ios')
+    expect(buildUsageSearchQuery({ mode: 'month', month: '2027-01', platform: 'windows' })).toBe(
+      '?month=2027-01&platform=windows',
+    )
+  })
 })

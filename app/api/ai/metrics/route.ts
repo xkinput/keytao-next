@@ -3,6 +3,8 @@ import { readLimitedJson, RequestBodyTooLargeError } from '@/lib/limitedJsonBody
 import {
   isNonZeroDelta,
   parseAiMetricsDelta,
+  parseClientPlatformHeader,
+  parseClientVersionHeader,
   recordAiMetricsDelta,
 } from '@/lib/services/aiAdoptionMetrics'
 import { consumeRateLimit } from '@/lib/sharedRateLimit'
@@ -79,8 +81,15 @@ export async function POST(request: Request) {
     return respond({ error: '上报过于频繁，请稍后重试' }, 429, Math.max(1, Math.ceil(rate.retryAfterMs / 1000)))
   }
 
+  const platform = parseClientPlatformHeader(request.headers.get('x-keytao-platform'))
+  const version = parseClientVersionHeader(request.headers.get('x-keytao-client-version'))
+
   try {
-    await recordAiMetricsDelta(session.id, delta)
+    if (platform === 'unknown' && version === '') {
+      await recordAiMetricsDelta(session.id, delta)
+    } else {
+      await recordAiMetricsDelta(session.id, delta, { platform, version })
+    }
     return respond({ ok: true, recorded: true })
   } catch (error) {
     console.error('[ai/metrics] recordAiMetricsDelta failed:', error instanceof Error ? error.message : String(error))

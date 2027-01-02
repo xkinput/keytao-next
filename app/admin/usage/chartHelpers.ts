@@ -1,11 +1,13 @@
+import type { AppPlatformId } from '@/lib/appReleases'
 import type { ComparisonTarget, UsageRangeDays } from '@/lib/services/usageStats'
 
 const SHANGHAI_OFFSET_MS = 8 * 3_600_000
 const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/
+const ALLOWED_PLATFORMS = new Set<AppPlatformId>(['macos', 'windows', 'linux', 'android', 'ios'])
 
 export type UsageSelection =
-  | { mode: 'days'; days: UsageRangeDays }
-  | { mode: 'month'; month: string }
+  | { mode: 'days'; days: UsageRangeDays; platform?: AppPlatformId }
+  | { mode: 'month'; month: string; platform?: AppPlatformId }
 
 export function computeVerticalAxisStep(barCount: number): number {
   if (barCount <= 7) return 1
@@ -74,20 +76,26 @@ export function formatPrevComparison(
 
 export function parseUsageSelectionFromSearch(search: string): UsageSelection {
   const params = new URLSearchParams(search)
+  const rawPlatform = params.get('platform')
+  const platform = rawPlatform && ALLOWED_PLATFORMS.has(rawPlatform as AppPlatformId)
+    ? (rawPlatform as AppPlatformId)
+    : undefined
   const rawMonth = params.get('month')
   if (rawMonth && MONTH_KEY_RE.test(rawMonth)) {
-    return { mode: 'month', month: rawMonth }
+    return platform ? { mode: 'month', month: rawMonth, platform } : { mode: 'month', month: rawMonth }
   }
   const rawRange = params.get('range')
   if (rawRange === '7' || rawRange === '30' || rawRange === '90') {
-    return { mode: 'days', days: Number(rawRange) as UsageRangeDays }
+    const days = Number(rawRange) as UsageRangeDays
+    return platform ? { mode: 'days', days, platform } : { mode: 'days', days }
   }
-  return { mode: 'days', days: 7 }
+  return platform ? { mode: 'days', days: 7, platform } : { mode: 'days', days: 7 }
 }
 
 export function buildUsageSearchQuery(selection: UsageSelection): string {
+  const platformPart = selection.platform ? `&platform=${encodeURIComponent(selection.platform)}` : ''
   if (selection.mode === 'month') {
-    return `?month=${encodeURIComponent(selection.month)}`
+    return `?month=${encodeURIComponent(selection.month)}${platformPart}`
   }
-  return `?range=${selection.days}`
+  return `?range=${selection.days}${platformPart}`
 }

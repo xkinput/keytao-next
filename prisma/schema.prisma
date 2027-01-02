@@ -149,6 +149,7 @@ model User {
   sponsors             Sponsor[]
   aiSubscription UserSubscription?
   aiUsage AiUsageDaily[]
+  aiUsageClients AiUsageClientDaily[]
   paymentOrders PaymentOrder[]
   redeemedCodes RedemptionCode[]
   marketItems MarketItem[] @relation("UserMarketItems")
@@ -357,6 +358,21 @@ model AiUsageDaily {
 
   @@unique([userId, dateKey])
   @@index([dateKey])
+}
+
+model AiUsageClientDaily {
+  userId          Int
+  user            User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dateKey         String
+  platform        String // macos | windows | linux | android | ios | unknown
+  version         String // "4.0.0", "" when the App sent none or nonsense
+  wordCommits     Int    @default(0)
+  aiShownCount    Int    @default(0)
+  aiAcceptedCount Int    @default(0)
+
+  @@id([userId, dateKey, platform, version])
+  @@index([dateKey])
+  @@map("ai_usage_client_daily")
 }
 
 // Permission model

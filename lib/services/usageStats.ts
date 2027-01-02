@@ -9,14 +9,20 @@ import {
 } from '@/lib/appReleases'
 import { aiCalendar } from './aiEntitlement'
 import { DAY_MS } from './aiQuota'
-import { buildUsageFindings, formatMonthDayZh, type UsageFinding } from './usageFindings'
+import type { AiClientPlatform } from './aiAdoptionMetrics'
+import {
+  buildUsageFindings,
+  formatMonthDayZh,
+  type PlatformFindingInput,
+  type UsageFinding,
+} from './usageFindings'
 
 export const WORD_COMMITS_START_DATE = '2026-12-23'
 export const OTHER_ROUTE_NAME = '其他'
 export const APP_GITHUB_REPO = 'xkinput/keytao-app'
 export const MAX_DAILY_VISITORS_PER_DAY = 50_000
 export const ADMIN_USAGE_CACHE_TTL_MS = 55 * 1000
-export const ADMIN_USAGE_CACHE_MAX_ENTRIES = 8
+export const ADMIN_USAGE_CACHE_MAX_ENTRIES = 24
 export const GITHUB_REFRESH_INTERVAL_MS = 60 * 60 * 1000
 export const CDN_DOWNLOADS_REFRESH_INTERVAL_MS = 5 * 60 * 1000
 const CDN_DOWNLOAD_COUNTS_URL = 'https://dl.keytao.rea.ink/stats/downloads'
@@ -92,15 +98,28 @@ export const ROUTE_LABELS: Record<string, string> = {
   [OTHER_ROUTE_NAME]: OTHER_ROUTE_NAME,
 }
 
-export const PLATFORM_LABELS: Record<AppPlatformId, string> = {
+export const CLIENT_PLATFORM_LABELS: Record<AiClientPlatform, string> = {
+  macos: 'macOS',
+  windows: 'Windows',
   linux: 'Linux',
   android: 'Android',
-  windows: 'Windows',
-  macos: 'macOS',
-  ios: 'iOS',
+  ios: 'iPhone',
+  unknown: '旧版本',
 }
 
+export const USAGE_PLATFORM_ORDER: readonly AppPlatformId[] = [
+  'macos',
+  'windows',
+  'linux',
+  'android',
+  'ios',
+]
+
 const ALL_PLATFORMS: readonly AppPlatformId[] = ['linux', 'android', 'windows', 'macos', 'ios']
+
+export function isValidUsagePlatform(raw: string): raw is AppPlatformId {
+  return ALL_PLATFORMS.includes(raw as AppPlatformId)
+}
 
 // Matches obvious crawlers, link-preview fetchers, headless drivers, and CLI HTTP libraries.
 const BOT_UA_PATTERN =
@@ -875,9 +894,28 @@ export interface MonthlyUsageDatum {
   pageViews: number | null
 }
 
+export interface PlatformUsageRow {
+  platform: AiClientPlatform
+  label: string
+  activeUsers: number
+  personDays: number
+  wordCommits: number
+  wordsPerPersonDay: number
+  aiShownCount: number
+  aiAcceptedCount: number
+  aiAdoptionPct: number | null
+}
+
+export interface VersionUsageRow {
+  version: string
+  label: string
+  activeUsers: number
+}
+
 export interface AdminUsageResponse {
   days: UsageRangeDays | null
   month: string | null
+  platform: AppPlatformId | null
   generatedAt: string
   todayDateKey: string
   rangeStartKey: string
@@ -888,14 +926,17 @@ export interface AdminUsageResponse {
     last: string
   }
   kpis: {
+    hasUsageData: boolean
     activeUsers: number
+    wordCommits: number
     totalUsers: number
     activeUserSharePct: number
     prevActiveUsers: number | null
     usageCountingSince: string | null
     paidUsers: number
-    paidSharePct: number
+    paidSharePct: number | null
     trialUsers: number
+    hasDownloadsData: boolean
     downloadsTotal: number
     cdnDownloads: number
     githubDownloadsDelta: number | null
@@ -910,10 +951,13 @@ export interface AdminUsageResponse {
   monthly: MonthlyUsageDatum[] | null
   users: {
     countingSince: string | null
+    clientCountingSince: string | null
     dailyActive: Array<{ dateKey: string; label: string; count: number }>
     dailyWords: Array<{ dateKey: string; label: string; count: number }>
     funnel: Array<{ key: string; label: string; count: number; pct: number }>
     activeDaysBuckets: Array<{ label: string; count: number }>
+    byPlatform: PlatformUsageRow[]
+    byVersion: VersionUsageRow[]
   }
   downloads: {
     githubSnapshotDateKey: string | null
@@ -1030,6 +1074,7 @@ function setAdminUsageCacheEntry(cacheKey: string, entry: CachedAdminUsage, nowM
 export async function getAdminUsageStats(options: {
   days?: UsageRangeDays
   month?: string
+  platform?: AppPlatformId | null
   now?: Date
   fetchImpl?: typeof fetch
   skipExternalSync?: boolean
@@ -1037,11 +1082,20 @@ export async function getAdminUsageStats(options: {
   if (options.days !== undefined && options.month !== undefined) {
     throw new InvalidUsageRangeError('不能同时指定天数和月份')
   }
+  if (
+    options.platform !== undefined
+    && options.platform !== null
+    && !isValidUsagePlatform(options.platform)
+  ) {
+    throw new InvalidUsageRangeError('无效的系统参数')
+  }
 
+  const platform: AppPlatformId | null = options.platform ?? null
   const now = options.now ?? new Date()
   const nowMs = now.getTime()
   const { dateKey: todayKey, monthKey: currentMonthKey } = aiCalendar(now)
 
+  const platformKeySuffix = platform ? `:platform=${platform}` : ''
   let period: UsagePeriod
   let cacheKey: string
   if (options.month !== undefined) {
@@ -1052,11 +1106,11 @@ export async function getAdminUsageStats(options: {
       throw new InvalidUsageRangeError('不能查询未来月份')
     }
     period = buildUsagePeriod({ month: options.month }, todayKey)
-    cacheKey = `month:${options.month}`
+    cacheKey = `month:${options.month}${platformKeySuffix}`
   } else {
     const days = options.days ?? 7
     period = buildUsagePeriod({ days }, todayKey)
-    cacheKey = `days:${days}`
+    cacheKey = `days:${days}${platformKeySuffix}`
   }
 
   pruneAdminUsageCache(todayKey, nowMs)
@@ -1079,6 +1133,7 @@ export async function getAdminUsageStats(options: {
   const epoch = runtimeStateEpoch
   const promise = computeAdminUsageStats({
     period,
+    platform,
     now,
     todayKey,
     fetchImpl: options.fetchImpl,
@@ -1109,14 +1164,35 @@ export async function getAdminUsageStats(options: {
   return promise
 }
 
+function resolveLatestStableVersion(
+  releaseCatalog: Awaited<ReturnType<typeof fetchAppReleasesCatalog>> | null,
+  candidateVersions: Iterable<string>,
+): string | null {
+  const catalogStable = releaseCatalog?.summary.stable?.version
+  if (catalogStable) {
+    const parsed = parseFlutterTag(`v${catalogStable}`)
+    if (parsed && !parsed.prerelease) return parsed.version
+  }
+  let best: { version: string; parsed: NonNullable<ReturnType<typeof parseFlutterTag>> } | null = null
+  for (const version of candidateVersions) {
+    const parsed = parseFlutterTag(`v${version}`)
+    if (!parsed || parsed.prerelease) continue
+    if (!best || compareSemver(parsed.semver, best.parsed.semver) > 0) {
+      best = { version: parsed.version, parsed }
+    }
+  }
+  return best?.version ?? null
+}
+
 async function computeAdminUsageStats(options: {
   period: UsagePeriod
+  platform: AppPlatformId | null
   now: Date
   todayKey: string
   fetchImpl?: typeof fetch
   skipExternalSync?: boolean
 }): Promise<AdminUsageResponse> {
-  const { period, now, todayKey } = options
+  const { period, platform, now, todayKey } = options
   const { startKey, endKey, prevStartKey, prevEndKey } = period
   const currentMonthKey = todayKey.slice(0, 7)
   const last7StartKey = shiftDateKey(todayKey, -6)
@@ -1158,7 +1234,7 @@ async function computeAdminUsageStats(options: {
   }
 
   // Probe earliest recorded dates up front so month bounds can be validated before heavy queries.
-  const [earliestBeforeStartRow, earliestMetricsByKind] = await Promise.all([
+  const [earliestBeforeStartRow, earliestMetricsByKind, earliestClientRows] = await Promise.all([
     prisma.aiUsageDaily.aggregate({
       where: { dateKey: { lt: WORD_COMMITS_START_DATE }, wordCommits: { gt: 0 } },
       _min: { dateKey: true },
@@ -1167,6 +1243,12 @@ async function computeAdminUsageStats(options: {
       by: ['kind'],
       _min: { dateKey: true },
     }),
+    prisma.$queryRaw<{ platform: string; minDate: string | null }[]>`
+      SELECT "platform", MIN("dateKey") AS "minDate"
+      FROM "ai_usage_client_daily"
+      WHERE "wordCommits" > 0
+      GROUP BY "platform"
+    `,
   ])
 
   const earliestByKind = new Map<string, string>()
@@ -1174,9 +1256,19 @@ async function computeAdminUsageStats(options: {
     if (row._min.dateKey) earliestByKind.set(row.kind, row._min.dateKey)
   }
 
+  const earliestClientByPlatform = new Map<string, string>()
+  let earliestAnyClientDate: string | null = null
+  for (const row of earliestClientRows ?? []) {
+    if (typeof row?.platform === 'string' && typeof row?.minDate === 'string' && row.minDate) {
+      earliestClientByPlatform.set(row.platform, row.minDate)
+      earliestAnyClientDate = minDateKey(earliestAnyClientDate, row.minDate)
+    }
+  }
+
   const usageCountingStart = earliestBeforeStartRow._min.dateKey ?? WORD_COMMITS_START_DATE
   const earliestAnyDay = [
     usageCountingStart,
+    earliestAnyClientDate,
     earliestByKind.get('page') ?? null,
     earliestByKind.get('visitors') ?? null,
     earliestByKind.get('download') ?? null,
@@ -1187,6 +1279,19 @@ async function computeAdminUsageStats(options: {
 
   if (period.month && period.month < firstMonth) {
     throw new InvalidUsageRangeError('所选月份早于最早统计月份')
+  }
+
+  if (platform !== null) {
+    return computeFilteredAdminUsageStats({
+      platform,
+      period,
+      now,
+      todayKey,
+      firstMonth,
+      platformUsageStart: earliestClientByPlatform.get(platform) ?? null,
+      shouldSyncExternal,
+      fetchImpl: options.fetchImpl,
+    })
   }
 
   const usageCountingSinceNote = startKey < usageCountingStart ? usageCountingStart : null
@@ -1204,6 +1309,11 @@ async function computeAdminUsageStats(options: {
     : []
   const monthlyWindowStartDateKey = `${monthlyStartMonth}-01`
   const monthlyUsageStartDateKey = maxDateKey(monthlyWindowStartDateKey, usageCountingStart)!
+
+  const anyPlatformHasFullPrev = USAGE_PLATFORM_ORDER.some(p => {
+    const start = earliestClientByPlatform.get(p)
+    return start !== undefined && start <= prevStartKey
+  })
 
   const [
     totalUsers,
@@ -1226,6 +1336,10 @@ async function computeAdminUsageStats(options: {
     releaseCatalog,
     monthlyUsageRows,
     monthlyMetricRows,
+    platformStatsRows,
+    prevPlatformUsersRows,
+    crossDeviceRows,
+    versionUsersRows,
   ] = await Promise.all([
     prisma.user.count(),
     prisma.$queryRaw<{ count: number }[]>`
@@ -1433,6 +1547,84 @@ async function computeAdminUsageStats(options: {
           SELECT "bucket", "kind", "name", "count" FROM gh_snaps
         `
       : Promise.resolve(null),
+    earliestAnyClientDate !== null && startKey <= endKey
+      ? prisma.$queryRaw<{
+          platform: string
+          activeUsers: number
+          personDays: number
+          wordCommits: number
+          aiShownCount: number
+          aiAcceptedCount: number
+        }[]>`
+          WITH daily AS (
+            SELECT
+              "platform",
+              "userId",
+              "dateKey",
+              SUM("wordCommits")::int AS "wordCommits",
+              SUM("aiShownCount")::int AS "aiShownCount",
+              SUM("aiAcceptedCount")::int AS "aiAcceptedCount"
+            FROM "ai_usage_client_daily"
+            WHERE "dateKey" >= ${startKey}
+              AND "dateKey" <= ${endKey}
+            GROUP BY "platform", "userId", "dateKey"
+          )
+          SELECT
+            "platform",
+            COUNT(DISTINCT "userId") FILTER (WHERE "wordCommits" > 0)::int AS "activeUsers",
+            COUNT(*) FILTER (WHERE "wordCommits" > 0)::int AS "personDays",
+            COALESCE(SUM("wordCommits"), 0)::int AS "wordCommits",
+            COALESCE(SUM("aiShownCount"), 0)::int AS "aiShownCount",
+            COALESCE(SUM("aiAcceptedCount"), 0)::int AS "aiAcceptedCount"
+          FROM daily
+          GROUP BY "platform"
+        `
+      : Promise.resolve([]),
+    anyPlatformHasFullPrev
+      ? prisma.$queryRaw<{ platform: string; activeUsers: number }[]>`
+          SELECT
+            "platform",
+            COUNT(DISTINCT "userId")::int AS "activeUsers"
+          FROM "ai_usage_client_daily"
+          WHERE "dateKey" >= ${prevStartKey}
+            AND "dateKey" <= ${prevEndKey}
+            AND "wordCommits" > 0
+            AND "platform" <> 'unknown'
+          GROUP BY "platform"
+        `
+      : Promise.resolve([]),
+    earliestAnyClientDate !== null && startKey <= endKey
+      ? prisma.$queryRaw<{ knownPlatformUsers: number; bothUsers: number }[]>`
+          SELECT
+            COUNT(*)::int AS "knownPlatformUsers",
+            COUNT(*) FILTER (WHERE has_phone AND has_computer)::int AS "bothUsers"
+          FROM (
+            SELECT
+              "userId",
+              BOOL_OR("platform" IN ('android', 'ios')) AS has_phone,
+              BOOL_OR("platform" IN ('macos', 'windows', 'linux')) AS has_computer
+            FROM "ai_usage_client_daily"
+            WHERE "dateKey" >= ${startKey}
+              AND "dateKey" <= ${endKey}
+              AND "wordCommits" > 0
+              AND "platform" <> 'unknown'
+            GROUP BY "userId"
+          ) sub
+        `
+      : Promise.resolve([]),
+    earliestAnyClientDate !== null && startKey <= endKey
+      ? prisma.$queryRaw<{ version: string; userIds: number[] }[]>`
+          SELECT
+            "version",
+            ARRAY_AGG(DISTINCT "userId")::int[] AS "userIds"
+          FROM "ai_usage_client_daily"
+          WHERE "dateKey" >= ${startKey}
+            AND "dateKey" <= ${endKey}
+            AND "wordCommits" > 0
+            AND "version" <> ''
+          GROUP BY "version"
+        `
+      : Promise.resolve([]),
   ])
 
   // Active users & distribution
@@ -1541,7 +1733,7 @@ async function computeAdminUsageStats(options: {
   const githubByPlatform = ALL_PLATFORMS
     .map(platform => ({
       platform,
-      label: PLATFORM_LABELS[platform],
+      label: CLIENT_PLATFORM_LABELS[platform],
       count: githubByPlatformMap.get(platform) ?? 0,
     }))
     .sort((a, b) => b.count - a.count)
@@ -1814,6 +2006,156 @@ async function computeAdminUsageStats(options: {
     && earliestCdnDate !== null
     && pagePartialStart === cdnPartialStart
 
+  // Build platform & version breakdown (unfiltered)
+  const prevPlatformUsersMap = new Map<string, number>()
+  for (const row of prevPlatformUsersRows ?? []) {
+    if (typeof row?.platform === 'string' && typeof row?.activeUsers === 'number') {
+      prevPlatformUsersMap.set(row.platform, row.activeUsers)
+    }
+  }
+
+  const rawByPlatform: PlatformUsageRow[] = []
+  for (const row of platformStatsRows ?? []) {
+    if (typeof row?.platform !== 'string' || typeof row?.activeUsers !== 'number') continue
+    if (row.activeUsers <= 0) continue
+    const pid: AiClientPlatform = isValidUsagePlatform(row.platform) ? row.platform : 'unknown'
+    const personDays = Math.max(0, Number(row.personDays ?? 0))
+    const wordCommits = Math.max(0, Number(row.wordCommits ?? 0))
+    const aiShownCount = Math.max(0, Number(row.aiShownCount ?? 0))
+    const aiAcceptedCount = Math.max(0, Number(row.aiAcceptedCount ?? 0))
+    rawByPlatform.push({
+      platform: pid,
+      label: CLIENT_PLATFORM_LABELS[pid],
+      activeUsers: row.activeUsers,
+      personDays,
+      wordCommits,
+      wordsPerPersonDay: personDays > 0 ? Math.round(wordCommits / personDays) : 0,
+      aiShownCount,
+      aiAcceptedCount,
+      aiAdoptionPct: aiShownCount >= 20
+        ? Math.round(Math.min(1, Math.max(0, aiAcceptedCount / aiShownCount)) * 100)
+        : null,
+    })
+  }
+  const knownPlatformRows = rawByPlatform
+    .filter(r => r.platform !== 'unknown')
+    .sort((a, b) => (
+      b.activeUsers - a.activeUsers
+      || b.wordCommits - a.wordCommits
+      || USAGE_PLATFORM_ORDER.indexOf(a.platform as AppPlatformId)
+         - USAGE_PLATFORM_ORDER.indexOf(b.platform as AppPlatformId)
+    ))
+  const unknownPlatformRow = rawByPlatform.find(r => r.platform === 'unknown')
+  const byPlatform: PlatformUsageRow[] = unknownPlatformRow
+    ? [...knownPlatformRows, unknownPlatformRow]
+    : knownPlatformRows
+
+  // Build version bars (newest version first, at most 8, tail grouped as 更早 with deduplicated users)
+  const validVersionEntries = (versionUsersRows ?? [])
+    .filter(row => typeof row?.version === 'string' && row.version.length > 0 && Array.isArray(row.userIds))
+    .map(row => ({
+      version: row.version,
+      parsed: parseFlutterTag(`v${row.version}`),
+      userIds: row.userIds,
+    }))
+    .sort((a, b) => {
+      if (a.parsed && b.parsed) return compareSemver(b.parsed.semver, a.parsed.semver)
+      if (a.parsed) return -1
+      if (b.parsed) return 1
+      return b.version.localeCompare(a.version)
+    })
+
+  const byVersion: VersionUsageRow[] = []
+  if (validVersionEntries.length <= 8) {
+    for (const entry of validVersionEntries) {
+      byVersion.push({
+        version: entry.version,
+        label: entry.version,
+        activeUsers: entry.userIds.length,
+      })
+    }
+  } else {
+    for (const entry of validVersionEntries.slice(0, 7)) {
+      byVersion.push({
+        version: entry.version,
+        label: entry.version,
+        activeUsers: entry.userIds.length,
+      })
+    }
+    const olderUserIds = new Set<number>()
+    for (const entry of validVersionEntries.slice(7)) {
+      for (const uid of entry.userIds) olderUserIds.add(uid)
+    }
+    if (olderUserIds.size > 0) {
+      byVersion.push({
+        version: '__older__',
+        label: '更早',
+        activeUsers: olderUserIds.size,
+      })
+    }
+  }
+
+  // Version freshness: users whose highest reported version in range is older than the newest stable version
+  const latestStableVersion = resolveLatestStableVersion(
+    releaseCatalog,
+    [...allVersions, ...validVersionEntries.map(e => e.version)],
+  )
+  const latestStableParsed = latestStableVersion ? parseFlutterTag(`v${latestStableVersion}`) : null
+  let versionFreshness: { latestStableVersion: string; versionedUsers: number; outdatedUsers: number } | null = null
+  if (latestStableVersion && latestStableParsed && validVersionEntries.length > 0) {
+    const maxVersionByUser = new Map<number, NonNullable<ReturnType<typeof parseFlutterTag>>>()
+    for (const entry of validVersionEntries) {
+      if (!entry.parsed) continue
+      for (const uid of entry.userIds) {
+        const existing = maxVersionByUser.get(uid)
+        if (!existing || compareSemver(entry.parsed.semver, existing.semver) > 0) {
+          maxVersionByUser.set(uid, entry.parsed)
+        }
+      }
+    }
+    let outdatedUsers = 0
+    for (const userParsed of maxVersionByUser.values()) {
+      if (compareSemver(userParsed.semver, latestStableParsed.semver) < 0) {
+        outdatedUsers += 1
+      }
+    }
+    versionFreshness = {
+      latestStableVersion,
+      versionedUsers: maxVersionByUser.size,
+      outdatedUsers,
+    }
+  }
+
+  const knownPlatformUsers = typeof crossDeviceRows[0]?.knownPlatformUsers === 'number'
+    ? crossDeviceRows[0].knownPlatformUsers
+    : 0
+  const bothUsers = typeof crossDeviceRows[0]?.bothUsers === 'number'
+    ? crossDeviceRows[0].bothUsers
+    : 0
+
+  const platformFindingInputs: PlatformFindingInput[] = USAGE_PLATFORM_ORDER.flatMap(pid => {
+    const start = earliestClientByPlatform.get(pid)
+    const current = knownPlatformRows.find(r => r.platform === pid)
+    const hasFullPrev = start !== undefined && start <= prevStartKey
+    const prevCount = hasFullPrev ? (prevPlatformUsersMap.get(pid) ?? 0) : null
+    if (!current && prevCount === null) return []
+    return [{
+      platform: pid,
+      label: CLIENT_PLATFORM_LABELS[pid],
+      activeUsers: current?.activeUsers ?? 0,
+      personDays: current?.personDays ?? 0,
+      wordCommits: current?.wordCommits ?? 0,
+      prevActiveUsers: prevCount,
+      aiShownCount: current?.aiShownCount ?? 0,
+      aiAcceptedCount: current?.aiAcceptedCount ?? 0,
+    }]
+  })
+
+  const clientCountingSince = earliestAnyClientDate && earliestAnyClientDate > startKey
+    ? earliestAnyClientDate
+    : null
+  const totalWordCommitsInRange = dailyWords.reduce((sum, d) => sum + d.count, 0)
+
   const findings = buildUsageFindings({
     days: period.days ?? undefined,
     period: {
@@ -1837,11 +2179,15 @@ async function computeAdminUsageStats(options: {
     installConversionComparable,
     totalPageViews,
     topNamedPage: topNamed,
+    crossDevice: { knownPlatformUsers, bothUsers },
+    platformStats: platformFindingInputs,
+    versionFreshness,
   })
 
   return {
     days: period.days,
     month: period.month,
+    platform: null,
     generatedAt: now.toISOString(),
     todayDateKey: todayKey,
     rangeStartKey: startKey,
@@ -1852,7 +2198,9 @@ async function computeAdminUsageStats(options: {
       last: currentMonthKey,
     },
     kpis: {
+      hasUsageData: true,
       activeUsers: activeUsersInRange,
+      wordCommits: totalWordCommitsInRange,
       totalUsers,
       activeUserSharePct: pctOfTotal(activeUsersInRange),
       prevActiveUsers,
@@ -1860,6 +2208,7 @@ async function computeAdminUsageStats(options: {
       paidUsers,
       paidSharePct: pctOfTotal(paidUsers),
       trialUsers: totalTrialUsers,
+      hasDownloadsData: true,
       downloadsTotal: cdnDownloads + (githubDownloadsDelta ?? 0),
       cdnDownloads,
       githubDownloadsDelta,
@@ -1874,10 +2223,13 @@ async function computeAdminUsageStats(options: {
     monthly,
     users: {
       countingSince: usageCountingSinceNote,
+      clientCountingSince,
       dailyActive,
       dailyWords,
       funnel,
       activeDaysBuckets: buildActiveDaysBuckets(period.days, rangeDistMap),
+      byPlatform,
+      byVersion,
     },
     downloads: {
       githubSnapshotDateKey: latestGithubDate,
@@ -1890,6 +2242,629 @@ async function computeAdminUsageStats(options: {
       countingSince: viewsCountingSince,
       dailyViews,
       pages,
+    },
+  }
+}
+
+async function computeFilteredAdminUsageStats(options: {
+  platform: AppPlatformId
+  period: UsagePeriod
+  now: Date
+  todayKey: string
+  firstMonth: string
+  platformUsageStart: string | null
+  shouldSyncExternal: boolean
+  fetchImpl?: typeof fetch
+}): Promise<AdminUsageResponse> {
+  const { platform, period, now, todayKey, firstMonth, platformUsageStart, shouldSyncExternal } = options
+  const { startKey, endKey, prevStartKey, prevEndKey } = period
+  const currentMonthKey = todayKey.slice(0, 7)
+  const last7StartKey = shiftDateKey(todayKey, -6)
+  const yesterdayKey = shiftDateKey(todayKey, -1)
+  const priorWordsStartKey = shiftDateKey(todayKey, -7)
+
+  const hasUsageData = platformUsageStart !== null && platformUsageStart <= endKey
+  const usageCountingSinceNote = hasUsageData && startKey < platformUsageStart ? platformUsageStart : null
+  const hasFullPrevUsage = platformUsageStart !== null && platformUsageStart <= prevStartKey
+  const effectiveRangeStart = platformUsageStart ? maxDateKey(startKey, platformUsageStart)! : startKey
+  const effectiveLast7Start = platformUsageStart ? maxDateKey(last7StartKey, platformUsageStart)! : last7StartKey
+  const effectiveDailyStart = platformUsageStart
+    ? (period.isRunning
+        ? maxDateKey(minDateKey(startKey, priorWordsStartKey)!, platformUsageStart)!
+        : effectiveRangeStart)
+    : startKey
+
+  const twelveMonthsAgo = shiftMonthKey(currentMonthKey, -11)
+  const monthlyStartMonth = firstMonth > twelveMonthsAgo ? firstMonth : twelveMonthsAgo
+  const monthlyWindowMonths = period.kind === 'month'
+    ? buildMonthRange(monthlyStartMonth, currentMonthKey)
+    : []
+  const monthlyWindowStartDateKey = `${monthlyStartMonth}-01`
+  const monthlyUsageStartDateKey = platformUsageStart
+    ? maxDateKey(monthlyWindowStartDateKey, platformUsageStart)!
+    : null
+
+  const cdnNeedle = `|${platform}|`
+  const githubSuffix = `|${platform}`
+  const cdnLike = `%${cdnNeedle}%`
+  const githubLike = `%${githubSuffix}`
+
+  const [
+    earliestPlatformMetrics,
+    activeDaysInRangeRows,
+    activeDays7dRows,
+    dailyUsageRows,
+    prevActiveUsersResult,
+    paidPlatformUsersResult,
+    downloadRowsInRange,
+    prevDownloadsAgg,
+    latestGithubDateRow,
+    baselineGithubDateRow,
+    prevEndGithubDateRow,
+    prevBaselineGithubDateRow,
+    releaseCatalog,
+    monthlyUsageRows,
+    monthlyMetricRows,
+  ] = await Promise.all([
+    prisma.$queryRaw<{ kind: string; minDate: string | null }[]>`
+      SELECT "kind", MIN("dateKey") AS "minDate"
+      FROM "daily_metrics"
+      WHERE ("kind" = 'download' AND "name" LIKE ${cdnLike})
+         OR ("kind" = 'github' AND "name" LIKE ${githubLike})
+      GROUP BY "kind"
+    `,
+    hasUsageData && effectiveRangeStart <= endKey
+      ? prisma.$queryRaw<{ activeDays: number; userCount: number }[]>`
+          SELECT active_days::int AS "activeDays", COUNT(*)::int AS "userCount"
+          FROM (
+            SELECT "userId", COUNT(DISTINCT "dateKey") AS active_days
+            FROM "ai_usage_client_daily"
+            WHERE "platform" = ${platform}
+              AND "dateKey" >= ${effectiveRangeStart}
+              AND "dateKey" <= ${endKey}
+              AND "wordCommits" > 0
+            GROUP BY "userId"
+          ) sub
+          GROUP BY active_days
+          ORDER BY active_days
+        `
+      : Promise.resolve([]),
+    !hasUsageData || !period.isRunning || period.days === 7
+      ? Promise.resolve(null)
+      : prisma.$queryRaw<{ activeDays: number; userCount: number }[]>`
+          SELECT active_days::int AS "activeDays", COUNT(*)::int AS "userCount"
+          FROM (
+            SELECT "userId", COUNT(DISTINCT "dateKey") AS active_days
+            FROM "ai_usage_client_daily"
+            WHERE "platform" = ${platform}
+              AND "dateKey" >= ${effectiveLast7Start}
+              AND "dateKey" <= ${todayKey}
+              AND "wordCommits" > 0
+            GROUP BY "userId"
+          ) sub
+          GROUP BY active_days
+          ORDER BY active_days
+        `,
+    hasUsageData && effectiveDailyStart <= endKey
+      ? prisma.$queryRaw<{ dateKey: string; activeUsers: number; wordCommits: number }[]>`
+          SELECT
+            "dateKey",
+            COUNT(DISTINCT "userId")::int AS "activeUsers",
+            COALESCE(SUM("wordCommits"), 0)::int AS "wordCommits"
+          FROM "ai_usage_client_daily"
+          WHERE "platform" = ${platform}
+            AND "dateKey" >= ${effectiveDailyStart}
+            AND "dateKey" <= ${endKey}
+            AND "wordCommits" > 0
+          GROUP BY "dateKey"
+          ORDER BY "dateKey" ASC
+        `
+      : Promise.resolve([]),
+    hasFullPrevUsage
+      ? prisma.$queryRaw<{ count: number }[]>`
+          SELECT COUNT(DISTINCT "userId")::int AS count
+          FROM "ai_usage_client_daily"
+          WHERE "platform" = ${platform}
+            AND "dateKey" >= ${prevStartKey}
+            AND "dateKey" <= ${prevEndKey}
+            AND "wordCommits" > 0
+        `
+      : Promise.resolve([{ count: 0 }]),
+    hasUsageData && effectiveRangeStart <= endKey
+      ? prisma.$queryRaw<{ count: number }[]>`
+          SELECT COUNT(DISTINCT u."userId")::int AS count
+          FROM "ai_usage_client_daily" u
+          INNER JOIN "PaymentOrder" po ON po."userId" = u."userId"
+          WHERE u."platform" = ${platform}
+            AND u."dateKey" >= ${effectiveRangeStart}
+            AND u."dateKey" <= ${endKey}
+            AND u."wordCommits" > 0
+            AND po."status" = 'PAID'
+            AND po."amountFen" > 0
+            AND po."purpose" <> 'SPONSOR'
+        `
+      : Promise.resolve([{ count: 0 }]),
+    prisma.dailyMetric.findMany({
+      where: {
+        kind: 'download',
+        dateKey: { gte: startKey, lte: endKey },
+        name: { contains: cdnNeedle },
+      },
+      select: { dateKey: true, name: true, count: true },
+    }),
+    prisma.dailyMetric.aggregate({
+      where: {
+        kind: 'download',
+        dateKey: { gte: prevStartKey, lte: prevEndKey },
+        name: { contains: cdnNeedle },
+      },
+      _sum: { count: true },
+    }),
+    prisma.dailyMetric.findFirst({
+      where: { kind: 'github', dateKey: { lte: endKey }, name: { endsWith: githubSuffix } },
+      orderBy: { dateKey: 'desc' },
+      select: { dateKey: true },
+    }),
+    prisma.dailyMetric.findFirst({
+      where: { kind: 'github', dateKey: { lt: startKey }, name: { endsWith: githubSuffix } },
+      orderBy: { dateKey: 'desc' },
+      select: { dateKey: true },
+    }),
+    prisma.dailyMetric.findFirst({
+      where: { kind: 'github', dateKey: { lte: prevEndKey }, name: { endsWith: githubSuffix } },
+      orderBy: { dateKey: 'desc' },
+      select: { dateKey: true },
+    }),
+    prisma.dailyMetric.findFirst({
+      where: { kind: 'github', dateKey: { lt: prevStartKey }, name: { endsWith: githubSuffix } },
+      orderBy: { dateKey: 'desc' },
+      select: { dateKey: true },
+    }),
+    shouldSyncExternal
+      ? fetchAppReleasesCatalog(options.fetchImpl).catch(() => null)
+      : Promise.resolve(null),
+    period.kind === 'month' && monthlyUsageStartDateKey && monthlyUsageStartDateKey <= todayKey
+      ? prisma.$queryRaw<{ month: string; activeUsers: number; wordCommits: number }[]>`
+          SELECT
+            LEFT("dateKey", 7) AS "month",
+            COUNT(DISTINCT "userId")::int AS "activeUsers",
+            COALESCE(SUM("wordCommits"), 0)::int AS "wordCommits"
+          FROM "ai_usage_client_daily"
+          WHERE "platform" = ${platform}
+            AND "dateKey" >= ${monthlyUsageStartDateKey}
+            AND "dateKey" <= ${todayKey}
+            AND "wordCommits" > 0
+          GROUP BY LEFT("dateKey", 7)
+          ORDER BY "month" ASC
+        `
+      : Promise.resolve(null),
+    period.kind === 'month'
+      ? prisma.$queryRaw<{ bucket: string; kind: string; name: string; count: number }[]>`
+          WITH dl AS (
+            SELECT
+              LEFT("dateKey", 7) AS "bucket",
+              'download' AS "kind",
+              '' AS "name",
+              COALESCE(SUM("count"), 0)::int AS "count"
+            FROM "daily_metrics"
+            WHERE "kind" = 'download'
+              AND "name" LIKE ${cdnLike}
+              AND "dateKey" >= ${monthlyWindowStartDateKey}
+              AND "dateKey" <= ${todayKey}
+            GROUP BY LEFT("dateKey", 7)
+          ),
+          gh_dates AS (
+            SELECT MAX("dateKey") AS "dateKey"
+            FROM "daily_metrics"
+            WHERE "kind" = 'github'
+              AND "name" LIKE ${githubLike}
+              AND "dateKey" >= ${monthlyWindowStartDateKey}
+              AND "dateKey" <= ${todayKey}
+            GROUP BY LEFT("dateKey", 7)
+            UNION
+            SELECT MAX("dateKey") AS "dateKey"
+            FROM "daily_metrics"
+            WHERE "kind" = 'github'
+              AND "name" LIKE ${githubLike}
+              AND "dateKey" < ${monthlyWindowStartDateKey}
+            UNION
+            SELECT MIN("dateKey") AS "dateKey"
+            FROM "daily_metrics"
+            WHERE "kind" = 'github'
+              AND "name" LIKE ${githubLike}
+              AND "dateKey" <= ${todayKey}
+          ),
+          gh_snaps AS (
+            SELECT dm."dateKey" AS "bucket", 'github' AS "kind", dm."name", dm."count"
+            FROM "daily_metrics" dm
+            INNER JOIN gh_dates gd ON gd."dateKey" = dm."dateKey"
+            WHERE dm."kind" = 'github'
+              AND dm."name" LIKE ${githubLike}
+              AND gd."dateKey" IS NOT NULL
+          )
+          SELECT "bucket", "kind", "name", "count" FROM dl
+          UNION ALL
+          SELECT "bucket", "kind", "name", "count" FROM gh_snaps
+        `
+      : Promise.resolve(null),
+  ])
+
+  const earliestPlatformMetricMap = new Map<string, string>()
+  for (const row of earliestPlatformMetrics ?? []) {
+    if (typeof row?.kind === 'string' && typeof row?.minDate === 'string' && row.minDate) {
+      earliestPlatformMetricMap.set(row.kind, row.minDate)
+    }
+  }
+  const earliestCdnDate = earliestPlatformMetricMap.get('download') ?? null
+  const earliestGithubDate = earliestPlatformMetricMap.get('github') ?? null
+
+  // Active users & daily series for this platform
+  const rangeDistMap = new Map<number, number>()
+  let activeUsersInRange = 0
+  for (const row of activeDaysInRangeRows) {
+    if (typeof row?.activeDays === 'number' && typeof row?.userCount === 'number') {
+      rangeDistMap.set(row.activeDays, row.userCount)
+      activeUsersInRange += row.userCount
+    }
+  }
+
+  const dist7dRows = period.days === 7 ? activeDaysInRangeRows : (activeDays7dRows ?? [])
+  let activeUsers7d = 0
+  let heavyUsers7d = 0
+  for (const row of dist7dRows) {
+    if (typeof row?.activeDays === 'number' && typeof row?.userCount === 'number') {
+      activeUsers7d += row.userCount
+      if (row.activeDays >= 4) heavyUsers7d += row.userCount
+    }
+  }
+
+  const dailyUsageMap = new Map<string, { activeUsers: number; wordCommits: number }>()
+  for (const row of dailyUsageRows) {
+    if (typeof row?.dateKey === 'string') {
+      dailyUsageMap.set(row.dateKey, {
+        activeUsers: row.activeUsers,
+        wordCommits: row.wordCommits,
+      })
+    }
+  }
+
+  const usageChartDates = hasUsageData && effectiveRangeStart <= endKey
+    ? buildDateRange(effectiveRangeStart, endKey)
+    : []
+  const dailyActive = usageChartDates.map(dk => ({
+    dateKey: dk,
+    label: formatAxisDate(dk),
+    count: dailyUsageMap.get(dk)?.activeUsers ?? 0,
+  }))
+  const dailyWords = usageChartDates.map(dk => ({
+    dateKey: dk,
+    label: formatAxisDate(dk),
+    count: dailyUsageMap.get(dk)?.wordCommits ?? 0,
+  }))
+  const totalWordCommitsInRange = dailyWords.reduce((sum, d) => sum + d.count, 0)
+  const paidUsers = hasUsageData ? (paidPlatformUsersResult[0]?.count ?? 0) : 0
+  const paidSharePct = hasUsageData && activeUsersInRange > 0
+    ? Math.round((paidUsers / activeUsersInRange) * 100)
+    : null
+  const prevActiveUsers = hasFullPrevUsage ? (prevActiveUsersResult[0]?.count ?? 0) : null
+
+  // GitHub snapshots for this platform
+  const latestGithubDate = latestGithubDateRow?.dateKey ?? null
+  const githubBaselineDate = baselineGithubDateRow?.dateKey
+    ?? (earliestGithubDate && latestGithubDate && earliestGithubDate < latestGithubDate ? earliestGithubDate : null)
+
+  const githubDatesToFetch = new Set<string>()
+  if (latestGithubDate) githubDatesToFetch.add(latestGithubDate)
+  if (githubBaselineDate) githubDatesToFetch.add(githubBaselineDate)
+  if (prevEndGithubDateRow?.dateKey) githubDatesToFetch.add(prevEndGithubDateRow.dateKey)
+  if (prevBaselineGithubDateRow?.dateKey) githubDatesToFetch.add(prevBaselineGithubDateRow.dateKey)
+
+  const githubSnapshotRows = githubDatesToFetch.size > 0
+    ? await prisma.dailyMetric.findMany({
+        where: {
+          kind: 'github',
+          dateKey: { in: Array.from(githubDatesToFetch) },
+          name: { endsWith: githubSuffix },
+        },
+        select: { dateKey: true, name: true, count: true },
+      })
+    : []
+
+  const githubRowsByDate = new Map<string, Array<{ name: string; count: number }>>()
+  for (const row of githubSnapshotRows) {
+    const list = githubRowsByDate.get(row.dateKey) ?? []
+    list.push({ name: row.name, count: row.count })
+    githubRowsByDate.set(row.dateKey, list)
+  }
+
+  const latestGithubRows = latestGithubDate ? (githubRowsByDate.get(latestGithubDate) ?? []) : []
+  const baselineGithubRows = githubBaselineDate ? (githubRowsByDate.get(githubBaselineDate) ?? []) : []
+  const githubDownloadsDelta = latestGithubDate && githubBaselineDate
+    ? computeGithubDelta(latestGithubRows, baselineGithubRows)
+    : null
+
+  const githubByVersionMap = new Map<string, number>()
+  for (const row of latestGithubRows) {
+    const [version] = row.name.split('|')
+    if (version) {
+      githubByVersionMap.set(version, (githubByVersionMap.get(version) ?? 0) + row.count)
+    }
+  }
+
+  // CDN downloads for this platform
+  let cdnDownloads = 0
+  const cdnByVersionMap = new Map<string, { total: number; web: number; app: number }>()
+  const cdnByDayMap = new Map<string, { total: number; web: number; app: number }>()
+  for (const row of downloadRowsInRange) {
+    cdnDownloads += row.count
+    const [version, , client] = row.name.split('|')
+    const isWeb = client !== 'app'
+
+    const dayEntry = cdnByDayMap.get(row.dateKey) ?? { total: 0, web: 0, app: 0 }
+    dayEntry.total += row.count
+    if (isWeb) dayEntry.web += row.count
+    else dayEntry.app += row.count
+    cdnByDayMap.set(row.dateKey, dayEntry)
+
+    if (version) {
+      const entry = cdnByVersionMap.get(version) ?? { total: 0, web: 0, app: 0 }
+      entry.total += row.count
+      if (isWeb) entry.web += row.count
+      else entry.app += row.count
+      cdnByVersionMap.set(version, entry)
+    }
+  }
+
+  const publishedAtByVersion = new Map<string, string>()
+  if (releaseCatalog) {
+    for (const rel of releaseCatalog.releases) {
+      if (rel.publishedAt) publishedAtByVersion.set(rel.version, rel.publishedAt)
+    }
+  }
+
+  const allVersions = new Set<string>([
+    ...githubByVersionMap.keys(),
+    ...cdnByVersionMap.keys(),
+  ])
+  const versions = Array.from(allVersions)
+    .sort((a, b) => {
+      const pa = parseFlutterTag(`v${a}`)
+      const pb = parseFlutterTag(`v${b}`)
+      if (pa && pb) return compareSemver(pb.semver, pa.semver)
+      return b.localeCompare(a)
+    })
+    .slice(0, 12)
+    .map(version => {
+      const cdn = cdnByVersionMap.get(version)
+      return {
+        version,
+        publishedLabel: formatReleaseDateZh(publishedAtByVersion.get(version) ?? ''),
+        github: githubByVersionMap.get(version) ?? 0,
+        cdn: cdn?.total ?? 0,
+        cdnWeb: cdn?.web ?? 0,
+        cdnApp: cdn?.app ?? 0,
+      }
+    })
+
+  const cdnPartialStart = earliestCdnDate && earliestCdnDate > startKey && earliestCdnDate <= endKey
+    ? earliestCdnDate
+    : null
+  const effectiveCdnChartStart = earliestCdnDate && earliestCdnDate > startKey
+    ? earliestCdnDate
+    : startKey
+  const cdnChartDates = earliestCdnDate && effectiveCdnChartStart <= endKey
+    ? buildDateRange(effectiveCdnChartStart, endKey)
+    : []
+  const dailyCdnDownloads = cdnChartDates.map(dk => {
+    const entry = cdnByDayMap.get(dk)
+    return {
+      dateKey: dk,
+      label: formatAxisDate(dk),
+      total: entry?.total ?? 0,
+      web: entry?.web ?? 0,
+      app: entry?.app ?? 0,
+    }
+  })
+
+  const hasDownloadsData =
+    (earliestCdnDate !== null && earliestCdnDate <= endKey)
+    || (earliestGithubDate !== null && earliestGithubDate <= endKey)
+  const earliestDownloadDate = minDateKey(
+    earliestCdnDate,
+    githubDownloadsDelta !== null ? earliestGithubDate : null,
+  )
+  const downloadsCountingSince = hasDownloadsData && earliestDownloadDate && earliestDownloadDate > startKey
+    ? earliestDownloadDate
+    : null
+
+  const hasFullPrevCdn = earliestCdnDate !== null && earliestCdnDate <= prevStartKey
+  const hasFullPrevGithub = Boolean(
+    earliestGithubDate !== null
+    && earliestGithubDate < prevStartKey
+    && prevEndGithubDateRow?.dateKey
+    && prevBaselineGithubDateRow?.dateKey,
+  )
+  const prevDownloadsTotal =
+    hasDownloadsData
+    && (earliestCdnDate === null || hasFullPrevCdn)
+    && (earliestGithubDate === null || hasFullPrevGithub)
+      ? (earliestCdnDate !== null ? (prevDownloadsAgg._sum.count ?? 0) : 0) + (
+          prevEndGithubDateRow?.dateKey && prevBaselineGithubDateRow?.dateKey
+            ? computeGithubDelta(
+                githubRowsByDate.get(prevEndGithubDateRow.dateKey) ?? [],
+                githubRowsByDate.get(prevBaselineGithubDateRow.dateKey) ?? [],
+              )
+            : 0
+        )
+      : null
+
+  // Monthly overview for this platform
+  let monthly: MonthlyUsageDatum[] | null = null
+  if (period.kind === 'month') {
+    const monthlyUsageMap = new Map<string, { activeUsers: number; wordCommits: number }>()
+    for (const row of monthlyUsageRows ?? []) {
+      if (row.month) {
+        monthlyUsageMap.set(row.month, {
+          activeUsers: row.activeUsers,
+          wordCommits: row.wordCommits,
+        })
+      }
+    }
+
+    const monthlyCdnMap = new Map<string, number>()
+    const monthlyGithubRowsByDate = new Map<string, Array<{ name: string; count: number }>>()
+    for (const row of monthlyMetricRows ?? []) {
+      if (!row.bucket || !row.kind) continue
+      if (row.kind === 'download') {
+        monthlyCdnMap.set(row.bucket, row.count)
+      } else if (row.kind === 'github') {
+        const list = monthlyGithubRowsByDate.get(row.bucket) ?? []
+        list.push({ name: row.name, count: row.count })
+        monthlyGithubRowsByDate.set(row.bucket, list)
+      }
+    }
+    const sortedMonthlyGithubDates = Array.from(monthlyGithubRowsByDate.keys()).sort()
+    const earliestGithubForMonthly = sortedMonthlyGithubDates[0] ?? earliestGithubDate
+
+    monthly = monthlyWindowMonths.map(m => {
+      const mStart = `${m}-01`
+      const mEnd = m === currentMonthKey ? todayKey : monthLastDateKey(m)
+      const [yearNum, monthNum] = m.split('-').map(Number)
+
+      const usageStarted = platformUsageStart !== null && platformUsageStart <= mEnd
+      const usageRow = monthlyUsageMap.get(m)
+      const activeUsers = usageStarted ? (usageRow?.activeUsers ?? 0) : null
+      const wordCommits = usageStarted ? (usageRow?.wordCommits ?? 0) : null
+
+      let latestGhDate: string | null = null
+      let prevGhDate: string | null = null
+      for (const dk of sortedMonthlyGithubDates) {
+        if (dk <= mEnd) latestGhDate = dk
+        if (dk < mStart) prevGhDate = dk
+      }
+      const baselineGhDate = prevGhDate
+        ?? (earliestGithubForMonthly && latestGhDate && earliestGithubForMonthly < latestGhDate
+          ? earliestGithubForMonthly
+          : null)
+      const ghDelta = latestGhDate && baselineGhDate
+        ? computeGithubDelta(
+            monthlyGithubRowsByDate.get(latestGhDate) ?? [],
+            monthlyGithubRowsByDate.get(baselineGhDate) ?? [],
+          )
+        : null
+      const cdnStarted = earliestCdnDate !== null && earliestCdnDate <= mEnd
+      const downloads = cdnStarted || ghDelta !== null
+        ? (monthlyCdnMap.get(m) ?? 0) + (ghDelta ?? 0)
+        : null
+
+      return {
+        month: m,
+        label: `${monthNum}月`,
+        fullLabel: `${yearNum} 年 ${monthNum} 月`,
+        activeUsers,
+        wordCommits,
+        downloads,
+        pageViews: null,
+      }
+    })
+  }
+
+  // Existing findings computed for this platform only
+  const usageDaysRecorded7d = hasUsageData && period.isRunning && platformUsageStart
+    ? buildDateRange(last7StartKey, todayKey).filter(dk => dk >= platformUsageStart).length
+    : 0
+  const yesterdayRecorded = hasUsageData && period.isRunning && platformUsageStart && yesterdayKey >= platformUsageStart
+    ? { dateKey: yesterdayKey, words: dailyUsageMap.get(yesterdayKey)?.wordCommits ?? 0 }
+    : null
+  const priorDaysBeforeYesterday = hasUsageData && period.isRunning && platformUsageStart
+    ? buildDateRange(priorWordsStartKey, shiftDateKey(yesterdayKey, -1))
+        .filter(dk => dk >= platformUsageStart)
+        .map(dk => dailyUsageMap.get(dk)?.wordCommits ?? 0)
+    : []
+
+  const findings = buildUsageFindings({
+    days: period.days ?? undefined,
+    period: {
+      kind: period.kind,
+      label: period.label,
+      prevLabel: period.prevLabel,
+      isRunning: period.isRunning,
+    },
+    activeUsers7d,
+    heavyUsers7d,
+    usageDaysRecorded7d,
+    yesterday: yesterdayRecorded,
+    priorDaysBeforeYesterday,
+    activeUsersInRange,
+    prevActiveUsers,
+    totalTrialUsers: 0,
+    endedUnpaidTrialUsers: 0,
+    trialPaidUsers: 0,
+    installPageViews: 0,
+    webCdnDownloads: 0,
+    installConversionComparable: false,
+    totalPageViews: 0,
+    topNamedPage: null,
+  })
+
+  return {
+    days: period.days,
+    month: period.month,
+    platform,
+    generatedAt: now.toISOString(),
+    todayDateKey: todayKey,
+    rangeStartKey: startKey,
+    rangeEndKey: endKey,
+    comparisonTarget: period.comparisonTarget,
+    availableMonths: {
+      first: firstMonth,
+      last: currentMonthKey,
+    },
+    kpis: {
+      hasUsageData,
+      activeUsers: activeUsersInRange,
+      wordCommits: totalWordCommitsInRange,
+      totalUsers: 0,
+      activeUserSharePct: 0,
+      prevActiveUsers,
+      usageCountingSince: usageCountingSinceNote,
+      paidUsers,
+      paidSharePct,
+      trialUsers: 0,
+      hasDownloadsData,
+      downloadsTotal: cdnDownloads + (githubDownloadsDelta ?? 0),
+      cdnDownloads,
+      githubDownloadsDelta,
+      prevDownloadsTotal,
+      downloadsCountingSince,
+      pageViews: 0,
+      avgDailyVisitors: 0,
+      prevPageViews: null,
+      viewsCountingSince: null,
+    },
+    findings,
+    monthly,
+    users: {
+      countingSince: usageCountingSinceNote,
+      clientCountingSince: usageCountingSinceNote,
+      dailyActive,
+      dailyWords,
+      funnel: [],
+      activeDaysBuckets: hasUsageData ? buildActiveDaysBuckets(period.days, rangeDistMap) : [],
+      byPlatform: [],
+      byVersion: [],
+    },
+    downloads: {
+      githubSnapshotDateKey: latestGithubDate,
+      cdnCountingSince: cdnPartialStart,
+      dailyCdnDownloads,
+      githubByPlatform: [],
+      versions,
+    },
+    views: {
+      countingSince: null,
+      dailyViews: [],
+      pages: [],
     },
   }
 }

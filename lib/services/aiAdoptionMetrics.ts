@@ -20,6 +20,35 @@ export const AI_METRIC_KEYS = [
 export type AiMetricKey = (typeof AI_METRIC_KEYS)[number]
 export type AiMetricsDelta = Record<AiMetricKey, number>
 
+export const AI_CLIENT_PLATFORMS = ['macos', 'windows', 'linux', 'android', 'ios'] as const
+export type KnownClientPlatform = (typeof AI_CLIENT_PLATFORMS)[number]
+export type AiClientPlatform = KnownClientPlatform | 'unknown'
+
+const ALLOWED_CLIENT_PLATFORMS = new Set<string>(AI_CLIENT_PLATFORMS)
+const STRICT_CLIENT_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+const MAX_CLIENT_VERSION_LENGTH = 32
+
+export interface AiMetricsClientInfo {
+  platform: AiClientPlatform
+  version: string
+}
+
+export function parseClientPlatformHeader(raw: string | null | undefined): AiClientPlatform {
+  const trimmed = raw?.trim()
+  if (trimmed && ALLOWED_CLIENT_PLATFORMS.has(trimmed)) {
+    return trimmed as KnownClientPlatform
+  }
+  return 'unknown'
+}
+
+export function parseClientVersionHeader(raw: string | null | undefined): string {
+  const trimmed = raw?.trim()
+  if (!trimmed || trimmed.length > MAX_CLIENT_VERSION_LENGTH) return ''
+  const normalized = trimmed.replace(/^v/i, '')
+  if (!normalized || normalized.length > MAX_CLIENT_VERSION_LENGTH) return ''
+  return STRICT_CLIENT_VERSION_PATTERN.test(normalized) ? normalized : ''
+}
+
 const ALLOWED_KEYS = new Set<string>(AI_METRIC_KEYS)
 
 export type AdoptionQualityLevel = 'insufficient_data' | 'excellent' | 'good' | 'needs_tuning'
@@ -177,30 +206,59 @@ export const ADOPTION_SUM_FIELDS = {
 export async function recordAiMetricsDelta(
   userId: number,
   delta: AiMetricsDelta,
-  now = new Date(),
+  nowOrOptions?: Date | { now?: Date; platform?: AiClientPlatform; version?: string },
 ): Promise<void> {
   if (!isNonZeroDelta(delta)) return
+  const now = nowOrOptions instanceof Date ? nowOrOptions : (nowOrOptions?.now ?? new Date())
+  const platform = nowOrOptions instanceof Date
+    ? 'unknown'
+    : parseClientPlatformHeader(nowOrOptions?.platform)
+  const version = nowOrOptions instanceof Date
+    ? ''
+    : parseClientVersionHeader(nowOrOptions?.version)
   const { dateKey } = aiCalendar(now)
-  await prisma.aiUsageDaily.upsert({
-    where: { userId_dateKey: { userId, dateKey } },
-    create: {
-      userId,
-      dateKey,
-      ...delta,
-    },
-    update: {
-      ...(delta.wordCommits ? { wordCommits: { increment: delta.wordCommits } } : {}),
-      ...(delta.spaceWordCommits ? { spaceWordCommits: { increment: delta.spaceWordCommits } } : {}),
-      ...(delta.tabWordCommits ? { tabWordCommits: { increment: delta.tabWordCommits } } : {}),
-      ...(delta.aiShownCount ? { aiShownCount: { increment: delta.aiShownCount } } : {}),
-      ...(delta.aiAcceptedCount ? { aiAcceptedCount: { increment: delta.aiAcceptedCount } } : {}),
-      ...(delta.aiAcceptedTabCount ? { aiAcceptedTabCount: { increment: delta.aiAcceptedTabCount } } : {}),
-      ...(delta.aiAcceptedSpaceCount ? { aiAcceptedSpaceCount: { increment: delta.aiAcceptedSpaceCount } } : {}),
-      ...(delta.aiAcceptedOtherCount ? { aiAcceptedOtherCount: { increment: delta.aiAcceptedOtherCount } } : {}),
-      ...(delta.aiCorrectionShownCount ? { aiCorrectionShownCount: { increment: delta.aiCorrectionShownCount } } : {}),
-      ...(delta.aiCorrectionAcceptedCount ? { aiCorrectionAcceptedCount: { increment: delta.aiCorrectionAcceptedCount } } : {}),
-    },
-  })
+
+  await prisma.$transaction([
+    prisma.aiUsageDaily.upsert({
+      where: { userId_dateKey: { userId, dateKey } },
+      create: {
+        userId,
+        dateKey,
+        ...delta,
+      },
+      update: {
+        ...(delta.wordCommits ? { wordCommits: { increment: delta.wordCommits } } : {}),
+        ...(delta.spaceWordCommits ? { spaceWordCommits: { increment: delta.spaceWordCommits } } : {}),
+        ...(delta.tabWordCommits ? { tabWordCommits: { increment: delta.tabWordCommits } } : {}),
+        ...(delta.aiShownCount ? { aiShownCount: { increment: delta.aiShownCount } } : {}),
+        ...(delta.aiAcceptedCount ? { aiAcceptedCount: { increment: delta.aiAcceptedCount } } : {}),
+        ...(delta.aiAcceptedTabCount ? { aiAcceptedTabCount: { increment: delta.aiAcceptedTabCount } } : {}),
+        ...(delta.aiAcceptedSpaceCount ? { aiAcceptedSpaceCount: { increment: delta.aiAcceptedSpaceCount } } : {}),
+        ...(delta.aiAcceptedOtherCount ? { aiAcceptedOtherCount: { increment: delta.aiAcceptedOtherCount } } : {}),
+        ...(delta.aiCorrectionShownCount ? { aiCorrectionShownCount: { increment: delta.aiCorrectionShownCount } } : {}),
+        ...(delta.aiCorrectionAcceptedCount ? { aiCorrectionAcceptedCount: { increment: delta.aiCorrectionAcceptedCount } } : {}),
+      },
+    }),
+    prisma.aiUsageClientDaily.upsert({
+      where: {
+        userId_dateKey_platform_version: { userId, dateKey, platform, version },
+      },
+      create: {
+        userId,
+        dateKey,
+        platform,
+        version,
+        wordCommits: delta.wordCommits,
+        aiShownCount: delta.aiShownCount,
+        aiAcceptedCount: delta.aiAcceptedCount,
+      },
+      update: {
+        ...(delta.wordCommits ? { wordCommits: { increment: delta.wordCommits } } : {}),
+        ...(delta.aiShownCount ? { aiShownCount: { increment: delta.aiShownCount } } : {}),
+        ...(delta.aiAcceptedCount ? { aiAcceptedCount: { increment: delta.aiAcceptedCount } } : {}),
+      },
+    }),
+  ])
 }
 
 export async function getUserAdoptionSummary(userId: number, now = new Date()) {

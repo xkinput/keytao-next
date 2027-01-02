@@ -3,6 +3,7 @@
 import { useState, useCallback, useEffect, type FocusEvent, type MouseEvent } from 'react'
 import { Button, Spinner } from '@/lib/heroui-compat'
 import { useAPI } from '@/lib/hooks/useSWR'
+import type { AppPlatformId } from '@/lib/appReleases'
 import type { AdminUsageResponse, MonthlyUsageDatum, UsageRangeDays } from '@/lib/services/usageStats'
 import {
   buildUsageSearchQuery,
@@ -24,6 +25,15 @@ const RANGE_OPTIONS: ReadonlyArray<{ days: UsageRangeDays; label: string }> = [
   { days: 7, label: '近 7 天' },
   { days: 30, label: '近 30 天' },
   { days: 90, label: '近 90 天' },
+]
+
+const PLATFORM_OPTIONS: ReadonlyArray<{ platform: AppPlatformId | null; label: string }> = [
+  { platform: null, label: '全部系统' },
+  { platform: 'macos', label: 'macOS' },
+  { platform: 'windows', label: 'Windows' },
+  { platform: 'linux', label: 'Linux' },
+  { platform: 'android', label: 'Android' },
+  { platform: 'ios', label: 'iPhone' },
 ]
 
 const AUTO_REFRESH_INTERVAL_MS = 60_000
@@ -176,6 +186,7 @@ function MonthlyMiniBarChart({
   unit,
   items,
   selectedMonth,
+  emptyText = '暂无记录',
   onSelectMonth,
   onShowTooltip,
   onHideTooltip,
@@ -184,6 +195,7 @@ function MonthlyMiniBarChart({
   unit: string
   items: MonthlyBarItem[]
   selectedMonth: string
+  emptyText?: string
   onSelectMonth: (month: string) => void
   onShowTooltip: (text: string, x: number, y: number) => void
   onHideTooltip: () => void
@@ -194,7 +206,7 @@ function MonthlyMiniBarChart({
       <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
         <h3 className="text-[14px] font-semibold text-foreground">{title}</h3>
         <div className="mt-3 flex h-[118px] items-center justify-center rounded-lg border border-dashed border-default-200 text-[13px] text-default-500">
-          暂无记录
+          {emptyText}
         </div>
       </div>
     )
@@ -426,11 +438,12 @@ export default function AdminUsagePage() {
     }
   }, [])
 
+  const platformQuery = selection?.platform ? `&platform=${encodeURIComponent(selection.platform)}` : ''
   const apiUrl = selection === null
     ? null
     : selection.mode === 'month'
-      ? `/api/admin/usage?month=${encodeURIComponent(selection.month)}`
-      : `/api/admin/usage?days=${selection.days}`
+      ? `/api/admin/usage?month=${encodeURIComponent(selection.month)}${platformQuery}`
+      : `/api/admin/usage?days=${selection.days}${platformQuery}`
 
   const { data, error, isLoading, mutate } = useAPI<AdminUsageResponse>(
     apiUrl,
@@ -449,16 +462,32 @@ export default function AdminUsagePage() {
     setTooltip(null)
   }, [])
 
+  const handleSelectDays = useCallback((days: UsageRangeDays) => {
+    const platform = selection?.platform
+    applySelection(platform ? { mode: 'days', days, platform } : { mode: 'days', days })
+  }, [applySelection, selection?.platform])
+
   const handleSelectMonthMode = useCallback(() => {
     const currentMonth = data?.availableMonths?.last
       ?? data?.todayDateKey.slice(0, 7)
       ?? currentShanghaiMonthKey()
-    applySelection({ mode: 'month', month: currentMonth })
-  }, [applySelection, data])
+    const platform = selection?.platform
+    applySelection(platform ? { mode: 'month', month: currentMonth, platform } : { mode: 'month', month: currentMonth })
+  }, [applySelection, data, selection?.platform])
 
   const handleSelectMonth = useCallback((month: string) => {
-    applySelection({ mode: 'month', month })
-  }, [applySelection])
+    const platform = selection?.platform
+    applySelection(platform ? { mode: 'month', month, platform } : { mode: 'month', month })
+  }, [applySelection, selection?.platform])
+
+  const handleSelectPlatform = useCallback((platform: AppPlatformId | null) => {
+    if (!selection) return
+    if (selection.mode === 'month') {
+      applySelection(platform ? { mode: 'month', month: selection.month, platform } : { mode: 'month', month: selection.month })
+    } else {
+      applySelection(platform ? { mode: 'days', days: selection.days, platform } : { mode: 'days', days: selection.days })
+    }
+  }, [applySelection, selection])
 
   if (!selection || (isLoading && !data)) {
     return (
@@ -495,8 +524,10 @@ export default function AdminUsagePage() {
   }
 
   const { kpis, findings, monthly, users, downloads, views, availableMonths, comparisonTarget } = data
+  const isFiltered = data.platform !== null
   const updatedAtLabel = formatUpdatedAtZh(data.generatedAt)
   const usageSince = formatCountingSince(kpis.usageCountingSince)
+  const clientSince = formatCountingSince(users.clientCountingSince)
   const downloadsSince = formatCountingSince(kpis.downloadsCountingSince)
   const viewsSince = formatCountingSince(kpis.viewsCountingSince)
   const cdnSince = formatCountingSince(downloads.cdnCountingSince)
@@ -505,6 +536,7 @@ export default function AdminUsagePage() {
   const downloadsDelta = formatPrevComparison(kpis.downloadsTotal, kpis.prevDownloadsTotal, comparisonTarget)
   const viewsDelta = formatPrevComparison(kpis.pageViews, kpis.prevPageViews, comparisonTarget)
 
+  const selectedPlatform: AppPlatformId | null = selection.platform ?? null
   const isMonthMode = selection.mode === 'month'
   const selectedMonth = selection.mode === 'month' ? selection.month : availableMonths.last
   const canGoPrevMonth = isMonthMode && selectedMonth > availableMonths.first
@@ -546,6 +578,13 @@ export default function AdminUsagePage() {
     tooltip: `${item.label}　${fmt(item.count)} 人（${item.pct}%）`,
   }))
 
+  const versionUsageRows: HorizontalBarDatum[] = users.byVersion.map(item => ({
+    key: item.version,
+    label: item.label,
+    value: item.activeUsers,
+    tooltip: `${item.label}　${fmt(item.activeUsers)} 人`,
+  }))
+
   const dailyCdnBars: VerticalBarDatum[] = downloads.dailyCdnDownloads.map(item => ({
     key: item.dateKey,
     axisLabel: item.label,
@@ -574,9 +613,14 @@ export default function AdminUsagePage() {
     tooltip: `${item.label}　${fmt(item.views)} 次`,
   }))
 
+  const filteredActiveMeta = [
+    kpis.wordCommits > 0 ? `共上屏 ${fmt(kpis.wordCommits)} 词` : null,
+    activeDelta,
+  ].filter(Boolean).join('，')
+
   return (
     <main className="mx-auto max-w-7xl px-4 py-6 text-[14px] leading-[1.6] tabular-nums sm:px-6 sm:py-8 lg:px-8">
-      {/* Header + range selector */}
+      {/* Header + range & platform selectors */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h1 className="text-[28px] font-bold leading-[1.25] text-foreground">使用统计</h1>
@@ -584,11 +628,37 @@ export default function AdminUsagePage() {
             <span className="text-[12px] text-default-500">{updatedAtLabel}</span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="系统筛选"
+            className="inline-flex max-w-full overflow-x-auto rounded-[10px] bg-content2 p-[3px]"
+          >
+            {PLATFORM_OPTIONS.map(option => {
+              const active = selectedPlatform === option.platform
+              return (
+                <button
+                  key={option.platform ?? 'all'}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleSelectPlatform(option.platform)}
+                  className={[
+                    'min-h-[32px] shrink-0 cursor-pointer whitespace-nowrap rounded-[8px] px-2 text-[12px] transition-colors sm:px-3 sm:text-[13px]',
+                    active
+                      ? 'bg-content1 font-semibold text-foreground shadow-xs'
+                      : 'text-default-500 hover:text-foreground',
+                  ].join(' ')}
+                >
+                  {option.label}
+                </button>
+              )
+            })}
+          </div>
+
           <div
             role="group"
             aria-label="时间范围"
-            className="inline-flex rounded-[10px] bg-content2 p-[3px]"
+            className="inline-flex max-w-full overflow-x-auto rounded-[10px] bg-content2 p-[3px]"
           >
             {RANGE_OPTIONS.map(option => {
               const active = selection.mode === 'days' && selection.days === option.days
@@ -597,9 +667,9 @@ export default function AdminUsagePage() {
                   key={option.days}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => applySelection({ mode: 'days', days: option.days })}
+                  onClick={() => handleSelectDays(option.days)}
                   className={[
-                    'min-h-[32px] cursor-pointer whitespace-nowrap rounded-[8px] px-3 text-[13px] transition-colors sm:px-3.5',
+                    'min-h-[32px] shrink-0 cursor-pointer whitespace-nowrap rounded-[8px] px-2 text-[12px] transition-colors sm:px-3 sm:text-[13px]',
                     active
                       ? 'bg-content1 font-semibold text-foreground shadow-xs'
                       : 'text-default-500 hover:text-foreground',
@@ -614,7 +684,7 @@ export default function AdminUsagePage() {
               aria-pressed={isMonthMode}
               onClick={handleSelectMonthMode}
               className={[
-                'min-h-[32px] cursor-pointer whitespace-nowrap rounded-[8px] px-3 text-[13px] transition-colors sm:px-3.5',
+                'min-h-[32px] shrink-0 cursor-pointer whitespace-nowrap rounded-[8px] px-2.5 text-[13px] transition-colors sm:px-3',
                 isMonthMode
                   ? 'bg-content1 font-semibold text-foreground shadow-xs'
                   : 'text-default-500 hover:text-foreground',
@@ -672,63 +742,99 @@ export default function AdminUsagePage() {
         </div>
       )}
 
-      {/* 4 KPI cards */}
-      <section aria-label="核心指标" className="mt-5 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+      {/* KPI cards */}
+      <section
+        aria-label="核心指标"
+        className={
+          isFiltered
+            ? 'mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4'
+            : 'mt-5 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4'
+        }
+      >
         <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
           <div className="text-[13px] text-default-500">在用的用户</div>
-          <div className="my-1 text-[30px] font-semibold leading-[1.2] text-foreground [font-variant-numeric:proportional-nums] sm:text-[32px]">
-            {fmt(kpis.activeUsers)}
-            <small className="ml-1 text-[15px] font-medium text-default-500">人</small>
-          </div>
-          <div className="text-balance text-[13px] text-default-500">
-            占注册账号 {kpis.activeUserSharePct}%
-            {activeDelta ? `，${activeDelta}` : ''}
-          </div>
-          {usageSince && (
-            <div className="mt-0.5 text-[12px] text-default-500">{usageSince}</div>
+          {isFiltered && !kpis.hasUsageData ? (
+            <div className="mt-2 text-[14px] text-default-500">还没有数据</div>
+          ) : (
+            <>
+              <div className="my-1 text-[30px] font-semibold leading-[1.2] text-foreground [font-variant-numeric:proportional-nums] sm:text-[32px]">
+                {fmt(kpis.activeUsers)}
+                <small className="ml-1 text-[15px] font-medium text-default-500">人</small>
+              </div>
+              {isFiltered ? (
+                filteredActiveMeta && (
+                  <div className="text-balance text-[13px] text-default-500">{filteredActiveMeta}</div>
+                )
+              ) : (
+                <div className="text-balance text-[13px] text-default-500">
+                  占注册账号 {kpis.activeUserSharePct}%
+                  {activeDelta ? `，${activeDelta}` : ''}
+                </div>
+              )}
+              {usageSince && (
+                <div className="mt-0.5 text-[12px] text-default-500">{usageSince}</div>
+              )}
+            </>
           )}
         </div>
 
         <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
           <div className="text-[13px] text-default-500">付费用户</div>
-          <div className="my-1 text-[30px] font-semibold leading-[1.2] text-foreground [font-variant-numeric:proportional-nums] sm:text-[32px]">
-            {fmt(kpis.paidUsers)}
-            <small className="ml-1 text-[15px] font-medium text-default-500">人</small>
-          </div>
-          <div className="text-balance text-[13px] text-default-500">
-            付费比例 {kpis.paidSharePct}%，试用过 {fmt(kpis.trialUsers)} 人
-          </div>
+          {isFiltered && (!kpis.hasUsageData || kpis.paidSharePct === null) ? (
+            <div className="mt-2 text-[14px] text-default-500">还没有数据</div>
+          ) : (
+            <>
+              <div className="my-1 text-[30px] font-semibold leading-[1.2] text-foreground [font-variant-numeric:proportional-nums] sm:text-[32px]">
+                {fmt(kpis.paidUsers)}
+                <small className="ml-1 text-[15px] font-medium text-default-500">人</small>
+              </div>
+              <div className="text-balance text-[13px] text-default-500">
+                {isFiltered
+                  ? `占这些人 ${kpis.paidSharePct}%`
+                  : `付费比例 ${kpis.paidSharePct ?? 0}%，试用过 ${fmt(kpis.trialUsers)} 人`}
+              </div>
+            </>
+          )}
         </div>
 
         <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
           <div className="text-[13px] text-default-500">App 下载</div>
-          <div className="my-1 text-[30px] font-semibold leading-[1.2] text-foreground [font-variant-numeric:proportional-nums] sm:text-[32px]">
-            {fmt(kpis.downloadsTotal)}
-            <small className="ml-1 text-[15px] font-medium text-default-500">次</small>
-          </div>
-          <div className="text-balance text-[13px] text-default-500">
-            CDN {fmt(kpis.cdnDownloads)} 次，GitHub {formatGithubDeltaLabel(kpis.githubDownloadsDelta)}
-            {downloadsDelta ? `，${downloadsDelta}` : ''}
-          </div>
-          {downloadsSince && (
-            <div className="mt-0.5 text-[12px] text-default-500">{downloadsSince}</div>
+          {isFiltered && !kpis.hasDownloadsData ? (
+            <div className="mt-2 text-[14px] text-default-500">还没有数据</div>
+          ) : (
+            <>
+              <div className="my-1 text-[30px] font-semibold leading-[1.2] text-foreground [font-variant-numeric:proportional-nums] sm:text-[32px]">
+                {fmt(kpis.downloadsTotal)}
+                <small className="ml-1 text-[15px] font-medium text-default-500">次</small>
+              </div>
+              <div className="text-balance text-[13px] text-default-500">
+                CDN {fmt(kpis.cdnDownloads)} 次，
+                <span className="whitespace-nowrap">GitHub {formatGithubDeltaLabel(kpis.githubDownloadsDelta)}</span>
+                {downloadsDelta ? `，${downloadsDelta}` : ''}
+              </div>
+              {downloadsSince && (
+                <div className="mt-0.5 text-[12px] text-default-500">{downloadsSince}</div>
+              )}
+            </>
           )}
         </div>
 
-        <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
-          <div className="text-[13px] text-default-500">网站访问</div>
-          <div className="my-1 text-[30px] font-semibold leading-[1.2] text-foreground [font-variant-numeric:proportional-nums] sm:text-[32px]">
-            {fmt(kpis.pageViews)}
-            <small className="ml-1 text-[15px] font-medium text-default-500">次</small>
+        {!isFiltered && (
+          <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
+            <div className="text-[13px] text-default-500">网站访问</div>
+            <div className="my-1 text-[30px] font-semibold leading-[1.2] text-foreground [font-variant-numeric:proportional-nums] sm:text-[32px]">
+              {fmt(kpis.pageViews)}
+              <small className="ml-1 text-[15px] font-medium text-default-500">次</small>
+            </div>
+            <div className="text-balance text-[13px] text-default-500">
+              平均每天 {fmt(kpis.avgDailyVisitors)} 位访客
+              {viewsDelta ? `，${viewsDelta}` : ''}
+            </div>
+            {viewsSince && (
+              <div className="mt-0.5 text-[12px] text-default-500">{viewsSince}</div>
+            )}
           </div>
-          <div className="text-balance text-[13px] text-default-500">
-            平均每天 {fmt(kpis.avgDailyVisitors)} 位访客
-            {viewsDelta ? `，${viewsDelta}` : ''}
-          </div>
-          {viewsSince && (
-            <div className="mt-0.5 text-[12px] text-default-500">{viewsSince}</div>
-          )}
-        </div>
+        )}
       </section>
 
       {/* Monthly overview section (only in 按月 mode) */}
@@ -737,12 +843,19 @@ export default function AdminUsagePage() {
           <h2 id="monthly-heading" className="mb-3 mt-8 text-[19px] font-semibold leading-[1.3] text-foreground">
             每月
           </h2>
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+          <div
+            className={
+              isFiltered
+                ? 'grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4'
+                : 'grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4'
+            }
+          >
             <MonthlyMiniBarChart
               title="在用的用户"
               unit="人"
               items={mapMonthlyMetric(monthly, row => row.activeUsers)}
               selectedMonth={selectedMonth}
+              emptyText={isFiltered ? '还没有数据' : '暂无记录'}
               onSelectMonth={handleSelectMonth}
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
@@ -752,6 +865,7 @@ export default function AdminUsagePage() {
               unit="词"
               items={mapMonthlyMetric(monthly, row => row.wordCommits)}
               selectedMonth={selectedMonth}
+              emptyText={isFiltered ? '还没有数据' : '暂无记录'}
               onSelectMonth={handleSelectMonth}
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
@@ -761,19 +875,22 @@ export default function AdminUsagePage() {
               unit="次"
               items={mapMonthlyMetric(monthly, row => row.downloads)}
               selectedMonth={selectedMonth}
+              emptyText={isFiltered ? '还没有数据' : '暂无记录'}
               onSelectMonth={handleSelectMonth}
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
             />
-            <MonthlyMiniBarChart
-              title="网站访问"
-              unit="次"
-              items={mapMonthlyMetric(monthly, row => row.pageViews)}
-              selectedMonth={selectedMonth}
-              onSelectMonth={handleSelectMonth}
-              onShowTooltip={showTooltip}
-              onHideTooltip={hideTooltip}
-            />
+            {!isFiltered && (
+              <MonthlyMiniBarChart
+                title="网站访问"
+                unit="次"
+                items={mapMonthlyMetric(monthly, row => row.pageViews)}
+                selectedMonth={selectedMonth}
+                onSelectMonth={handleSelectMonth}
+                onShowTooltip={showTooltip}
+                onHideTooltip={hideTooltip}
+              />
+            )}
           </div>
         </section>
       )}
@@ -822,7 +939,7 @@ export default function AdminUsagePage() {
             <VerticalBarChart
               data={dailyActiveBars}
               showAllValues={data.days === 7 || dailyActiveBars.length <= 7}
-              emptyText="暂无使用记录"
+              emptyText={isFiltered ? '还没有数据' : '暂无使用记录'}
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
             />
@@ -836,28 +953,35 @@ export default function AdminUsagePage() {
             <VerticalBarChart
               data={dailyWordsBars}
               showAllValues={false}
-              emptyText="暂无上屏记录"
+              emptyText={isFiltered ? '还没有数据' : '暂无上屏记录'}
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
             />
           </div>
 
-          <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="text-[14px] font-semibold text-foreground">从注册到付费</h3>
-              {usageSince && <span className="text-[12px] text-default-500">{usageSince}</span>}
+          {!isFiltered && (
+            <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-[14px] font-semibold text-foreground">从注册到付费</h3>
+                {usageSince && <span className="text-[12px] text-default-500">{usageSince}</span>}
+              </div>
+              <HorizontalBarChart
+                data={funnelRows}
+                scaleMax={users.funnel[0]?.count ?? 0}
+                showPct
+                emptyText="暂无账号记录"
+                onShowTooltip={showTooltip}
+                onHideTooltip={hideTooltip}
+              />
             </div>
-            <HorizontalBarChart
-              data={funnelRows}
-              scaleMax={users.funnel[0]?.count ?? 0}
-              showPct
-              emptyText="暂无账号记录"
-              onShowTooltip={showTooltip}
-              onHideTooltip={hideTooltip}
-            />
-          </div>
+          )}
 
-          <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
+          <div
+            className={[
+              'min-w-0 rounded-xl border border-default-200 bg-content1 p-4',
+              isFiltered ? 'md:col-span-2' : '',
+            ].join(' ')}
+          >
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="text-[14px] font-semibold text-foreground">{activeDaysHeading}</h3>
               {usageSince && <span className="text-[12px] text-default-500">{usageSince}</span>}
@@ -866,11 +990,90 @@ export default function AdminUsagePage() {
               data={activeDaysBars}
               showAllValues
               axisStep={1}
-              emptyText="暂无使用记录"
+              emptyText={isFiltered ? '还没有数据' : '暂无使用记录'}
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
             />
           </div>
+
+          {!isFiltered && (
+            <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-[14px] font-semibold text-foreground">各系统使用情况</h3>
+                {clientSince && <span className="text-[12px] text-default-500">{clientSince}</span>}
+              </div>
+              {users.byPlatform.length === 0 ? (
+                <div className="mt-3 flex h-[140px] items-center justify-center rounded-lg border border-dashed border-default-200 text-[13px] text-default-500">
+                  还没有数据
+                </div>
+              ) : (
+                <div className="mt-2 overflow-x-auto">
+                  <table className="w-full border-collapse text-[14px]">
+                    <thead>
+                      <tr>
+                        <th className="py-2 pl-0 pr-2 text-left text-[13px] font-medium text-default-500">系统</th>
+                        <th className="py-2 pl-2 text-right text-[13px] font-medium text-default-500">在用的人</th>
+                        <th className="py-2 pl-3 text-right text-[13px] font-medium text-default-500">上屏的词数</th>
+                        <th className="py-2 pl-3 text-right text-[13px] font-medium text-default-500">每人每天</th>
+                        <th className="py-2 pl-3 text-right text-[13px] font-medium text-default-500">AI 采用</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {users.byPlatform.map(row => {
+                        const clickable = row.platform !== 'unknown'
+                        return (
+                          <tr
+                            key={row.platform}
+                            tabIndex={clickable ? 0 : undefined}
+                            role={clickable ? 'button' : undefined}
+                            aria-label={clickable ? `筛选查看 ${row.label}` : undefined}
+                            onClick={clickable ? () => handleSelectPlatform(row.platform as AppPlatformId) : undefined}
+                            onKeyDown={clickable
+                              ? e => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault()
+                                    handleSelectPlatform(row.platform as AppPlatformId)
+                                  }
+                                }
+                              : undefined}
+                            className={[
+                              'border-t border-default-200',
+                              clickable
+                                ? 'cursor-pointer transition-colors hover:bg-content2/60 focus-visible:outline-2 focus-visible:outline-primary'
+                                : '',
+                            ].join(' ')}
+                          >
+                            <td className="whitespace-nowrap py-2 pl-0 pr-2 text-left text-foreground">{row.label}</td>
+                            <td className="whitespace-nowrap py-2 pl-2 text-right text-foreground tabular-nums">{fmt(row.activeUsers)}</td>
+                            <td className="whitespace-nowrap py-2 pl-3 text-right text-foreground tabular-nums">{fmt(row.wordCommits)}</td>
+                            <td className="whitespace-nowrap py-2 pl-3 text-right text-foreground tabular-nums">{fmt(row.wordsPerPersonDay)}</td>
+                            <td className="whitespace-nowrap py-2 pl-3 text-right text-foreground tabular-nums">
+                              {row.aiAdoptionPct === null ? '—' : `${row.aiAdoptionPct}%`}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isFiltered && (
+            <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-[14px] font-semibold text-foreground">各版本在用的人</h3>
+                {clientSince && <span className="text-[12px] text-default-500">{clientSince}</span>}
+              </div>
+              <HorizontalBarChart
+                data={versionUsageRows}
+                emptyText="还没有数据"
+                onShowTooltip={showTooltip}
+                onHideTooltip={hideTooltip}
+              />
+            </div>
+          )}
         </div>
       </section>
 
@@ -888,30 +1091,37 @@ export default function AdminUsagePage() {
             <VerticalBarChart
               data={dailyCdnBars}
               showAllValues={data.days === 7 || dailyCdnBars.length <= 7}
-              emptyText="暂无 CDN 下载记录"
+              emptyText={isFiltered ? '还没有数据' : '暂无 CDN 下载记录'}
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
             />
           </div>
 
-          <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="text-[14px] font-semibold text-foreground">各系统，GitHub 累计</h3>
-              <span className="text-[12px] text-default-500">
-                {downloads.githubSnapshotDateKey
-                  ? `截至 ${formatMonthDay(downloads.githubSnapshotDateKey)}`
-                  : '尚未同步'}
-              </span>
+          {!isFiltered && (
+            <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-[14px] font-semibold text-foreground">各系统，GitHub 累计</h3>
+                <span className="text-[12px] text-default-500">
+                  {downloads.githubSnapshotDateKey
+                    ? `截至 ${formatMonthDay(downloads.githubSnapshotDateKey)}`
+                    : '尚未同步'}
+                </span>
+              </div>
+              <HorizontalBarChart
+                data={platformRows}
+                emptyText="暂无 GitHub 下载记录"
+                onShowTooltip={showTooltip}
+                onHideTooltip={hideTooltip}
+              />
             </div>
-            <HorizontalBarChart
-              data={platformRows}
-              emptyText="暂无 GitHub 下载记录"
-              onShowTooltip={showTooltip}
-              onHideTooltip={hideTooltip}
-            />
-          </div>
+          )}
 
-          <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
+          <div
+            className={[
+              'min-w-0 rounded-xl border border-default-200 bg-content1 p-4',
+              isFiltered ? 'md:col-span-2' : '',
+            ].join(' ')}
+          >
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="text-[14px] font-semibold text-foreground">各版本</h3>
               <span className="text-[12px] text-default-500">
@@ -925,7 +1135,7 @@ export default function AdminUsagePage() {
             </div>
             {downloads.versions.length === 0 ? (
               <div className="mt-3 flex h-[140px] items-center justify-center rounded-lg border border-dashed border-default-200 text-[13px] text-default-500">
-                暂无版本下载记录
+                {isFiltered ? '还没有数据' : '暂无版本下载记录'}
               </div>
             ) : (
               <div className="mt-2 overflow-x-auto">
@@ -960,40 +1170,42 @@ export default function AdminUsagePage() {
         </div>
       </section>
 
-      {/* Website Visits section */}
-      <section aria-labelledby="v">
-        <h2 id="v" className="mb-3 mt-8 scroll-mt-20 text-[19px] font-semibold leading-[1.3] text-foreground">
-          网站访问
-        </h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="text-[14px] font-semibold text-foreground">每天访问次数</h3>
-              {viewsSince && <span className="text-[12px] text-default-500">{viewsSince}</span>}
+      {/* Website Visits section (unfiltered only) */}
+      {!isFiltered && (
+        <section aria-labelledby="v">
+          <h2 id="v" className="mb-3 mt-8 scroll-mt-20 text-[19px] font-semibold leading-[1.3] text-foreground">
+            网站访问
+          </h2>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-[14px] font-semibold text-foreground">每天访问次数</h3>
+                {viewsSince && <span className="text-[12px] text-default-500">{viewsSince}</span>}
+              </div>
+              <VerticalBarChart
+                data={dailyViewBars}
+                showAllValues={data.days === 7 || dailyViewBars.length <= 7}
+                emptyText="暂无访问记录"
+                onShowTooltip={showTooltip}
+                onHideTooltip={hideTooltip}
+              />
             </div>
-            <VerticalBarChart
-              data={dailyViewBars}
-              showAllValues={data.days === 7 || dailyViewBars.length <= 7}
-              emptyText="暂无访问记录"
-              onShowTooltip={showTooltip}
-              onHideTooltip={hideTooltip}
-            />
-          </div>
 
-          <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="text-[14px] font-semibold text-foreground">各页面</h3>
-              {viewsSince && <span className="text-[12px] text-default-500">{viewsSince}</span>}
+            <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-[14px] font-semibold text-foreground">各页面</h3>
+                {viewsSince && <span className="text-[12px] text-default-500">{viewsSince}</span>}
+              </div>
+              <HorizontalBarChart
+                data={pageRows}
+                emptyText="暂无页面访问记录"
+                onShowTooltip={showTooltip}
+                onHideTooltip={hideTooltip}
+              />
             </div>
-            <HorizontalBarChart
-              data={pageRows}
-              emptyText="暂无页面访问记录"
-              onShowTooltip={showTooltip}
-              onHideTooltip={hideTooltip}
-            />
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {tooltip && (
         <div

@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server'
+import type { AppPlatformId } from '@/lib/appReleases'
 import { checkAdminPermission } from '@/lib/adminAuth'
 import {
   InvalidUsageRangeError,
   getAdminUsageStats,
   isValidMonthKey,
+  isValidUsagePlatform,
   type UsageRangeDays,
 } from '@/lib/services/usageStats'
 
@@ -22,6 +24,7 @@ export async function GET(request: Request) {
   const url = new URL(request.url)
   const rawDays = url.searchParams.get('days')
   const rawMonth = url.searchParams.get('month')
+  const rawPlatform = url.searchParams.get('platform')
 
   if (rawDays !== null && rawMonth !== null) {
     return NextResponse.json(
@@ -30,7 +33,18 @@ export async function GET(request: Request) {
     )
   }
 
-  let statsInput: { days?: UsageRangeDays; month?: string }
+  let platform: AppPlatformId | undefined
+  if (rawPlatform !== null) {
+    if (!isValidUsagePlatform(rawPlatform)) {
+      return NextResponse.json(
+        { error: '无效的系统参数，仅支持 macos、windows、linux、android 或 ios' },
+        { status: 400, headers: NO_STORE_HEADERS },
+      )
+    }
+    platform = rawPlatform
+  }
+
+  let statsInput: { days?: UsageRangeDays; month?: string; platform?: AppPlatformId }
   if (rawMonth !== null) {
     if (!isValidMonthKey(rawMonth)) {
       return NextResponse.json(
@@ -38,7 +52,7 @@ export async function GET(request: Request) {
         { status: 400, headers: NO_STORE_HEADERS },
       )
     }
-    statsInput = { month: rawMonth }
+    statsInput = { month: rawMonth, ...(platform ? { platform } : {}) }
   } else if (rawDays !== null) {
     const parsed = Number(rawDays)
     if (!Number.isInteger(parsed) || !ALLOWED_DAYS.has(parsed as UsageRangeDays)) {
@@ -47,9 +61,9 @@ export async function GET(request: Request) {
         { status: 400, headers: NO_STORE_HEADERS },
       )
     }
-    statsInput = { days: parsed as UsageRangeDays }
+    statsInput = { days: parsed as UsageRangeDays, ...(platform ? { platform } : {}) }
   } else {
-    statsInput = { days: 7 }
+    statsInput = { days: 7, ...(platform ? { platform } : {}) }
   }
 
   try {

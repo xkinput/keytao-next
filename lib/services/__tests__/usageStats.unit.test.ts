@@ -430,7 +430,7 @@ describe('GET /api/admin/usage permissions and validation', () => {
 
   it('caches admin usage stats per days/month for 55 seconds, shares in-flight work, and bounds cache size', async () => {
     expect(ADMIN_USAGE_CACHE_TTL_MS).toBe(55 * 1000)
-    expect(ADMIN_USAGE_CACHE_MAX_ENTRIES).toBe(8)
+    expect(ADMIN_USAGE_CACHE_MAX_ENTRIES).toBe(24)
 
     let releaseCount!: () => void
     const gate = new Promise<void>(resolve => {
@@ -523,5 +523,41 @@ describe('GET /api/admin/usage permissions and validation', () => {
       triggerGithubSync: true,
     })
     expect(db.dailyMetric.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('validates platform query param and includes platform in bounded cache keys', async () => {
+    const authAdmin = () => {
+      getSession.mockResolvedValueOnce({ id: 5 })
+      db.user.findUnique.mockResolvedValueOnce({ id: 5, roles: [{ value: 'R:ROOT' }] })
+    }
+
+    for (const bad of ['', 'unknown', 'solaris', 'MacOS']) {
+      authAdmin()
+      const res = await getAdminUsage(
+        new Request(`https://keytao.rea.ink/api/admin/usage?days=7&platform=${bad}`),
+      )
+      expect(res.status).toBe(400)
+    }
+
+    authAdmin()
+    const okIos = await getAdminUsage(
+      new Request('https://keytao.rea.ink/api/admin/usage?days=7&platform=ios'),
+    )
+    expect(okIos.status).toBe(200)
+    const iosJson = await okIos.json()
+    expect(iosJson.platform).toBe('ios')
+
+    // Platform is part of the cache key and total cache entries stay bounded <= ADMIN_USAGE_CACHE_MAX_ENTRIES
+    resetUsageStatsRuntimeState()
+    db.aiUsageDaily.aggregate.mockResolvedValue({ _min: { dateKey: '2026-01-01' } })
+    const t0 = new Date('2027-01-02T12:00:00+08:00')
+    const platforms = [null, 'macos', 'windows', 'linux', 'android', 'ios'] as const
+    const months = ['2026-08', '2026-09', '2026-10', '2026-11', '2026-12']
+    for (const p of platforms) {
+      for (const m of months) {
+        await getAdminUsageStats({ month: m, platform: p, now: t0, skipExternalSync: true })
+      }
+    }
+    expect(getAdminUsageCacheSizeForTests()).toBeLessThanOrEqual(ADMIN_USAGE_CACHE_MAX_ENTRIES)
   })
 })

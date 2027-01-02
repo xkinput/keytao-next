@@ -6,6 +6,11 @@ export interface UsageFinding {
     | 'ended_unpaid_trials'
     | 'install_conversion'
     | 'top_page'
+    | 'cross_device'
+    | 'platform_top_words'
+    | 'platform_users_delta'
+    | 'outdated_versions'
+    | 'platform_low_ai'
   headline: string
   detail: string
   linkLabel: string
@@ -20,6 +25,17 @@ export interface UsageFindingsPeriod {
   prevLabel: string
   /** True for rolling day ranges and the running month; false for finished past months. */
   isRunning: boolean
+}
+
+export interface PlatformFindingInput {
+  platform: string
+  label: string
+  activeUsers: number
+  personDays: number
+  wordCommits: number
+  prevActiveUsers: number | null
+  aiShownCount: number
+  aiAcceptedCount: number
 }
 
 export interface UsageFindingsInput {
@@ -55,6 +71,19 @@ export interface UsageFindingsInput {
   totalPageViews: number
   /** Top named page (excluding '其他') in the selected range. */
   topNamedPage: { route: string; label: string; views: number } | null
+  /** Cross-device usage among users of known platforms (unfiltered only). */
+  crossDevice?: {
+    knownPlatformUsers: number
+    bothUsers: number
+  } | null
+  /** Per-platform metrics for known platforms (unfiltered only, excluding unknown). */
+  platformStats?: PlatformFindingInput[] | null
+  /** Users still on versions older than the latest stable release (unfiltered only). */
+  versionFreshness?: {
+    latestStableVersion: string
+    versionedUsers: number
+    outdatedUsers: number
+  } | null
 }
 
 function fmt(n: number): string {
@@ -216,6 +245,146 @@ export function buildUsageFindings(input: UsageFindingsInput): UsageFinding[] {
       linkLabel: '看访问',
       href: '#v',
     })
+  }
+
+  // 7. People who use both a phone and a computer (unfiltered only)
+  if (
+    input.crossDevice
+    && input.crossDevice.knownPlatformUsers >= 5
+    && input.crossDevice.bothUsers >= 1
+    && (input.crossDevice.bothUsers >= 2
+      || input.crossDevice.bothUsers / input.crossDevice.knownPlatformUsers >= 0.15)
+  ) {
+    const { knownPlatformUsers, bothUsers } = input.crossDevice
+    findings.push({
+      id: 'cross_device',
+      headline: bothUsers / knownPlatformUsers >= 0.3
+        ? '不少用户手机和电脑都在用。'
+        : '有人手机和电脑都在用。',
+      detail: `${fmt(knownPlatformUsers)} 个人里有 ${fmt(bothUsers)} 个手机和电脑都在用。`,
+      linkLabel: '看各系统',
+      href: '#u',
+    })
+  }
+
+  // 8. Platform where a person writes most per day against the average (unfiltered only)
+  const platformStats = input.platformStats ?? []
+  const wordEligible = platformStats.filter(p => p.activeUsers >= 5 && p.personDays > 0)
+  if (wordEligible.length >= 2) {
+    const totalWords = wordEligible.reduce((sum, p) => sum + p.wordCommits, 0)
+    const totalPersonDays = wordEligible.reduce((sum, p) => sum + p.personDays, 0)
+    const overallAvg = totalPersonDays > 0 ? totalWords / totalPersonDays : 0
+    let top = wordEligible[0]
+    let topAvg = top.wordCommits / top.personDays
+    for (const candidate of wordEligible.slice(1)) {
+      const avg = candidate.wordCommits / candidate.personDays
+      if (avg > topAvg) {
+        top = candidate
+        topAvg = avg
+      }
+    }
+    if (overallAvg >= 100 && topAvg >= overallAvg * 1.25) {
+      findings.push({
+        id: 'platform_top_words',
+        headline: `${top.label} 上每人每天打得最多。`,
+        detail: `${top.label} 平均每人每天上屏 ${fmt(topAvg)} 词，全部系统平均 ${fmt(overallAvg)} 词。`,
+        linkLabel: '看各系统',
+        href: '#u',
+      })
+    }
+  }
+
+  // 9. Platform with the largest growth or loss of people against the earlier period (unfiltered only)
+  let biggestDelta: {
+    label: string
+    activeUsers: number
+    prevActiveUsers: number
+    diff: number
+    ratio: number
+  } | null = null
+  for (const p of platformStats) {
+    if (p.prevActiveUsers === null || p.prevActiveUsers < 5) continue
+    const diff = p.activeUsers - p.prevActiveUsers
+    const ratio = diff / p.prevActiveUsers
+    if (Math.abs(diff) < 2 || Math.abs(ratio) < 0.2) continue
+    if (
+      !biggestDelta
+      || Math.abs(diff) > Math.abs(biggestDelta.diff)
+      || (Math.abs(diff) === Math.abs(biggestDelta.diff) && Math.abs(ratio) > Math.abs(biggestDelta.ratio))
+    ) {
+      biggestDelta = {
+        label: p.label,
+        activeUsers: p.activeUsers,
+        prevActiveUsers: p.prevActiveUsers,
+        diff,
+        ratio,
+      }
+    }
+  }
+  if (biggestDelta) {
+    const pct = Math.round(Math.abs(biggestDelta.ratio) * 100)
+    const direction = biggestDelta.diff > 0 ? '多了' : '少了'
+    findings.push({
+      id: 'platform_users_delta',
+      headline: `${biggestDelta.label} 在用的人比${period.prevLabel}${direction} ${pct}%。`,
+      detail: `${period.label}有 ${fmt(biggestDelta.activeUsers)} 人，${period.prevLabel}是 ${fmt(biggestDelta.prevActiveUsers)} 人。`,
+      linkLabel: '看各系统',
+      href: '#u',
+    })
+  }
+
+  // 10. People still on versions older than the newest stable one (unfiltered only)
+  if (
+    input.versionFreshness
+    && input.versionFreshness.versionedUsers >= 5
+    && (input.versionFreshness.outdatedUsers >= 5
+      || (input.versionFreshness.outdatedUsers >= 3
+        && input.versionFreshness.outdatedUsers / input.versionFreshness.versionedUsers >= 0.2))
+  ) {
+    const { latestStableVersion, versionedUsers, outdatedUsers } = input.versionFreshness
+    findings.push({
+      id: 'outdated_versions',
+      headline: `还有 ${fmt(outdatedUsers)} 个人在用 ${latestStableVersion} 之前的版本。`,
+      detail: `报了版本号的 ${fmt(versionedUsers)} 个人里，有 ${fmt(outdatedUsers)} 个还没有升到 ${latestStableVersion}。`,
+      linkLabel: '看各版本',
+      href: '#u',
+    })
+  }
+
+  // 11. Platform with a clearly lower AI acceptance (unfiltered only)
+  const aiEligible = platformStats.filter(p => p.activeUsers >= 5 && p.aiShownCount >= 20)
+  if (aiEligible.length >= 2) {
+    const clampRate = (accepted: number, shown: number) =>
+      Math.min(1, Math.max(0, accepted / shown))
+    let lowest = aiEligible[0]
+    let lowestRate = clampRate(lowest.aiAcceptedCount, lowest.aiShownCount)
+    for (const candidate of aiEligible.slice(1)) {
+      const rate = clampRate(candidate.aiAcceptedCount, candidate.aiShownCount)
+      if (rate < lowestRate) {
+        lowest = candidate
+        lowestRate = rate
+      }
+    }
+    const otherShown = aiEligible.reduce(
+      (sum, p) => (p.platform === lowest.platform ? sum : sum + p.aiShownCount),
+      0,
+    )
+    const otherAccepted = aiEligible.reduce(
+      (sum, p) => (p.platform === lowest.platform ? sum : sum + p.aiAcceptedCount),
+      0,
+    )
+    if (otherShown >= 20) {
+      const otherRate = clampRate(otherAccepted, otherShown)
+      if (otherRate - lowestRate >= 0.1 && lowestRate <= otherRate * 0.7) {
+        findings.push({
+          id: 'platform_low_ai',
+          headline: `${lowest.label} 的 AI 采用明显偏低。`,
+          detail: `${lowest.label} 展示 ${fmt(lowest.aiShownCount)} 次、采用 ${fmt(lowest.aiAcceptedCount)} 次（${Math.round(lowestRate * 100)}%），其他系统合并为 ${Math.round(otherRate * 100)}%。`,
+          linkLabel: '看各系统',
+          href: '#u',
+        })
+      }
+    }
   }
 
   return findings

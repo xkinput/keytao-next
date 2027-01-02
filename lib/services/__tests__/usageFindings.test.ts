@@ -257,4 +257,112 @@ describe('buildUsageFindings', () => {
       detail: '1 月有 15 人在用，上月同期是 10 人。',
     })
   })
+
+  it('reports cross-device, top-words platform, largest platform delta, outdated versions, and low AI acceptance', () => {
+    const findings = buildUsageFindings(baseInput({
+      crossDevice: { knownPlatformUsers: 12, bothUsers: 4 },
+      platformStats: [
+        {
+          platform: 'macos',
+          label: 'macOS',
+          activeUsers: 10,
+          personDays: 30,
+          wordCommits: 60000, // 2000/person-day
+          prevActiveUsers: 6,
+          aiShownCount: 200,
+          aiAcceptedCount: 70, // 35%
+        },
+        {
+          platform: 'windows',
+          label: 'Windows',
+          activeUsers: 8,
+          personDays: 30,
+          wordCommits: 24000, // 800/person-day
+          prevActiveUsers: 10,
+          aiShownCount: 150,
+          aiAcceptedCount: 45, // 30%
+        },
+        {
+          platform: 'ios',
+          label: 'iPhone',
+          activeUsers: 6,
+          personDays: 20,
+          wordCommits: 8000, // 400/person-day
+          prevActiveUsers: null,
+          aiShownCount: 100,
+          aiAcceptedCount: 12, // 12% vs other 33%
+        },
+      ],
+      versionFreshness: {
+        latestStableVersion: '4.0.0',
+        versionedUsers: 14,
+        outdatedUsers: 5,
+      },
+    }))
+
+    expect(findings.map(f => f.id)).toEqual([
+      'cross_device',
+      'platform_top_words',
+      'platform_users_delta',
+      'outdated_versions',
+      'platform_low_ai',
+    ])
+    expect(findings[0]).toMatchObject({
+      id: 'cross_device',
+      detail: '12 个人里有 4 个手机和电脑都在用。',
+      href: '#u',
+    })
+    expect(findings[1]).toMatchObject({
+      id: 'platform_top_words',
+      headline: 'macOS 上每人每天打得最多。',
+      detail: 'macOS 平均每人每天上屏 2,000 词，全部系统平均 1,150 词。',
+    })
+    expect(findings[2]).toMatchObject({
+      id: 'platform_users_delta',
+      headline: 'macOS 在用的人比前 7 天多了 67%。',
+      detail: '这 7 天有 10 人，前 7 天是 6 人。',
+    })
+    expect(findings[3]).toMatchObject({
+      id: 'outdated_versions',
+      headline: '还有 5 个人在用 4.0.0 之前的版本。',
+    })
+    expect(findings[4]).toMatchObject({
+      id: 'platform_low_ai',
+      headline: 'iPhone 的 AI 采用明显偏低。',
+    })
+  })
+
+  it('suppresses platform findings when compared groups have fewer than 5 people', () => {
+    const thin = buildUsageFindings(baseInput({
+      crossDevice: { knownPlatformUsers: 4, bothUsers: 2 },
+      platformStats: [
+        {
+          platform: 'macos',
+          label: 'macOS',
+          activeUsers: 4,
+          personDays: 10,
+          wordCommits: 20000,
+          prevActiveUsers: 4,
+          aiShownCount: 100,
+          aiAcceptedCount: 40,
+        },
+        {
+          platform: 'ios',
+          label: 'iPhone',
+          activeUsers: 4,
+          personDays: 10,
+          wordCommits: 2000,
+          prevActiveUsers: 4,
+          aiShownCount: 100,
+          aiAcceptedCount: 5,
+        },
+      ],
+      versionFreshness: {
+        latestStableVersion: '4.0.0',
+        versionedUsers: 4,
+        outdatedUsers: 4,
+      },
+    }))
+    expect(thin).toEqual([])
+  })
 })
