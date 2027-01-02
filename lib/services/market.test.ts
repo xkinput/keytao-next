@@ -44,11 +44,14 @@ import {
   MARKET_KEYBOARD_MAX_CONTENT_BYTES,
   MARKET_LIKE_RATE_LIMIT,
   MARKET_MARKS_MAX_ITEMS,
+  MARKET_MAX_DOWNLOADS_PER_USER_ITEM,
   MARKET_THEME_MAX_CONTENT_BYTES,
   MARKET_UPLOAD_MAX_REQUEST_BYTES,
   MarketError,
+  parseMarketDownloadPlatform,
   parseMarketSort,
   reportMarketItem,
+  userDownloadActorKey,
   validateAndApplyMarketPatch,
   validateAndNormalizeMarketUpload,
 } from '@/lib/services/market'
@@ -1447,18 +1450,34 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     }
   })
 
-  it('derives item-scoped anonymous HMAC actor keys without exposing raw IP', () => {
+  it('parses download platforms and derives platform-scoped user and anonymous actor keys', () => {
+    for (const platform of ['windows', 'macos', 'linux', 'android', 'ios'] as const) {
+      expect(parseMarketDownloadPlatform(platform)).toBe(platform)
+    }
+    for (const invalid of [null, undefined, '', 'MACOS', 'Windows', 'freebsd', 'macos ', 'web']) {
+      expect(parseMarketDownloadPlatform(invalid)).toBeNull()
+    }
+
+    expect(userDownloadActorKey(42)).toBe('u:42')
+    expect(userDownloadActorKey(42, null)).toBe('u:42')
+    expect(userDownloadActorKey(42, 'macos')).toBe('u:42:macos')
+
     const ip = '203.0.113.42'
     const k1 = deriveAnonymousDownloadActorKey('item_a', ip)
-    const k1Repeat = deriveAnonymousDownloadActorKey('item_a', ip)
+    const k1Repeat = deriveAnonymousDownloadActorKey('item_a', ip, null)
+    const k1Mac = deriveAnonymousDownloadActorKey('item_a', ip, 'macos')
+    const k1Win = deriveAnonymousDownloadActorKey('item_a', ip, 'windows')
     const k2 = deriveAnonymousDownloadActorKey('item_b', ip)
     const kOtherIp = deriveAnonymousDownloadActorKey('item_a', '203.0.113.43')
 
     expect(k1.startsWith('a:')).toBe(true)
     expect(k1).toBe(k1Repeat)
+    expect(k1Mac).toBe(`${k1}:macos`)
+    expect(k1Win).toBe(`${k1}:windows`)
     expect(k1).not.toBe(k2)
     expect(k1).not.toBe(kOtherIp)
     expect(k1).not.toContain(ip)
+    expect(k1Mac).not.toContain(ip)
   })
 
   it('returns downloadCount/likeCount and public cache headers on GET /items with sort & cursor validation', async () => {
@@ -1544,7 +1563,7 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     expect((await badSortRes.json()).code).toBe('invalid')
   })
 
-  it('handles POST /download for no-ip, hidden item, own item, and rate limit with private, no-store', async () => {
+  it('handles POST /download for no-ip, hidden item, own item, 5-row cap, and rate limit with private, no-store', async () => {
     // 1. Anonymous without IP: reads item, writes nothing (no rate limit, no transaction)
     const findUniqueSpy = vi.spyOn(prisma.marketItem, 'findUnique').mockResolvedValueOnce({
       status: 'PUBLISHED',
@@ -1596,18 +1615,27 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     expect(limitedRes.headers.get('retry-after')).toBe('46')
     expect((await limitedRes.json()).code).toBe('rate_limited')
 
-    // 4. Author's own download -> returns counts without writing a row
+    // 4. Author's own download counts like any other signed-in user (platform key u:7:macos)
     mockAuth.getSession.mockResolvedValueOnce({ id: 7, name: 'author' })
+    const ownQueryRaw = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { id: 'item_own', userId: 7, status: 'PUBLISHED', downloadCount: 5, likeCount: 2 },
+      ])
+      .mockResolvedValueOnce([]) // takeover found no anonymous row
+      .mockResolvedValueOnce([{ actorKey: 'u:7:macos' }]) // insert succeeded
+      .mockResolvedValueOnce([{ downloadCount: 6, likeCount: 2 }]) // counter bumped
+    const ownFindMany = vi.fn().mockResolvedValueOnce([])
     const fakeTx = {
       $executeRaw: vi.fn(async () => 0),
-      $queryRaw: vi.fn().mockResolvedValueOnce([
-        { id: 'item_own', userId: 7, status: 'PUBLISHED', downloadCount: 5, likeCount: 2 },
-      ]),
-      marketDownload: { findUnique: vi.fn() },
+      $queryRaw: ownQueryRaw,
+      marketDownload: { findMany: ownFindMany },
     }
-    txSpy.mockImplementationOnce(async (fn: unknown) => (fn as (tx: typeof fakeTx) => Promise<unknown>)(fakeTx))
+    txSpy.mockImplementationOnce(async (fn: unknown) =>
+      (fn as (tx: typeof fakeTx) => Promise<unknown>)(fakeTx),
+    )
     const ownRes = await downloadItemRoute(
-      new NextRequest('http://localhost/api/market/items/item_own/download', {
+      new NextRequest('http://localhost/api/market/items/item_own/download?platform=macos', {
         method: 'POST',
         headers: { authorization: 'Bearer tok', 'x-real-ip': '203.0.113.10' },
       }),
@@ -1615,9 +1643,42 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     )
     expect(ownRes.status).toBe(200)
     expect(ownRes.headers.get('cache-control')).toBe('private, no-store')
-    expect(await ownRes.json()).toEqual({ downloadCount: 5, likeCount: 2, liked: false })
-    expect(fakeTx.marketDownload.findUnique).not.toHaveBeenCalled()
-    expect(fakeTx.$queryRaw).toHaveBeenCalledTimes(1)
+    expect(await ownRes.json()).toEqual({ downloadCount: 6, likeCount: 2, liked: false })
+    expect(ownFindMany).toHaveBeenCalledWith({
+      where: { itemId: 'item_own', userId: 7 },
+      select: { actorKey: true, likedAt: true },
+    })
+    expect(ownQueryRaw).toHaveBeenCalledTimes(4)
+
+    // 5. Person already at the 5-row cap: sixth key is not inserted and preserves liked status
+    mockAuth.getSession.mockResolvedValueOnce({ id: 8, name: 'u8' })
+    const capQueryRaw = vi.fn().mockResolvedValueOnce([
+      { id: 'item_cap', userId: 1, status: 'PUBLISHED', downloadCount: 5, likeCount: 1 },
+    ])
+    const capRows = ['u:8', 'u:8:windows', 'u:8:macos', 'u:8:linux', 'u:8:android'].map(
+      (actorKey, idx) => ({
+        actorKey,
+        likedAt: idx === 0 ? new Date('2026-12-30T00:00:00.000Z') : null,
+      }),
+    )
+    expect(capRows).toHaveLength(MARKET_MAX_DOWNLOADS_PER_USER_ITEM)
+    txSpy.mockImplementationOnce(async (fn: unknown) =>
+      (fn as (tx: unknown) => Promise<unknown>)({
+        $executeRaw: vi.fn(async () => 0),
+        $queryRaw: capQueryRaw,
+        marketDownload: { findMany: vi.fn().mockResolvedValueOnce(capRows) },
+      }),
+    )
+    const capRes = await downloadItemRoute(
+      new NextRequest('http://localhost/api/market/items/item_cap/download?platform=ios', {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok', 'x-real-ip': '203.0.113.10' },
+      }),
+      { params: Promise.resolve({ id: 'item_cap' }) },
+    )
+    expect(capRes.status).toBe(200)
+    expect(await capRes.json()).toEqual({ downloadCount: 5, likeCount: 1, liked: true })
+    expect(capQueryRaw).toHaveBeenCalledTimes(1)
   })
 
   it('handles PUT /like for auth, limits, invalid body, hidden item, own item, not_downloaded, and success', async () => {
@@ -1709,7 +1770,7 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
         $queryRaw: vi.fn().mockResolvedValueOnce([
           { id: 'item_1', userId: 1, status: 'PUBLISHED', downloadCount: 1, likeCount: 0 },
         ]),
-        marketDownload: { findUnique: vi.fn().mockResolvedValueOnce(null) },
+        marketDownload: { findMany: vi.fn().mockResolvedValueOnce([]) },
       }),
     )
     const noDl = await likeItemRoute(makeLikeReq({ liked: true }), {
@@ -1719,7 +1780,7 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     expect(noDl.headers.get('cache-control')).toBe('private, no-store')
     expect((await noDl.json()).code).toBe('not_downloaded')
 
-    // 7. Valid like -> 200 { downloadCount, likeCount, liked: true }, private, no-store
+    // 7. Valid like with multiple platform rows -> sets likedAt on oldest row only
     mockAuth.getSession.mockResolvedValueOnce({ id: 2, name: 'u2' })
     const queryRaw = vi
       .fn()
@@ -1733,7 +1794,10 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
         $executeRaw: vi.fn(async () => 0),
         $queryRaw: queryRaw,
         marketDownload: {
-          findUnique: vi.fn().mockResolvedValueOnce({ likedAt: null }),
+          findMany: vi.fn().mockResolvedValueOnce([
+            { actorKey: 'u:2:macos', likedAt: null },
+            { actorKey: 'u:2:windows', likedAt: null },
+          ]),
           update: updateDownload,
         },
       }),
@@ -1745,9 +1809,45 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     expect(okLike.headers.get('cache-control')).toBe('private, no-store')
     expect(await okLike.json()).toEqual({ downloadCount: 4, likeCount: 2, liked: true })
     expect(updateDownload).toHaveBeenCalledTimes(1)
+    expect(updateDownload).toHaveBeenCalledWith({
+      where: { itemId_actorKey: { itemId: 'item_1', actorKey: 'u:2:macos' } },
+      data: { likedAt: expect.any(Date) },
+    })
+
+    // 8. Unlike with multiple rows -> clears likedAt on all rows via updateMany
+    mockAuth.getSession.mockResolvedValueOnce({ id: 2, name: 'u2' })
+    const unlikeQueryRaw = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { id: 'item_1', userId: 1, status: 'PUBLISHED', downloadCount: 4, likeCount: 2 },
+      ])
+      .mockResolvedValueOnce([{ downloadCount: 4, likeCount: 1 }])
+    const updateManyDownload = vi.fn().mockResolvedValueOnce({ count: 1 })
+    txSpy.mockImplementationOnce(async (fn: unknown) =>
+      (fn as (tx: unknown) => Promise<unknown>)({
+        $executeRaw: vi.fn(async () => 0),
+        $queryRaw: unlikeQueryRaw,
+        marketDownload: {
+          findMany: vi.fn().mockResolvedValueOnce([
+            { actorKey: 'u:2:macos', likedAt: new Date('2026-12-30T09:00:00.000Z') },
+            { actorKey: 'u:2:windows', likedAt: null },
+          ]),
+          updateMany: updateManyDownload,
+        },
+      }),
+    )
+    const okUnlike = await likeItemRoute(makeLikeReq({ liked: false }), {
+      params: Promise.resolve({ id: 'item_1' }),
+    })
+    expect(okUnlike.status).toBe(200)
+    expect(await okUnlike.json()).toEqual({ downloadCount: 4, likeCount: 1, liked: false })
+    expect(updateManyDownload).toHaveBeenCalledWith({
+      where: { itemId: 'item_1', userId: 2, likedAt: { not: null } },
+      data: { likedAt: null },
+    })
   })
 
-  it('handles GET /marks auth, query limit/filter, answer shape, and private, no-store', async () => {
+  it('handles GET /marks auth, grouped query, answer shape, and private, no-store', async () => {
     mockAuth.getSession.mockResolvedValueOnce(null)
     const unauth = await listMarksRoute()
     expect(unauth.status).toBe(401)
@@ -1755,9 +1855,9 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
     expect((await unauth.json()).code).toBe('unauthorized')
 
     mockAuth.getSession.mockResolvedValueOnce({ id: 9, name: 'u9' })
-    const findManySpy = vi.spyOn(prisma.marketDownload, 'findMany').mockResolvedValueOnce([
-      { itemId: 'item_b', likedAt: new Date('2026-12-30T09:00:00.000Z') },
-      { itemId: 'item_a', likedAt: null },
+    const queryRawSpy = vi.spyOn(prisma, '$queryRaw').mockResolvedValueOnce([
+      { id: 'item_b', liked: true },
+      { id: 'item_a', liked: false },
     ] as never)
     const res = await listMarksRoute()
     expect(res.status).toBe(200)
@@ -1769,11 +1869,12 @@ describe('market sorting, cursors, downloads, likes, and marks (unit)', () => {
         { id: 'item_a', liked: false },
       ],
     })
-    expect(findManySpy).toHaveBeenCalledWith({
-      where: { userId: 9, item: { status: 'PUBLISHED' } },
-      orderBy: [{ createAt: 'desc' }, { itemId: 'desc' }],
-      take: MARKET_MARKS_MAX_ITEMS,
-      select: { itemId: true, likedAt: true },
-    })
+    expect(queryRawSpy).toHaveBeenCalledTimes(1)
+    const [sqlStrings, ...sqlValues] = queryRawSpy.mock.calls[0]
+    const sqlText = Array.isArray(sqlStrings) ? sqlStrings.join(' ') : String(sqlStrings)
+    expect(sqlText).toContain('GROUP BY')
+    expect(sqlText).toContain('BOOL_OR')
+    expect(sqlText).toContain('MAX(')
+    expect(sqlValues).toEqual([9, MARKET_MARKS_MAX_ITEMS])
   })
 })

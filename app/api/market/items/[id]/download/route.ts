@@ -11,7 +11,11 @@ export async function POST(
 ) {
   return handleMarketRoute(async () => {
     const { id } = await params
-    const result = await recordMarketDownload(id, request)
+    const result = await recordMarketDownload(
+      id,
+      request,
+      request.nextUrl.searchParams.get('platform'),
+    )
     return marketJson(result, {
       status: 200,
       cacheControl: 'private, no-store',

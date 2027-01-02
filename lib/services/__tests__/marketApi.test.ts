@@ -1198,7 +1198,7 @@ describe('Market API integration (DB-backed)', () => {
     expect(await prisma.marketDownload.count({ where: { itemId: item.id } })).toBe(0)
     expect(await prisma.rateLimitBucket.count()).toBe(bucketsBefore)
 
-    // Author's own download is not counted and leaves no row; author cannot like (403 own_item).
+    // Author's own download IS counted; author still cannot like (403 own_item).
     const ownDl = await downloadItem(
       makeRequest(`http://localhost/api/market/items/${item.id}/download`, {
         method: 'POST',
@@ -1208,8 +1208,8 @@ describe('Market API integration (DB-backed)', () => {
       { params: Promise.resolve({ id: item.id }) },
     )
     expect(ownDl.status).toBe(200)
-    expect(await ownDl.json()).toEqual({ downloadCount: 0, likeCount: 0, liked: false })
-    expect(await prisma.marketDownload.count({ where: { itemId: item.id } })).toBe(0)
+    expect(await ownDl.json()).toEqual({ downloadCount: 1, likeCount: 0, liked: false })
+    expect(await prisma.marketDownload.count({ where: { itemId: item.id } })).toBe(1)
 
     const ownLike = await likeItem(
       makeRequest(`http://localhost/api/market/items/${item.id}/like`, {
@@ -1234,7 +1234,7 @@ describe('Market API integration (DB-backed)', () => {
     expect(noDlLike.status).toBe(409)
     expect((await noDlLike.json()).code).toBe('not_downloaded')
 
-    // Anonymous download from shared IP, then 2 parallel signed-in takeovers by `other` from same IP -> count stays 1!
+    // Anonymous download from shared IP, then 5 parallel signed-in takeovers by `other` from same IP -> count stays 2!
     const sharedIp = '198.51.100.77'
     const anonDl = await downloadItem(
       makeRequest(`http://localhost/api/market/items/${item.id}/download`, {
@@ -1244,7 +1244,7 @@ describe('Market API integration (DB-backed)', () => {
       { params: Promise.resolve({ id: item.id }) },
     )
     expect(anonDl.status).toBe(200)
-    expect(await anonDl.json()).toEqual({ downloadCount: 1, likeCount: 0, liked: false })
+    expect(await anonDl.json()).toEqual({ downloadCount: 2, likeCount: 0, liked: false })
 
     const takeoverResults = await Promise.all(
       Array.from({ length: 5 }, () =>
@@ -1260,14 +1260,18 @@ describe('Market API integration (DB-backed)', () => {
     )
     for (const res of takeoverResults) {
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ downloadCount: 1, likeCount: 0, liked: false })
+      expect(await res.json()).toEqual({ downloadCount: 2, likeCount: 0, liked: false })
     }
-    const rowsAfterTakeover = await prisma.marketDownload.findMany({ where: { itemId: item.id } })
-    expect(rowsAfterTakeover).toHaveLength(1)
-    expect(rowsAfterTakeover[0].userId).toBe(other.id)
-    expect(rowsAfterTakeover[0].actorKey).toBe(`u:${other.id}`)
+    const rowsAfterTakeover = await prisma.marketDownload.findMany({
+      where: { itemId: item.id },
+      orderBy: { actorKey: 'asc' },
+    })
+    expect(rowsAfterTakeover).toHaveLength(2)
+    const otherRow = rowsAfterTakeover.find((row) => row.userId === other.id)
+    expect(otherRow).toBeDefined()
+    expect(otherRow!.actorKey).toBe(`u:${other.id}`)
 
-    // Another signed-in user (`third`) behind the SAME IP still counts (+1 -> 2)!
+    // Another signed-in user (`third`) behind the SAME IP still counts (+1 -> 3)!
     const thirdDl = await downloadItem(
       makeRequest(`http://localhost/api/market/items/${item.id}/download`, {
         method: 'POST',
@@ -1277,7 +1281,7 @@ describe('Market API integration (DB-backed)', () => {
       { params: Promise.resolve({ id: item.id }) },
     )
     expect(thirdDl.status).toBe(200)
-    expect(await thirdDl.json()).toEqual({ downloadCount: 2, likeCount: 0, liked: false })
+    expect(await thirdDl.json()).toEqual({ downloadCount: 3, likeCount: 0, liked: false })
 
     // 30 parallel downloads by one signed-in user (`other`) on a fresh item -> count 1!
     const createRes2 = await postItem(
@@ -1366,7 +1370,7 @@ describe('Market API integration (DB-backed)', () => {
       { params: Promise.resolve({ id: item.id }) },
     )
     expect(likeItem1.status).toBe(200)
-    expect(await likeItem1.json()).toEqual({ downloadCount: 2, likeCount: 1, liked: true })
+    expect(await likeItem1.json()).toEqual({ downloadCount: 3, likeCount: 1, liked: true })
 
     // Verify GET /marks returns published downloaded items newest first.
     setAuth(otherToken)
@@ -1385,13 +1389,13 @@ describe('Market API integration (DB-backed)', () => {
       makeRequest(`http://localhost/api/market/items/${item.id}`),
       { params: Promise.resolve({ id: item.id }) },
     )
-    expect((await singleRes.json()).item).toMatchObject({ downloadCount: 2, likeCount: 1 })
+    expect((await singleRes.json()).item).toMatchObject({ downloadCount: 3, likeCount: 1 })
 
     setAuth(ownerToken)
     const mineRes = await listMine(makeRequest('http://localhost/api/market/mine', { token: ownerToken }))
     const mineBody = (await mineRes.json()) as { items: Array<{ id: string; downloadCount: number; likeCount: number }> }
     expect(mineBody.items.find((x) => x.id === item.id)).toMatchObject({
-      downloadCount: 2,
+      downloadCount: 3,
       likeCount: 1,
     })
 
@@ -1403,7 +1407,7 @@ describe('Market API integration (DB-backed)', () => {
       }),
       { params: Promise.resolve({ id: item.id }) },
     )
-    expect((await patchRes.json()).item).toMatchObject({ downloadCount: 2, likeCount: 1 })
+    expect((await patchRes.json()).item).toMatchObject({ downloadCount: 3, likeCount: 1 })
 
     // Sorting by downloads / likes / newest + cursor paging + old cursor + cross-sort rejection.
     const sortDownloads = await listItems(
@@ -1651,6 +1655,495 @@ describe('Market API integration (DB-backed)', () => {
       expect(dbItem.downloadCount).toBe(dlCount)
       expect(dbItem.likeCount).toBe(likeCount)
     }
+  })
+
+  it('counts downloads once per platform up to five per person, including authors, multi-row likes, and deduplicated marks', async () => {
+    const createTheme = async (tag: string, name: string) => {
+      const res = await postItem(
+        makeRequest('http://localhost/api/market/items', {
+          method: 'POST',
+          token: ownerToken,
+          body: JSON.stringify({
+            kind: 'theme',
+            name,
+            content: sampleTheme(tag),
+          }),
+        }),
+      )
+      expect(res.status).toBe(201)
+      return ((await res.json()) as { item: { id: string } }).item
+    }
+
+    const assertCounterRowInvariant = async (itemIds: string[]) => {
+      for (const itemId of itemIds) {
+        const [dbItem, dlRows, likeRows] = await Promise.all([
+          prisma.marketItem.findUniqueOrThrow({ where: { id: itemId } }),
+          prisma.marketDownload.count({ where: { itemId } }),
+          prisma.marketDownload.count({ where: { itemId, likedAt: { not: null } } }),
+        ])
+        expect(dbItem.downloadCount).toBe(dlRows)
+        expect(dbItem.likeCount).toBe(likeRows)
+      }
+    }
+
+    const itemFive = await createTheme('plat-five', '五平台测试')
+    const itemCap = await createTheme('plat-cap', '无平台加五平台')
+    const itemAnon = await createTheme('plat-anon', '匿名与接管')
+    const itemParallel = await createTheme('plat-par', '同平台并发')
+    const itemLike = await createTheme('plat-like', '多行喜欢与标记')
+    const itemMarksOlder = await createTheme('plat-older', '标记排序旧项')
+    const allItemIds = [
+      itemFive.id,
+      itemCap.id,
+      itemAnon.id,
+      itemParallel.id,
+      itemLike.id,
+      itemMarksOlder.id,
+    ]
+
+    // 1. Five platforms = 5; same platform twice = 1.
+    const platforms = ['windows', 'macos', 'linux', 'android', 'ios'] as const
+    for (let i = 0; i < platforms.length; i++) {
+      const platform = platforms[i]
+      const res = await downloadItem(
+        makeRequest(`http://localhost/api/market/items/${itemFive.id}/download?platform=${platform}`, {
+          method: 'POST',
+          token: otherToken,
+          headers: { 'x-real-ip': '198.51.100.201' },
+        }),
+        { params: Promise.resolve({ id: itemFive.id }) },
+      )
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ downloadCount: i + 1, likeCount: 0, liked: false })
+    }
+    const repeatMac = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemFive.id}/download?platform=macos`, {
+        method: 'POST',
+        token: otherToken,
+        headers: { 'x-real-ip': '198.51.100.201' },
+      }),
+      { params: Promise.resolve({ id: itemFive.id }) },
+    )
+    expect(repeatMac.status).toBe(200)
+    expect(await repeatMac.json()).toEqual({ downloadCount: 5, likeCount: 0, liked: false })
+    const fiveRows = await prisma.marketDownload.findMany({
+      where: { itemId: itemFive.id, userId: other.id },
+      orderBy: { actorKey: 'asc' },
+    })
+    expect(fiveRows.map((r) => r.actorKey)).toEqual([
+      `u:${other.id}:android`,
+      `u:${other.id}:ios`,
+      `u:${other.id}:linux`,
+      `u:${other.id}:macos`,
+      `u:${other.id}:windows`,
+    ])
+
+    // 2. Author counts per platform too, and still cannot like own item (403 own_item).
+    const authorMac = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemFive.id}/download?platform=macos`, {
+        method: 'POST',
+        token: ownerToken,
+        headers: { 'x-real-ip': '198.51.100.202' },
+      }),
+      { params: Promise.resolve({ id: itemFive.id }) },
+    )
+    expect(authorMac.status).toBe(200)
+    expect(await authorMac.json()).toEqual({ downloadCount: 6, likeCount: 0, liked: false })
+
+    const authorMacAgain = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemFive.id}/download?platform=macos`, {
+        method: 'POST',
+        token: ownerToken,
+        headers: { 'x-real-ip': '198.51.100.202' },
+      }),
+      { params: Promise.resolve({ id: itemFive.id }) },
+    )
+    expect(authorMacAgain.status).toBe(200)
+    expect(await authorMacAgain.json()).toEqual({ downloadCount: 6, likeCount: 0, liked: false })
+
+    const authorWin = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemFive.id}/download?platform=windows`, {
+        method: 'POST',
+        token: ownerToken,
+        headers: { 'x-real-ip': '198.51.100.202' },
+      }),
+      { params: Promise.resolve({ id: itemFive.id }) },
+    )
+    expect(authorWin.status).toBe(200)
+    expect(await authorWin.json()).toEqual({ downloadCount: 7, likeCount: 0, liked: false })
+
+    const authorLike = await likeItem(
+      makeRequest(`http://localhost/api/market/items/${itemFive.id}/like`, {
+        method: 'PUT',
+        token: ownerToken,
+        body: JSON.stringify({ liked: true }),
+      }),
+      { params: Promise.resolve({ id: itemFive.id }) },
+    )
+    expect(authorLike.status).toBe(403)
+    expect((await authorLike.json()).code).toBe('own_item')
+
+    // 3. Row without platform plus five platforms = 5 (6th key is not inserted and not counted).
+    const noPlatRes = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemCap.id}/download`, {
+        method: 'POST',
+        token: otherToken,
+        headers: { 'x-real-ip': '198.51.100.203' },
+      }),
+      { params: Promise.resolve({ id: itemCap.id }) },
+    )
+    expect(noPlatRes.status).toBe(200)
+    expect(await noPlatRes.json()).toEqual({ downloadCount: 1, likeCount: 0, liked: false })
+
+    // Unknown platform value falls back to "no platform" and does not add a second row.
+    const unknownPlatRes = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemCap.id}/download?platform=freebsd`, {
+        method: 'POST',
+        token: otherToken,
+        headers: { 'x-real-ip': '198.51.100.203' },
+      }),
+      { params: Promise.resolve({ id: itemCap.id }) },
+    )
+    expect(unknownPlatRes.status).toBe(200)
+    expect(await unknownPlatRes.json()).toEqual({ downloadCount: 1, likeCount: 0, liked: false })
+
+    for (let i = 0; i < platforms.length; i++) {
+      const platform = platforms[i]
+      const res = await downloadItem(
+        makeRequest(`http://localhost/api/market/items/${itemCap.id}/download?platform=${platform}`, {
+          method: 'POST',
+          token: otherToken,
+          headers: { 'x-real-ip': '198.51.100.203' },
+        }),
+        { params: Promise.resolve({ id: itemCap.id }) },
+      )
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({
+        downloadCount: Math.min(5, i + 2),
+        likeCount: 0,
+        liked: false,
+      })
+    }
+    expect(await prisma.marketDownload.count({ where: { itemId: itemCap.id, userId: other.id } })).toBe(5)
+
+    // Anonymous row without platform + five platforms also caps at 5.
+    const anonCapIp = '198.51.100.208'
+    for (let i = 0; i < 6; i++) {
+      const plat = i === 0 ? '' : platforms[i - 1]
+      const res = await downloadItem(
+        makeRequest(
+          plat
+            ? `http://localhost/api/market/items/${itemCap.id}/download?platform=${plat}`
+            : `http://localhost/api/market/items/${itemCap.id}/download`,
+          {
+            method: 'POST',
+            headers: { 'x-real-ip': anonCapIp },
+          },
+        ),
+        { params: Promise.resolve({ id: itemCap.id }) },
+      )
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({
+        downloadCount: 5 + Math.min(5, i + 1),
+        likeCount: 0,
+        liked: false,
+      })
+    }
+    expect(await prisma.marketDownload.count({ where: { itemId: itemCap.id, userId: null } })).toBe(5)
+
+    // Even when an anonymous row exists for the 6th platform (ios), a user already at 5 rows does not take it over.
+    const anonIosCap = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemCap.id}/download?platform=ios`, {
+        method: 'POST',
+        headers: { 'x-real-ip': '198.51.100.209' },
+      }),
+      { params: Promise.resolve({ id: itemCap.id }) },
+    )
+    expect(await anonIosCap.json()).toEqual({ downloadCount: 11, likeCount: 0, liked: false })
+    const capNoTakeover = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemCap.id}/download?platform=ios`, {
+        method: 'POST',
+        token: otherToken,
+        headers: { 'x-real-ip': '198.51.100.209' },
+      }),
+      { params: Promise.resolve({ id: itemCap.id }) },
+    )
+    expect(await capNoTakeover.json()).toEqual({ downloadCount: 11, likeCount: 0, liked: false })
+    expect(await prisma.marketDownload.count({ where: { itemId: itemCap.id, userId: other.id } })).toBe(5)
+
+    // 4. Not signed in per platform + takeover for the same platform key keeps the number.
+    const anonIp = '198.51.100.204'
+    const anonMac = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemAnon.id}/download?platform=macos`, {
+        method: 'POST',
+        headers: { 'x-real-ip': anonIp },
+      }),
+      { params: Promise.resolve({ id: itemAnon.id }) },
+    )
+    expect(anonMac.status).toBe(200)
+    expect(await anonMac.json()).toEqual({ downloadCount: 1, likeCount: 0, liked: false })
+
+    const anonMacRepeat = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemAnon.id}/download?platform=macos`, {
+        method: 'POST',
+        headers: { 'x-real-ip': anonIp },
+      }),
+      { params: Promise.resolve({ id: itemAnon.id }) },
+    )
+    expect(anonMacRepeat.status).toBe(200)
+    expect(await anonMacRepeat.json()).toEqual({ downloadCount: 1, likeCount: 0, liked: false })
+
+    const anonWin = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemAnon.id}/download?platform=windows`, {
+        method: 'POST',
+        headers: { 'x-real-ip': anonIp },
+      }),
+      { params: Promise.resolve({ id: itemAnon.id }) },
+    )
+    expect(anonWin.status).toBe(200)
+    expect(await anonWin.json()).toEqual({ downloadCount: 2, likeCount: 0, liked: false })
+
+    // Signed-in download on macos takes over a:<mac>:macos -> u:<id>:macos; count stays 2.
+    const takeoverMac = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemAnon.id}/download?platform=macos`, {
+        method: 'POST',
+        token: otherToken,
+        headers: { 'x-real-ip': anonIp },
+      }),
+      { params: Promise.resolve({ id: itemAnon.id }) },
+    )
+    expect(takeoverMac.status).toBe(200)
+    expect(await takeoverMac.json()).toEqual({ downloadCount: 2, likeCount: 0, liked: false })
+
+    // Signed-in download on linux has no anonymous linux row -> inserts new row -> count becomes 3.
+    const signedLinux = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemAnon.id}/download?platform=linux`, {
+        method: 'POST',
+        token: otherToken,
+        headers: { 'x-real-ip': anonIp },
+      }),
+      { params: Promise.resolve({ id: itemAnon.id }) },
+    )
+    expect(signedLinux.status).toBe(200)
+    expect(await signedLinux.json()).toEqual({ downloadCount: 3, likeCount: 0, liked: false })
+
+    // Signed-in download on windows takes over a:<mac>:windows -> u:<id>:windows; count stays 3.
+    const takeoverWin = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemAnon.id}/download?platform=windows`, {
+        method: 'POST',
+        token: otherToken,
+        headers: { 'x-real-ip': anonIp },
+      }),
+      { params: Promise.resolve({ id: itemAnon.id }) },
+    )
+    expect(takeoverWin.status).toBe(200)
+    expect(await takeoverWin.json()).toEqual({ downloadCount: 3, likeCount: 0, liked: false })
+
+    const anonItemRows = await prisma.marketDownload.findMany({
+      where: { itemId: itemAnon.id },
+      orderBy: { actorKey: 'asc' },
+    })
+    expect(anonItemRows.map((r) => r.actorKey)).toEqual([
+      `u:${other.id}:linux`,
+      `u:${other.id}:macos`,
+      `u:${other.id}:windows`,
+    ])
+
+    // 5. Parallel requests of one platform count once; parallel requests across 6 keys cap at 5.
+    const parallelSamePlatform = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        downloadItem(
+          makeRequest(`http://localhost/api/market/items/${itemParallel.id}/download?platform=macos`, {
+            method: 'POST',
+            token: otherToken,
+            headers: { 'x-real-ip': '198.51.100.205' },
+          }),
+          { params: Promise.resolve({ id: itemParallel.id }) },
+        ),
+      ),
+    )
+    for (const res of parallelSamePlatform) {
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ downloadCount: 1, likeCount: 0, liked: false })
+    }
+    expect(await prisma.marketDownload.count({ where: { itemId: itemParallel.id } })).toBe(1)
+
+    const parallelSixKeys = await Promise.all(
+      ['', 'windows', 'macos', 'linux', 'android', 'ios'].map((plat) =>
+        downloadItem(
+          makeRequest(
+            plat
+              ? `http://localhost/api/market/items/${itemParallel.id}/download?platform=${plat}`
+              : `http://localhost/api/market/items/${itemParallel.id}/download`,
+            {
+              method: 'POST',
+              token: ownerToken,
+              headers: { 'x-real-ip': '198.51.100.206' },
+            },
+          ),
+          { params: Promise.resolve({ id: itemParallel.id }) },
+        ),
+      ),
+    )
+    for (const res of parallelSixKeys) {
+      expect(res.status).toBe(200)
+    }
+    expect(await prisma.marketDownload.count({ where: { itemId: itemParallel.id, userId: owner.id } })).toBe(5)
+    expect((await prisma.marketItem.findUniqueOrThrow({ where: { id: itemParallel.id } })).downloadCount).toBe(6)
+
+    // 6. Like/unlike with several rows, like given before the second platform.
+    const likeDl1 = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemLike.id}/download?platform=macos`, {
+        method: 'POST',
+        token: otherToken,
+        headers: { 'x-real-ip': '198.51.100.207' },
+      }),
+      { params: Promise.resolve({ id: itemLike.id }) },
+    )
+    expect(await likeDl1.json()).toEqual({ downloadCount: 1, likeCount: 0, liked: false })
+
+    const likeBeforeSecond = await likeItem(
+      makeRequest(`http://localhost/api/market/items/${itemLike.id}/like`, {
+        method: 'PUT',
+        token: otherToken,
+        body: JSON.stringify({ liked: true }),
+      }),
+      { params: Promise.resolve({ id: itemLike.id }) },
+    )
+    expect(likeBeforeSecond.status).toBe(200)
+    expect(await likeBeforeSecond.json()).toEqual({ downloadCount: 1, likeCount: 1, liked: true })
+
+    // Download on a second platform after liking: count increases to 2 and liked stays true.
+    const likeDl2 = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemLike.id}/download?platform=windows`, {
+        method: 'POST',
+        token: otherToken,
+        headers: { 'x-real-ip': '198.51.100.207' },
+      }),
+      { params: Promise.resolve({ id: itemLike.id }) },
+    )
+    expect(likeDl2.status).toBe(200)
+    expect(await likeDl2.json()).toEqual({ downloadCount: 2, likeCount: 1, liked: true })
+
+    // Re-sending liked: true is idempotent and does not mark the second row.
+    const likeAgain = await likeItem(
+      makeRequest(`http://localhost/api/market/items/${itemLike.id}/like`, {
+        method: 'PUT',
+        token: otherToken,
+        body: JSON.stringify({ liked: true }),
+      }),
+      { params: Promise.resolve({ id: itemLike.id }) },
+    )
+    expect(likeAgain.status).toBe(200)
+    expect(await likeAgain.json()).toEqual({ downloadCount: 2, likeCount: 1, liked: true })
+    expect(
+      await prisma.marketDownload.count({
+        where: { itemId: itemLike.id, userId: other.id, likedAt: { not: null } },
+      }),
+    ).toBe(1)
+
+    // Unlike clears likedAt on all rows and decrements likeCount by 1.
+    const unlikeMulti = await likeItem(
+      makeRequest(`http://localhost/api/market/items/${itemLike.id}/like`, {
+        method: 'PUT',
+        token: otherToken,
+        body: JSON.stringify({ liked: false }),
+      }),
+      { params: Promise.resolve({ id: itemLike.id }) },
+    )
+    expect(unlikeMulti.status).toBe(200)
+    expect(await unlikeMulti.json()).toEqual({ downloadCount: 2, likeCount: 0, liked: false })
+    expect(
+      await prisma.marketDownload.count({
+        where: { itemId: itemLike.id, userId: other.id, likedAt: { not: null } },
+      }),
+    ).toBe(0)
+
+    // Re-liking sets likedAt on exactly one row (the oldest: macos) and bumps likeCount to 1.
+    const relikeMulti = await likeItem(
+      makeRequest(`http://localhost/api/market/items/${itemLike.id}/like`, {
+        method: 'PUT',
+        token: otherToken,
+        body: JSON.stringify({ liked: true }),
+      }),
+      { params: Promise.resolve({ id: itemLike.id }) },
+    )
+    expect(relikeMulti.status).toBe(200)
+    expect(await relikeMulti.json()).toEqual({ downloadCount: 2, likeCount: 1, liked: true })
+    const likedRowsAfterRelike = await prisma.marketDownload.findMany({
+      where: { itemId: itemLike.id, userId: other.id, likedAt: { not: null } },
+    })
+    expect(likedRowsAfterRelike).toHaveLength(1)
+    expect(likedRowsAfterRelike[0].actorKey).toBe(`u:${other.id}:macos`)
+
+    // Even if more than one row carries likedAt, unlike clears all of them and decrements likeCount by 1.
+    await prisma.marketDownload.update({
+      where: { itemId_actorKey: { itemId: itemLike.id, actorKey: `u:${other.id}:windows` } },
+      data: { likedAt: new Date() },
+    })
+    const clearAllUnlike = await likeItem(
+      makeRequest(`http://localhost/api/market/items/${itemLike.id}/like`, {
+        method: 'PUT',
+        token: otherToken,
+        body: JSON.stringify({ liked: false }),
+      }),
+      { params: Promise.resolve({ id: itemLike.id }) },
+    )
+    expect(clearAllUnlike.status).toBe(200)
+    expect(await clearAllUnlike.json()).toEqual({ downloadCount: 2, likeCount: 0, liked: false })
+    expect(
+      await prisma.marketDownload.count({
+        where: { itemId: itemLike.id, userId: other.id, likedAt: { not: null } },
+      }),
+    ).toBe(0)
+
+    // Restore liked state on itemLike so GET /marks verifies liked=true across multiple rows.
+    const restoreLike = await likeItem(
+      makeRequest(`http://localhost/api/market/items/${itemLike.id}/like`, {
+        method: 'PUT',
+        token: otherToken,
+        body: JSON.stringify({ liked: true }),
+      }),
+      { params: Promise.resolve({ id: itemLike.id }) },
+    )
+    expect(restoreLike.status).toBe(200)
+    expect(await restoreLike.json()).toEqual({ downloadCount: 2, likeCount: 1, liked: true })
+
+    // 7. Marks without duplicates, newest first by latest download per item, liked = any row liked.
+    const olderDl = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemMarksOlder.id}/download?platform=macos`, {
+        method: 'POST',
+        token: otherToken,
+        headers: { 'x-real-ip': '198.51.100.207' },
+      }),
+      { params: Promise.resolve({ id: itemMarksOlder.id }) },
+    )
+    expect(olderDl.status).toBe(200)
+
+    // Download itemLike on linux so itemLike has the newest download timestamp overall.
+    const likeDl3 = await downloadItem(
+      makeRequest(`http://localhost/api/market/items/${itemLike.id}/download?platform=linux`, {
+        method: 'POST',
+        token: otherToken,
+        headers: { 'x-real-ip': '198.51.100.207' },
+      }),
+      { params: Promise.resolve({ id: itemLike.id }) },
+    )
+    expect(await likeDl3.json()).toEqual({ downloadCount: 3, likeCount: 1, liked: true })
+
+    setAuth(otherToken)
+    const marksRes = await listMarks()
+    expect(marksRes.status).toBe(200)
+    const marksBody = (await marksRes.json()) as { items: Array<{ id: string; liked: boolean }> }
+    // Every downloaded item appears exactly once even though other has up to 5 rows per item.
+    const markIds = marksBody.items.map((entry) => entry.id)
+    expect(new Set(markIds).size).toBe(markIds.length)
+    expect(marksBody.items).toHaveLength(allItemIds.length)
+    expect(marksBody.items[0]).toEqual({ id: itemLike.id, liked: true })
+    expect(marksBody.items[1]).toEqual({ id: itemMarksOlder.id, liked: false })
+
+    // 8. Final invariant: downloadCount = row count, likeCount = liked row count on every item.
+    await assertCounterRowInvariant(allItemIds)
   })
 
   it('publishes every theme and keyboard to CDN, updates file on PATCH, and keeps hidden PATCH private', async () => {

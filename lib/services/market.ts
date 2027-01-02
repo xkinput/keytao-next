@@ -65,6 +65,9 @@ export const MARKET_REPORT_MAX_REQUEST_BYTES = 8 * 1024
 export const MARKET_LIKE_MAX_REQUEST_BYTES = 4 * 1024
 export const MARKET_ADMIN_ACTION_MAX_REQUEST_BYTES = 8 * 1024
 export const MARKET_MARKS_MAX_ITEMS = 1000
+export const MARKET_MAX_DOWNLOADS_PER_USER_ITEM = 5
+export const MARKET_DOWNLOAD_PLATFORMS = ['windows', 'macos', 'linux', 'android', 'ios'] as const
+export type MarketDownloadPlatform = (typeof MARKET_DOWNLOAD_PLATFORMS)[number]
 export const MARKET_THEME_MAX_CONTENT_BYTES = 64 * 1024
 export const MARKET_KEYBOARD_MAX_CONTENT_BYTES = 256 * 1024
 export const MARKET_KEYBOARD_MAX_KEYS = 2000
@@ -99,6 +102,7 @@ export const MARKET_KNOWN_VERSIONS: Readonly<Record<MarketItemKind, number>> = {
 const VALID_KINDS = new Set<string>(['theme', 'keyboard', 'scheme'])
 const VALID_NON_SCHEME_KINDS = new Set<string>(['theme', 'keyboard'])
 const VALID_SORTS = new Set<string>(['newest', 'downloads', 'likes'])
+const VALID_DOWNLOAD_PLATFORMS = new Set<string>(MARKET_DOWNLOAD_PLATFORMS)
 const VALID_REPORT_REASONS = new Set<string>([
   'infringement',
   'sexual',
@@ -367,15 +371,42 @@ export function deriveAuthorId(userId: number): string {
     .slice(0, 22)
 }
 
-export function deriveAnonymousDownloadActorKey(itemId: string, ip: string): string {
+export function parseMarketDownloadPlatform(
+  raw: string | null | undefined,
+): MarketDownloadPlatform | null {
+  if (!raw) return null
+  return VALID_DOWNLOAD_PLATFORMS.has(raw) ? (raw as MarketDownloadPlatform) : null
+}
+
+function getDownloadPlatformFromRequest(request: Request): MarketDownloadPlatform | null {
+  try {
+    return parseMarketDownloadPlatform(new URL(request.url).searchParams.get('platform'))
+  } catch {
+    return null
+  }
+}
+
+export function deriveAnonymousDownloadActorKey(
+  itemId: string,
+  ip: string,
+  platform?: MarketDownloadPlatform | null,
+): string {
   const mac = createHmac('sha256', getMarketSecret())
     .update(`keytao-market-download:v1:${itemId}\0${ip}`)
     .digest('base64url')
-  return `a:${mac}`
+  return platform ? `a:${mac}:${platform}` : `a:${mac}`
 }
 
-export function userDownloadActorKey(userId: number): string {
-  return `u:${userId}`
+function allAnonymousDownloadActorKeys(itemId: string, ip: string): string[] {
+  const base = deriveAnonymousDownloadActorKey(itemId, ip)
+  return [base, ...MARKET_DOWNLOAD_PLATFORMS.map((platform) => `${base}:${platform}`)]
+}
+
+export function userDownloadActorKey(
+  userId: number,
+  platform?: MarketDownloadPlatform | null,
+): string {
+  return platform ? `u:${userId}:${platform}` : `u:${userId}`
 }
 
 export function formatAuthorName(nickname: string | null | undefined): string {
@@ -2195,6 +2226,7 @@ export async function deleteOwnMarketItem(id: string): Promise<void> {
 export async function recordMarketDownload(
   id: string,
   request: Request,
+  rawPlatform?: string | null,
 ): Promise<MarketStatsResult> {
   assertItemId(id)
   const userId = await getOptionalSessionId(request)
@@ -2203,6 +2235,10 @@ export async function recordMarketDownload(
     throw new MarketError('请先登录', 401, 'unauthorized')
   }
   const ip = extractClientIp(request)
+  const platform =
+    rawPlatform !== undefined
+      ? parseMarketDownloadPlatform(rawPlatform)
+      : getDownloadPlatformFromRequest(request)
 
   if (userId === null && !ip) {
     const item = await prisma.marketItem.findUnique({
@@ -2251,30 +2287,26 @@ export async function recordMarketDownload(
       throw new MarketError('条目不存在', 404, 'not_found')
     }
 
-    if (userId !== null && item.userId === userId) {
-      return {
-        downloadCount: item.downloadCount,
-        likeCount: item.likeCount,
-        liked: false,
-      }
-    }
-
     if (userId !== null) {
-      const userKey = userDownloadActorKey(userId)
-      const existing = await tx.marketDownload.findUnique({
-        where: { itemId_actorKey: { itemId: item.id, actorKey: userKey } },
-        select: { likedAt: true },
+      const userKey = userDownloadActorKey(userId, platform)
+      const userRows = await tx.marketDownload.findMany({
+        where: { itemId: item.id, userId },
+        select: { actorKey: true, likedAt: true },
       })
-      if (existing) {
+      const liked = userRows.some((row) => row.likedAt !== null)
+      if (
+        userRows.some((row) => row.actorKey === userKey) ||
+        userRows.length >= MARKET_MAX_DOWNLOADS_PER_USER_ITEM
+      ) {
         return {
           downloadCount: item.downloadCount,
           likeCount: item.likeCount,
-          liked: existing.likedAt !== null,
+          liked,
         }
       }
 
       if (ip) {
-        const anonKey = deriveAnonymousDownloadActorKey(item.id, ip)
+        const anonKey = deriveAnonymousDownloadActorKey(item.id, ip, platform)
         const takenOver = await tx.$queryRaw<Array<{ likedAt: Date | null }>>`
           UPDATE "market_downloads"
           SET "actorKey" = ${userKey}, "userId" = ${userId}
@@ -2287,7 +2319,7 @@ export async function recordMarketDownload(
           return {
             downloadCount: item.downloadCount,
             likeCount: item.likeCount,
-            liked: takenOver[0].likedAt !== null,
+            liked: liked || takenOver[0].likedAt !== null,
           }
         }
       }
@@ -2310,10 +2342,29 @@ export async function recordMarketDownload(
         return {
           downloadCount: updated.downloadCount,
           likeCount: updated.likeCount,
-          liked: false,
+          liked,
         }
       }
 
+      return {
+        downloadCount: item.downloadCount,
+        likeCount: item.likeCount,
+        liked,
+      }
+    }
+
+    const anonKey = deriveAnonymousDownloadActorKey(item.id, ip, platform)
+    const anonRows = await tx.marketDownload.findMany({
+      where: {
+        itemId: item.id,
+        actorKey: { in: allAnonymousDownloadActorKeys(item.id, ip) },
+      },
+      select: { actorKey: true },
+    })
+    if (
+      anonRows.some((row) => row.actorKey === anonKey) ||
+      anonRows.length >= MARKET_MAX_DOWNLOADS_PER_USER_ITEM
+    ) {
       return {
         downloadCount: item.downloadCount,
         likeCount: item.likeCount,
@@ -2321,7 +2372,6 @@ export async function recordMarketDownload(
       }
     }
 
-    const anonKey = deriveAnonymousDownloadActorKey(item.id, ip)
     const inserted = await tx.$queryRaw<Array<{ actorKey: string }>>`
       INSERT INTO "market_downloads" ("itemId", "actorKey", "userId", "createAt")
       VALUES (${item.id}, ${anonKey}, NULL, ${new Date()})
@@ -2400,16 +2450,16 @@ export async function setMarketItemLike(
       throw new MarketError('不能给自己的分享点喜欢', 403, 'own_item')
     }
 
-    const actorKey = userDownloadActorKey(session.id)
-    const download = await tx.marketDownload.findUnique({
-      where: { itemId_actorKey: { itemId: item.id, actorKey } },
-      select: { likedAt: true },
+    const downloads = await tx.marketDownload.findMany({
+      where: { itemId: item.id, userId: session.id },
+      orderBy: [{ createAt: 'asc' }, { actorKey: 'asc' }],
+      select: { actorKey: true, likedAt: true },
     })
-    if (!download) {
+    if (downloads.length === 0) {
       throw new MarketError('下载后才能喜欢', 409, 'not_downloaded')
     }
 
-    const alreadyLiked = download.likedAt !== null
+    const alreadyLiked = downloads.some((row) => row.likedAt !== null)
     if (desiredLiked === alreadyLiked) {
       return {
         downloadCount: item.downloadCount,
@@ -2420,7 +2470,9 @@ export async function setMarketItemLike(
 
     if (desiredLiked) {
       await tx.marketDownload.update({
-        where: { itemId_actorKey: { itemId: item.id, actorKey } },
+        where: {
+          itemId_actorKey: { itemId: item.id, actorKey: downloads[0].actorKey },
+        },
         data: { likedAt: new Date() },
       })
       const [updated] = await tx.$queryRaw<Array<{ downloadCount: number; likeCount: number }>>`
@@ -2436,8 +2488,12 @@ export async function setMarketItemLike(
       }
     }
 
-    await tx.marketDownload.update({
-      where: { itemId_actorKey: { itemId: item.id, actorKey } },
+    await tx.marketDownload.updateMany({
+      where: {
+        itemId: item.id,
+        userId: session.id,
+        likedAt: { not: null },
+      },
       data: { likedAt: null },
     })
     const [updated] = await tx.$queryRaw<Array<{ downloadCount: number; likeCount: number }>>`
@@ -2456,22 +2512,22 @@ export async function setMarketItemLike(
 
 export async function listMarketMarks(): Promise<{ items: MarketMarkItem[] }> {
   const session = await requireMarketSession()
-  const rows = await prisma.marketDownload.findMany({
-    where: {
-      userId: session.id,
-      item: { status: 'PUBLISHED' },
-    },
-    orderBy: [{ createAt: 'desc' }, { itemId: 'desc' }],
-    take: MARKET_MARKS_MAX_ITEMS,
-    select: {
-      itemId: true,
-      likedAt: true,
-    },
-  })
+  const rows = await prisma.$queryRaw<Array<{ id: string; liked: boolean }>>`
+    SELECT
+      d."itemId" AS id,
+      BOOL_OR(d."likedAt" IS NOT NULL) AS liked
+    FROM "market_downloads" d
+    INNER JOIN "market_items" i ON i.id = d."itemId"
+    WHERE d."userId" = ${session.id}
+      AND i.status = 'PUBLISHED'
+    GROUP BY d."itemId"
+    ORDER BY MAX(d."createAt") DESC, d."itemId" DESC
+    LIMIT ${MARKET_MARKS_MAX_ITEMS}
+  `
   return {
     items: rows.map((row) => ({
-      id: row.itemId,
-      liked: row.likedAt !== null,
+      id: row.id,
+      liked: Boolean(row.liked),
     })),
   }
 }
