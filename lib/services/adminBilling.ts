@@ -104,19 +104,26 @@ export function subscriptionSummary(subscription: Subscription | null, _user: { 
 }
 
 const counts = { predictCount: true, transformCount: true } as const
-const quotaCounts = { ...counts, trialPredictCount: true, trialTransformCount: true } as const
+const bonusCounts = { bonusPredictCount: true, bonusTransformCount: true } as const
+const allCounts = { ...counts, ...bonusCounts } as const
+const quotaCounts = { ...allCounts, trialPredictCount: true, trialTransformCount: true } as const
 const tokenCounts = {
   predictPromptTokens: true, predictCompletionTokens: true,
   transformPromptTokens: true, transformCompletionTokens: true,
 } as const
-type Usage = Partial<Record<keyof typeof counts | keyof typeof tokenCounts, number | null>>
+type Usage = Partial<Record<keyof typeof allCounts | keyof typeof tokenCounts, number | null>>
 function usageTotals(row?: Usage | null) {
   const predictTokens = (row?.predictPromptTokens ?? 0) + (row?.predictCompletionTokens ?? 0)
   const transformTokens = (row?.transformPromptTokens ?? 0) + (row?.transformCompletionTokens ?? 0)
   return {
-    predict: row?.predictCount ?? 0, transform: row?.transformCount ?? 0,
+    predict: (row?.predictCount ?? 0) + (row?.bonusPredictCount ?? 0),
+    transform: (row?.transformCount ?? 0) + (row?.bonusTransformCount ?? 0),
     predictTokens, transformTokens, tokens: predictTokens + transformTokens,
   }
+}
+
+function lifetimeCalls(planCount: number | null | undefined, bonusDailySum: number | null | undefined, bonusUsed: number | null | undefined) {
+  return (planCount ?? 0) + Math.max(0, bonusUsed ?? 0, bonusDailySum ?? 0)
 }
 
 export async function adminUsageByUser(now: Date) {
@@ -124,7 +131,7 @@ export async function adminUsageByUser(now: Date) {
   const [today, month, total, trialRows] = await Promise.all([
     prisma.aiUsageDaily.findMany({ where: { dateKey }, select: { userId: true, ...quotaCounts } }),
     prisma.aiUsageDaily.groupBy({ by: ['userId'], where: { dateKey: { startsWith: monthKey } }, _sum: quotaCounts }),
-    prisma.aiUsageDaily.groupBy({ by: ['userId'], _sum: { ...counts, ...tokenCounts, ...ADOPTION_SUM_FIELDS } }),
+    prisma.aiUsageDaily.groupBy({ by: ['userId'], _sum: { ...allCounts, ...tokenCounts, ...ADOPTION_SUM_FIELDS } }),
     prisma.aiUsageDaily.findMany({
       where: { OR: [{ trialPredictCount: { gt: 0 } }, { trialTransformCount: { gt: 0 } }] },
       select: { userId: true, dateKey: true, trialPredictCount: true, trialTransformCount: true },
@@ -132,15 +139,26 @@ export async function adminUsageByUser(now: Date) {
   ])
   const daily = new Map(today.map(row => [row.userId, {
     ...usageTotals(row),
+    planPredict: row.predictCount,
+    planTransform: row.transformCount,
     trialPredict: row.trialPredictCount,
     trialTransform: row.trialTransformCount,
   }]))
   const monthly = new Map(month.map(row => [row.userId, {
     ...usageTotals(row._sum),
+    planPredict: row._sum.predictCount ?? 0,
+    planTransform: row._sum.transformCount ?? 0,
     trialPredict: row._sum.trialPredictCount ?? 0,
     trialTransform: row._sum.trialTransformCount ?? 0,
   }]))
-  const lifetime = new Map(total.map(row => [row.userId, { ...usageTotals(row._sum), adoption: summarizeAdoption(row._sum) }]))
+  const lifetime = new Map(total.map(row => [row.userId, {
+    planPredict: row._sum.predictCount ?? 0,
+    planTransform: row._sum.transformCount ?? 0,
+    bonusPredict: row._sum.bonusPredictCount ?? 0,
+    bonusTransform: row._sum.bonusTransformCount ?? 0,
+    tokens: usageTotals(row._sum).tokens,
+    adoption: summarizeAdoption(row._sum),
+  }]))
   const trialByUser = new Map<number, Array<{ dateKey: string; trialPredictCount: number; trialTransformCount: number }>>()
   for (const row of trialRows) {
     const list = trialByUser.get(row.userId)
@@ -163,13 +181,14 @@ export async function adminUsageByUser(now: Date) {
         }
       }
     }
+    // Keep quota computation strictly on plan columns so bonus calls never reduce plan allowance.
     const quota = computeAiQuota(subscription ?? null, {
-      todayPredict: d?.predict ?? 0,
-      todayTransform: d?.transform ?? 0,
+      todayPredict: d?.planPredict ?? 0,
+      todayTransform: d?.planTransform ?? 0,
       trialTodayPredict: d?.trialPredict ?? 0,
       trialTodayTransform: d?.trialTransform ?? 0,
-      monthPredict: m?.predict ?? 0,
-      monthTransform: m?.transform ?? 0,
+      monthPredict: m?.planPredict ?? 0,
+      monthTransform: m?.planTransform ?? 0,
       trialMonthPredict: m?.trialPredict ?? 0,
       trialMonthTransform: m?.trialTransform ?? 0,
       trialTotalPredict,
@@ -178,7 +197,8 @@ export async function adminUsageByUser(now: Date) {
     return {
       todayPredict: d?.predict ?? 0, todayTransform: d?.transform ?? 0,
       monthPredict: m?.predict ?? 0, monthTransform: m?.transform ?? 0,
-      totalPredict: life?.predict ?? 0, totalTransform: life?.transform ?? 0,
+      totalPredict: lifetimeCalls(life?.planPredict, life?.bonusPredict, subscription?.bonusPredictUsed),
+      totalTransform: lifetimeCalls(life?.planTransform, life?.bonusTransform, subscription?.bonusTransformUsed),
       totalTokens: life?.tokens ?? 0,
       wordCommits: adoption.wordCommits,
       spaceWordCommits: adoption.spaceWordCommits,
@@ -236,7 +256,7 @@ export async function adminUserUsage(userId: number, now = new Date()) {
     }),
     prisma.aiUsageDaily.findMany({ where: { userId, dateKey: recentUsage(now) }, orderBy: { dateKey: 'desc' } }),
     prisma.paymentOrder.findMany({ where: { userId }, select: orderSelect, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
-    prisma.aiUsageDaily.aggregate({ where: { userId }, _sum: { ...counts, ...tokenCounts, ...ADOPTION_SUM_FIELDS } }),
+    prisma.aiUsageDaily.aggregate({ where: { userId }, _sum: { ...allCounts, ...tokenCounts, ...ADOPTION_SUM_FIELDS } }),
   ])
   if (!user) throw new BillingError('用户不存在', 404)
   const trialKey = getTrialWindowKey(user.aiSubscription, now)
@@ -248,8 +268,8 @@ export async function adminUserUsage(userId: number, now = new Date()) {
     subscription: subscriptionSummary(user.aiSubscription, user, now),
     quota,
     usage: {
-      totalPredict: lifeTotals.predict,
-      totalTransform: lifeTotals.transform,
+      totalPredict: lifetimeCalls(lifetime._sum.predictCount, lifetime._sum.bonusPredictCount, user.aiSubscription?.bonusPredictUsed),
+      totalTransform: lifetimeCalls(lifetime._sum.transformCount, lifetime._sum.bonusTransformCount, user.aiSubscription?.bonusTransformUsed),
       totalTokens: lifeTotals.tokens,
       wordCommits: adoption.wordCommits,
       spaceWordCommits: adoption.spaceWordCommits,
@@ -266,7 +286,7 @@ export async function adminUserUsage(userId: number, now = new Date()) {
 export async function adminOverview(now = new Date()) {
   const { dateKey, monthKey } = aiCalendar(now)
   const monthStart = new Date(`${monthKey}-01T00:00:00+08:00`)
-  const sums = { ...counts, ...tokenCounts }
+  const sums = { ...allCounts, ...tokenCounts }
   const activeWhere = { startsAt: { lte: now }, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }
   const [subscribers, activeTrials, today, last30Days, revenue, monthRevenue, recentOrders, usage, aiQuality] = await Promise.all([
     prisma.userSubscription.groupBy({

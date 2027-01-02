@@ -47,18 +47,18 @@ export async function GET() {
       }),
       // 批次总数
       prisma.batch.count(),
-      // 近7天提交的批次数量
+      // Batches created within the last 7 days with a status other than Draft
       prisma.batch.count({
         where: {
-          status: { in: ['Submitted', 'Approved', 'Rejected'] },
-          updateAt: { gte: sevenDaysAgo },
+          status: { not: 'Draft' },
+          createAt: { gte: sevenDaysAgo },
         },
       }),
-      // 近7天通过的批次数量
+      // Batches approved within the last 7 days
       prisma.batch.count({
         where: {
           status: 'Approved',
-          updateAt: { gte: sevenDaysAgo },
+          reviewedAt: { gte: sevenDaysAgo },
         },
       }),
       prisma.batch.count({ where: PUBLISHED_BATCH_WHERE }),

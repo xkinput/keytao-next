@@ -1,0 +1,4 @@
+-- AlterTable
+ALTER TABLE "AiUsageDaily"
+ADD COLUMN "bonusPredictCount" INTEGER NOT NULL DEFAULT 0,
+ADD COLUMN "bonusTransformCount" INTEGER NOT NULL DEFAULT 0;

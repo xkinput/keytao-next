@@ -5,12 +5,14 @@ import { Button, Spinner } from '@/lib/heroui-compat'
 import { useAPI } from '@/lib/hooks/useSWR'
 import type { AppPlatformId } from '@/lib/appReleases'
 import type { AdminUsageResponse, MonthlyUsageDatum, UsageRangeDays } from '@/lib/services/usageStats'
+import { formatMonthDayZh } from '@/lib/services/usageFindings'
 import {
   buildUsageSearchQuery,
   computeMonthlyAxisStep,
   computeVerticalAxisStep,
   currentShanghaiMonthKey,
   formatActiveDaysAxisLabel,
+  formatCountingSince,
   formatGithubDeltaLabel,
   formatPrevComparison,
   formatShortMonthZh,
@@ -46,17 +48,6 @@ interface TooltipState {
 
 function fmt(n: number): string {
   return Math.round(n).toLocaleString('en-US')
-}
-
-function formatMonthDay(dateKey: string): string {
-  const parts = dateKey.split('-')
-  if (parts.length !== 3) return dateKey
-  return `${Number(parts[1])} 月 ${Number(parts[2])} 日`
-}
-
-function formatCountingSince(dateKey: string | null): string | null {
-  if (!dateKey) return null
-  return `从 ${formatMonthDay(dateKey)}起统计`
 }
 
 function clampTooltipX(rawX: number): number {
@@ -1103,7 +1094,7 @@ export default function AdminUsagePage() {
                 <h3 className="text-[14px] font-semibold text-foreground">各系统，GitHub 累计</h3>
                 <span className="text-[12px] text-default-500">
                   {downloads.githubSnapshotDateKey
-                    ? `截至 ${formatMonthDay(downloads.githubSnapshotDateKey)}`
+                    ? `截至 ${formatMonthDayZh(downloads.githubSnapshotDateKey)}`
                     : '尚未同步'}
                 </span>
               </div>
@@ -1127,7 +1118,7 @@ export default function AdminUsagePage() {
               <span className="text-[12px] text-default-500">
                 {[
                   downloads.githubSnapshotDateKey
-                    ? `GitHub 截至 ${formatMonthDay(downloads.githubSnapshotDateKey)}`
+                    ? `GitHub 截至 ${formatMonthDayZh(downloads.githubSnapshotDateKey)}`
                     : null,
                   cdnSince ? `CDN ${cdnSince}` : null,
                 ].filter(Boolean).join(' · ')}

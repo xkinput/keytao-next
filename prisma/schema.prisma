@@ -338,6 +338,8 @@ model AiUsageDaily {
   dateKey String
   predictCount Int @default(0)
   transformCount Int @default(0)
+  bonusPredictCount Int @default(0)
+  bonusTransformCount Int @default(0)
   trialPredictCount Int @default(0)
   trialTransformCount Int @default(0)
   predictPromptTokens Int @default(0)

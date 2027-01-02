@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { aiCalendar } from './aiEntitlement'
+import { WORD_COMMITS_START_DATE } from './usageFindings'
 
 const DAY_MS = 86_400_000
 const MAX_BATCH_DELTA = 5_000
@@ -143,15 +144,15 @@ export function classifyAdoptionQuality(
   adoptionRate: number | null,
 ): { qualityLevel: AdoptionQualityLevel; qualityLabel: string } {
   if (aiShownCount < 20 || adoptionRate === null) {
-    return { qualityLevel: 'insufficient_data', qualityLabel: '样本积累中' }
+    return { qualityLevel: 'insufficient_data', qualityLabel: '数据还少' }
   }
   if (adoptionRate >= 0.30) {
-    return { qualityLevel: 'excellent', qualityLabel: '准确度优秀' }
+    return { qualityLevel: 'excellent', qualityLabel: '采用率高' }
   }
   if (adoptionRate >= 0.15) {
-    return { qualityLevel: 'good', qualityLabel: '准确度良好' }
+    return { qualityLevel: 'good', qualityLabel: '采用率一般' }
   }
-  return { qualityLevel: 'needs_tuning', qualityLabel: '建议优化推荐准确度' }
+  return { qualityLevel: 'needs_tuning', qualityLabel: '采用率偏低' }
 }
 
 export function summarizeAdoption(raw?: Partial<Record<AiMetricKey, number | null>> | null): AdoptionMetricsSummary {
@@ -322,5 +323,7 @@ export async function getGlobalAdoptionOverview(now = new Date()) {
     total: summarizeAdoption(totalAgg?._sum),
     activeReportingUsers30d: (activeUsersRows ?? []).length,
     dailySeries,
+    countingStartDate: WORD_COMMITS_START_DATE,
+    last30CountingSince: last30Start < WORD_COMMITS_START_DATE ? WORD_COMMITS_START_DATE : null,
   }
 }

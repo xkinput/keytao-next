@@ -295,9 +295,15 @@ async function consumeQuotaInTx(tx: Tx, userId: number, kind: AiKind, now: Date)
   if (source === 'bonus') {
     const balance = predict ? 'bonusPredictBalance' : 'bonusTransformBalance'
     const used = predict ? 'bonusPredictUsed' : 'bonusTransformUsed'
+    const bonusCount = predict ? 'bonusPredictCount' : 'bonusTransformCount'
     await tx.userSubscription.update({
       where: { userId },
       data: { [balance]: { decrement: 1 }, [used]: { increment: 1 } },
+    })
+    await tx.aiUsageDaily.upsert({
+      where: { userId_dateKey: { userId, dateKey } },
+      create: { userId, dateKey, [bonusCount]: 1 },
+      update: { [bonusCount]: { increment: 1 } },
     })
   } else {
     const isTrial = source === 'trial'
@@ -380,6 +386,14 @@ export async function refundAiQuota(userId: number, kind: AiKind, dateKey: strin
         where: { userId },
         data: { [balance]: { increment: 1 }, [usedField]: nextUsed },
       })
+      const row = await tx.aiUsageDaily.findUnique({ where: { userId_dateKey: { userId, dateKey } } })
+      if (row) {
+        const bonusField = predict ? 'bonusPredictCount' : 'bonusTransformCount'
+        await tx.aiUsageDaily.update({
+          where: { userId_dateKey: { userId, dateKey } },
+          data: { [bonusField]: Math.max(0, row[bonusField] - 1) },
+        })
+      }
       return
     }
     const row = await tx.aiUsageDaily.findUnique({ where: { userId_dateKey: { userId, dateKey } } })

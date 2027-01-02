@@ -7,6 +7,7 @@ import BatchStatusSummary from '@/app/components/BatchStatusSummary'
 import { summarizeBatchStatuses } from '@/lib/batchPublished'
 import type { BatchDisplayStatus } from '@/lib/constants/adminBatchStatus'
 import Link from 'next/link'
+import { formatCountingSince } from '../usage/chartHelpers'
 
 interface AdoptionSummary {
   wordCommits: number
@@ -47,6 +48,8 @@ interface Stats {
     last30Days: AdoptionSummary
     total: AdoptionSummary
     activeReportingUsers30d: number
+    countingStartDate?: string
+    last30CountingSince?: string | null
   }
 }
 
@@ -81,20 +84,22 @@ export default function DashboardPage() {
         <h1 className="text-3xl font-bold mb-8">数据概览</h1>
 
         <Link href="/admin/billing" className="mb-8 block rounded-lg border border-default-200 px-5 py-4 hover:border-primary">
-          <span className="font-semibold text-primary">AI 订阅、准确度与用量中心</span>
+          <span className="font-semibold text-primary">AI 订阅与用量</span>
           <span className="mt-1 block text-sm text-default-600">查看 AI 推荐采用率趋势、总输入量、用户明细、订单与兑换码</span>
         </Link>
 
-        {/* 输入量与 AI 推荐准确度 */}
+        {/* Word commits and AI adoption */}
         {stats?.aiQuality && (() => {
           const q30 = stats.aiQuality.last30Days
           const qTotal = stats.aiQuality.total
           const qToday = stats.aiQuality.today
+          const totalSince = formatCountingSince(stats.aiQuality.countingStartDate)
+          const last30Since = formatCountingSince(stats.aiQuality.last30CountingSince)
           return (
             <section className="mb-8">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-xl font-semibold">总输入量与 AI 推荐准确度</h2>
+                  <h2 className="text-xl font-semibold">总输入量与 AI 采用率</h2>
                   <p className="text-xs text-default-500">仅统计客户端纯计数，绝不收集任何词条文本 · 近30天活跃上报用户 {stats.aiQuality.activeReportingUsers30d} 人</p>
                 </div>
                 <Chip color={qualityColor(q30.qualityLevel)} variant="flat" size="sm">
@@ -106,29 +111,35 @@ export default function DashboardPage() {
                   <CardHeader>
                     <h3 className="text-sm font-medium text-default-600">累计总输入词次</h3>
                   </CardHeader>
-                  <CardBody className="pt-0">
+                  <CardBody className="pt-0 pb-4 sm:pb-5">
                     <p className="text-3xl font-bold tabular-nums text-primary">{qTotal.wordCommits.toLocaleString('zh-CN')}</p>
                     <p className="mt-1 text-xs text-default-500">
                       空格 {qTotal.spaceWordCommits.toLocaleString('zh-CN')} · Tab {qTotal.tabWordCommits.toLocaleString('zh-CN')} · 今日 {qToday.wordCommits.toLocaleString('zh-CN')}
                     </p>
+                    {totalSince && (
+                      <div className="mt-0.5 text-[12px] text-default-500">{totalSince}</div>
+                    )}
                   </CardBody>
                 </Card>
                 <Card>
                   <CardHeader>
                     <h3 className="text-sm font-medium text-default-600">近30天 AI 推荐采用率</h3>
                   </CardHeader>
-                  <CardBody className="pt-0">
+                  <CardBody className="pt-0 pb-4 sm:pb-5">
                     <p className="text-3xl font-bold tabular-nums text-success">{formatPct(q30.adoptionRate)}</p>
                     <p className="mt-1 text-xs text-default-500">
                       采用 {q30.aiAcceptedCount.toLocaleString('zh-CN')} / 展示 {q30.aiShownCount.toLocaleString('zh-CN')} · 累计 {formatPct(qTotal.adoptionRate)}
                     </p>
+                    {last30Since && (
+                      <div className="mt-0.5 text-[12px] text-default-500">{last30Since}</div>
+                    )}
                   </CardBody>
                 </Card>
                 <Card>
                   <CardHeader>
                     <h3 className="text-sm font-medium text-default-600">AI 纠错采用率（近30天）</h3>
                   </CardHeader>
-                  <CardBody className="pt-0">
+                  <CardBody className="pt-0 pb-4 sm:pb-5">
                     <p className="text-3xl font-bold tabular-nums text-secondary">{formatPct(q30.correctionAdoptionRate)}</p>
                     <p className="mt-1 text-xs text-default-500">
                       采用 {q30.aiCorrectionAcceptedCount.toLocaleString('zh-CN')} / 展示 {q30.aiCorrectionShownCount.toLocaleString('zh-CN')}
@@ -139,7 +150,7 @@ export default function DashboardPage() {
                   <CardHeader>
                     <h3 className="text-sm font-medium text-default-600">AI 输入贡献占比</h3>
                   </CardHeader>
-                  <CardBody className="pt-0">
+                  <CardBody className="pt-0 pb-4 sm:pb-5">
                     <p className="text-3xl font-bold tabular-nums text-warning">{formatPct(q30.aiContributionRate)}</p>
                     <p className="mt-1 text-xs text-default-500">
                       Tab {q30.aiAcceptedTabCount} · 空格 {q30.aiAcceptedSpaceCount} · 点选/数字 {q30.aiAcceptedOtherCount}
@@ -240,13 +251,13 @@ export default function DashboardPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
           <Card>
             <CardHeader>
-              <h3 className="text-lg font-semibold">提交批次</h3>
+              <h3 className="text-lg font-semibold">新建批次</h3>
             </CardHeader>
             <CardBody>
               <p className="text-4xl font-bold text-primary">
                 {stats?.recentStats.submittedBatches || 0}
               </p>
-              <p className="text-sm text-default-500 mt-2">近7天内提交审核的批次</p>
+              <p className="text-sm text-default-500 mt-2">近7天内新建并已提交的批次</p>
             </CardBody>
           </Card>
 

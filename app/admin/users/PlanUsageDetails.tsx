@@ -11,6 +11,7 @@ import {
 
 type Daily = {
   dateKey: string; predictCount: number; transformCount: number
+  bonusPredictCount?: number; bonusTransformCount?: number
   predictPromptTokens: number; predictCompletionTokens: number; transformPromptTokens: number; transformCompletionTokens: number
 }
 
@@ -274,8 +275,12 @@ export default function PlanUsageDetails({
                 {data.daily.map(day => (
                   <TableRow key={day.dateKey}>
                     <TableCell className="whitespace-nowrap font-mono text-xs">{day.dateKey}</TableCell>
-                    <TableCell className="whitespace-nowrap text-right tabular-nums">{day.predictCount.toLocaleString('zh-CN')}</TableCell>
-                    <TableCell className="whitespace-nowrap text-right tabular-nums">{day.transformCount.toLocaleString('zh-CN')}</TableCell>
+                    <TableCell className="whitespace-nowrap text-right tabular-nums">
+                      {(day.predictCount + (day.bonusPredictCount ?? 0)).toLocaleString('zh-CN')}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-right tabular-nums">
+                      {(day.transformCount + (day.bonusTransformCount ?? 0)).toLocaleString('zh-CN')}
+                    </TableCell>
                     <TableCell className="whitespace-nowrap text-right tabular-nums">
                       {(day.predictPromptTokens + day.predictCompletionTokens).toLocaleString('zh-CN')}
                     </TableCell>

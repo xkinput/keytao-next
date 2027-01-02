@@ -13,11 +13,12 @@ import type { AiClientPlatform } from './aiAdoptionMetrics'
 import {
   buildUsageFindings,
   formatMonthDayZh,
+  WORD_COMMITS_START_DATE,
   type PlatformFindingInput,
   type UsageFinding,
 } from './usageFindings'
 
-export const WORD_COMMITS_START_DATE = '2026-12-23'
+export { WORD_COMMITS_START_DATE }
 export const OTHER_ROUTE_NAME = '其他'
 export const APP_GITHUB_REPO = 'xkinput/keytao-app'
 export const MAX_DAILY_VISITORS_PER_DAY = 50_000

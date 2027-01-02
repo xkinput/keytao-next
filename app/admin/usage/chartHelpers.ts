@@ -1,4 +1,5 @@
 import type { AppPlatformId } from '@/lib/appReleases'
+import { formatMonthDayZh } from '@/lib/services/usageFindings'
 import type { ComparisonTarget, UsageRangeDays } from '@/lib/services/usageStats'
 
 const SHANGHAI_OFFSET_MS = 8 * 3_600_000
@@ -19,6 +20,11 @@ export function computeMonthlyAxisStep(barCount: number): number {
   if (barCount <= 4) return 1
   if (barCount <= 8) return 2
   return 3
+}
+
+export function formatCountingSince(dateKey: string | null | undefined): string | null {
+  if (!dateKey) return null
+  return `从 ${formatMonthDayZh(dateKey)}起统计`
 }
 
 export function formatGithubDeltaLabel(delta: number | null): string {

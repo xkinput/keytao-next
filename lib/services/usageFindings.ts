@@ -1,3 +1,5 @@
+export const WORD_COMMITS_START_DATE = '2026-12-23'
+
 export interface UsageFinding {
   id:
     | 'retention_7d'

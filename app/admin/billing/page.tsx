@@ -14,6 +14,7 @@ import {
 } from './shared'
 import RedemptionCodes from './RedemptionCodes'
 import PlanUsageDetails from '../users/PlanUsageDetails'
+import { formatCountingSince } from '../usage/chartHelpers'
 
 type AdoptionSummary = {
   wordCommits: number
@@ -45,6 +46,8 @@ type Overview = {
     total: AdoptionSummary
     activeReportingUsers30d: number
     dailySeries: DailyAdoptionPoint[]
+    countingStartDate?: string
+    last30CountingSince?: string | null
   }
 }
 const pct = (rate: number | null | undefined) =>
@@ -222,7 +225,7 @@ function PaymentOrders({ onChange }: { onChange: () => Promise<unknown> }) {
 }
 
 function AiQualityPanel({ aiQuality }: { aiQuality?: Overview['aiQuality'] }) {
-  if (!aiQuality) return <Spinner label="加载准确度统计…" />
+  if (!aiQuality) return <Spinner label="加载采用率统计…" />
   const periods: Array<[string, AdoptionSummary]> = [
     ['今日', aiQuality.today],
     ['近 7 天', aiQuality.last7Days],
@@ -233,7 +236,7 @@ function AiQualityPanel({ aiQuality }: { aiQuality?: Overview['aiQuality'] }) {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default-200 px-4 py-3 text-sm">
         <div>
-          <span className="font-semibold">AI 推荐质量评估（近 30 天）</span>
+          <span className="font-semibold">AI 采用率（近 30 天）</span>
           <span className="ml-2 text-default-500">仅统计脱敏计数，不采集任何输入词条 · 活跃上报用户 {aiQuality.activeReportingUsers30d} 人</span>
         </div>
         <Chip color={qualityTone(aiQuality.last30Days.qualityLevel)} variant="flat" size="sm">
@@ -305,23 +308,26 @@ function AiQualityPanel({ aiQuality }: { aiQuality?: Overview['aiQuality'] }) {
 
 export default function BillingPage() {
   const { data, error, mutate } = useAPI<Overview>('/api/admin/billing/overview')
-  const cards = [
-    ['活跃订阅人数', data?.activeSubscribers],
-    ['今日 AI 总调用', data && (data.today.predict + data.today.transform)],
-    ['近30天 AI 采用率', data?.aiQuality ? pct(data.aiQuality.last30Days.adoptionRate) : undefined],
-    ['累计输入词次', data?.aiQuality ? data.aiQuality.total.wordCommits.toLocaleString('zh-CN') : undefined],
-    ['本月营收', data && money(data.monthRevenueFen)],
+  const last30Since = formatCountingSince(data?.aiQuality?.last30CountingSince)
+  const totalSince = formatCountingSince(data?.aiQuality?.countingStartDate)
+  const cards: Array<[string, string | number | undefined, string | null]> = [
+    ['活跃订阅人数', data?.activeSubscribers, null],
+    ['今日 AI 总调用', data && (data.today.predict + data.today.transform), null],
+    ['近30天 AI 采用率', data?.aiQuality ? pct(data.aiQuality.last30Days.adoptionRate) : undefined, last30Since],
+    ['累计输入词次', data?.aiQuality ? data.aiQuality.total.wordCommits.toLocaleString('zh-CN') : undefined, totalSince],
+    ['本月营收', data && money(data.monthRevenueFen), null],
   ]
   return (
     <main className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
-      <h1 className="text-3xl font-bold">AI 订阅、准确度与用量中心</h1>
+      <h1 className="text-3xl font-bold">AI 订阅与用量</h1>
       {error && <p role="alert" className="text-danger">{error.message}</p>}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        {cards.map(([label, value]) => (
+        {cards.map(([label, value, note]) => (
           <Card key={label}>
             <CardBody>
               <h2 className="text-sm text-default-600">{label}</h2>
               <p className="mt-2 text-2xl font-bold tabular-nums">{value ?? '—'}</p>
+              {note && <div className="mt-0.5 text-[12px] text-default-500">{note}</div>}
             </CardBody>
           </Card>
         ))}
@@ -329,7 +335,7 @@ export default function BillingPage() {
       <Tabs defaultSelectedKey="quality">
         <div className="overflow-x-auto pb-0.5">
           <Tabs.List aria-label="AI 订阅后台" className="min-w-max">
-            <Tab id="quality" className="w-auto min-w-max flex-1">AI 准确度与采用率<Tabs.Indicator /></Tab>
+            <Tab id="quality" className="w-auto min-w-max flex-1">AI 采用率<Tabs.Indicator /></Tab>
             <Tab id="usage" className="w-auto min-w-max flex-1">用户用量明细<Tabs.Indicator /></Tab>
             <Tab id="orders" className="w-auto min-w-max flex-1">支付订单<Tabs.Indicator /></Tab>
             <Tab id="codes" className="w-auto min-w-max flex-1">兑换码管理<Tabs.Indicator /></Tab>
