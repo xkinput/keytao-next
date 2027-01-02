@@ -958,3 +958,22 @@ model MarketPicture {
   @@index([userId, itemId, createAt])
   @@map("market_pictures")
 }
+
+model DailyMetric {
+  dateKey String
+  kind    String
+  name    String
+  count   Int    @default(0)
+
+  @@id([dateKey, kind, name])
+  @@index([kind, dateKey])
+  @@map("daily_metrics")
+}
+
+model DailyVisitor {
+  dateKey String
+  hash    String
+
+  @@id([dateKey, hash])
+  @@map("daily_visitors")
+}

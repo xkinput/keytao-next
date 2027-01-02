@@ -30,6 +30,8 @@ export interface Env {
     head(key: string): Promise<R2ObjectMeta | null>
     get(key: string, options?: R2GetOptions): Promise<R2ObjectBody | null>
   }
+  STATS_INGEST_URL?: string
+  STATS_INGEST_SECRET?: string
 }
 
 export interface EdgeCache {
@@ -57,6 +59,64 @@ const MARKET_PREVIEW_PICTURE_PATTERN =
 
 const MARKET_KEY_PATTERN =
   /^market\/(?:(?:themes|keyboards)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json|schemes\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.zip|pictures\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-480)?\.(?:jpg|png))$/
+
+const DEFAULT_STATS_INGEST_URL = 'https://keytao.rea.ink/api/stats/download'
+const APP_INSTALLER_KEY_PATTERN =
+  /^releases\/app\/v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\/[^/]+\.(?:dmg|exe|deb|rpm|apk|ipa)$/i
+
+export function isAppInstallerKey(key: string): boolean {
+  return APP_INSTALLER_KEY_PATTERN.test(key)
+}
+
+export function classifyDownloadClient(userAgent: string | null): 'app' | 'web' | null {
+  const ua = userAgent ?? ''
+  if (/KeyTao-CDN-Sync/i.test(ua)) return null
+  if (/KeyTao-CDN-Client/i.test(ua)) return 'app'
+  return 'web'
+}
+
+function maybeReportAppDownload(
+  request: Request,
+  key: string,
+  response: Response,
+  env: Env,
+  ctx?: ExecutionCtx,
+  fetchImpl: typeof fetch = fetch
+): void {
+  const secret = env.STATS_INGEST_SECRET?.trim()
+  if (!secret) return
+  if (request.method !== 'GET') return
+  if (!isAppInstallerKey(key)) return
+
+  if (response.status === 206) {
+    const contentRange = response.headers.get('Content-Range') ?? ''
+    if (!/^bytes 0-/i.test(contentRange)) return
+  } else if (response.status !== 200) {
+    return
+  }
+
+  const client = classifyDownloadClient(request.headers.get('User-Agent'))
+  if (!client) return
+
+  const ingestUrl = env.STATS_INGEST_URL?.trim() || DEFAULT_STATS_INGEST_URL
+  const task = Promise.resolve()
+    .then(() =>
+      fetchImpl(ingestUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Stats-Ingest-Secret': secret,
+        },
+        body: JSON.stringify({ key, client }),
+      })
+    )
+    .then(() => undefined)
+    .catch(() => undefined)
+
+  if (ctx) {
+    ctx.waitUntil(task)
+  }
+}
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -236,7 +296,8 @@ export async function handleCdnRequest(
   request: Request,
   env: Env,
   ctx?: ExecutionCtx,
-  edgeCache: EdgeCache | null = resolveDefaultEdgeCache()
+  edgeCache: EdgeCache | null = resolveDefaultEdgeCache(),
+  fetchImpl: typeof fetch = fetch
 ): Promise<Response> {
   if (request.method === 'OPTIONS') {
     return withCors(new Response(null, { status: 204 }))
@@ -297,7 +358,11 @@ export async function handleCdnRequest(
       if (request.method === 'HEAD') {
         return withCors(new Response(null, { status: cached.status, headers: cached.headers }))
       }
-      return withCors(new Response(cached.body, { status: cached.status, headers: cached.headers }))
+      const response = withCors(
+        new Response(cached.body, { status: cached.status, headers: cached.headers })
+      )
+      maybeReportAppDownload(request, key, response, env, ctx, fetchImpl)
+      return response
     }
   }
 
@@ -363,7 +428,9 @@ export async function handleCdnRequest(
     if (!object) {
       return withCors(new Response('Not found', { status: 404 }))
     }
-    return withCors(new Response(object.body, { status: 206, headers }))
+    const partialResponse = withCors(new Response(object.body, { status: 206, headers }))
+    maybeReportAppDownload(request, key, partialResponse, env, ctx, fetchImpl)
+    return partialResponse
   }
 
   const object = await env.BUCKET.get(key)
@@ -384,6 +451,7 @@ export async function handleCdnRequest(
   }
 
   const response = withCors(new Response(object.body, { status: 200, headers }))
+  maybeReportAppDownload(request, key, response, env, ctx, fetchImpl)
   if (cacheKey && edgeCache) {
     const toCache = response.clone()
     const putPromise = edgeCache.put(cacheKey, toCache).catch(() => {})

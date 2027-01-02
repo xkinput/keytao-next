@@ -1,0 +1,1194 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { prisma } from '@/lib/prisma'
+import {
+  classifyAppAssets,
+  compareSemver,
+  fetchAppReleasesCatalog,
+  parseFlutterTag,
+  type AppPlatformId,
+} from '@/lib/appReleases'
+import { aiCalendar } from './aiEntitlement'
+import { DAY_MS } from './aiQuota'
+import { buildUsageFindings, formatMonthDayZh, type UsageFinding } from './usageFindings'
+
+export const WORD_COMMITS_START_DATE = '2026-12-23'
+export const OTHER_ROUTE_NAME = '其他'
+export const APP_GITHUB_REPO = 'xkinput/keytao-app'
+export type UsageRangeDays = 7 | 30 | 90
+export type DownloadClientKind = 'app' | 'web'
+
+const STATIC_KNOWN_ROUTES = new Set([
+  '/',
+  '/about',
+  '/ai',
+  '/auth/app-callback',
+  '/billing',
+  '/developer',
+  '/install',
+  '/issues',
+  '/login',
+  '/market',
+  '/phrases',
+  '/phrases/history',
+  '/practice',
+  '/privacy',
+  '/profile',
+  '/pull-requests',
+  '/register',
+  '/sponsor',
+  '/sync',
+  '/user-dictionary',
+])
+
+const DYNAMIC_ROUTE_PREFIXES: ReadonlyArray<{ prefix: string; collapsed: string }> = [
+  { prefix: '/market/', collapsed: '/market/[id]' },
+  { prefix: '/issues/', collapsed: '/issues/[id]' },
+  { prefix: '/batch/', collapsed: '/batch/[id]' },
+  { prefix: '/pull-requests/', collapsed: '/pull-requests/[id]' },
+]
+
+export const ROUTE_LABELS: Record<string, string> = {
+  '/install': '安装 /install',
+  '/': '首页 /',
+  '/market': '市场 /market',
+  '/market/[id]': '市场详情 /market/[id]',
+  '/ai': 'AI /ai',
+  '/phrases': '词库 /phrases',
+  '/phrases/history': '词条历史 /phrases/history',
+  '/practice': '练习 /practice',
+  '/issues': '讨论 /issues',
+  '/issues/[id]': '讨论详情 /issues/[id]',
+  '/pull-requests': '提议 /pull-requests',
+  '/pull-requests/[id]': '提议详情 /pull-requests/[id]',
+  '/batch/[id]': '批次 /batch/[id]',
+  '/user-dictionary': '个人词库 /user-dictionary',
+  '/sync': '同步 /sync',
+  '/developer': '开发者 /developer',
+  '/billing': '账单 /billing',
+  '/sponsor': '赞助 /sponsor',
+  '/about': '关于 /about',
+  '/privacy': '隐私 /privacy',
+  '/profile': '个人中心 /profile',
+  '/login': '登录 /login',
+  '/register': '注册 /register',
+  '/auth/app-callback': '应用回调 /auth/app-callback',
+  [OTHER_ROUTE_NAME]: OTHER_ROUTE_NAME,
+}
+
+export const PLATFORM_LABELS: Record<AppPlatformId, string> = {
+  linux: 'Linux',
+  android: 'Android',
+  windows: 'Windows',
+  macos: 'macOS',
+  ios: 'iOS',
+}
+
+const ALL_PLATFORMS: readonly AppPlatformId[] = ['linux', 'android', 'windows', 'macos', 'ios']
+
+// Matches obvious crawlers, link-preview fetchers, headless drivers, and CLI HTTP libraries.
+const BOT_UA_PATTERN =
+  /(?:^|[^a-z])(bot|crawler|spider|scraper|slurp|bingpreview|mediapartners-google|googleother|facebookexternalhit|headlesschrome|phantomjs|puppeteer|playwright|selenium|webdriver|lighthouse|pagespeed|gtmetrix|pingdom|uptimerobot|statuscake|curl|wget|python-requests|python-urllib|httpx|aiohttp|go-http-client|java\/|okhttp|axios|node-fetch|undici|postmanruntime|insomnia|apache-httpclient|scrapy|anthropic-ai|keytao-cdn-sync)\b|(?<!cu)(?:bot|crawler|spider)(?:[/;\s),]|$)/i
+
+const INSTALLER_KEY_PATTERN =
+  /^releases\/app\/(v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)\/([A-Za-z0-9._-]+)$/
+
+export function formatRouteLabel(route: string): string {
+  return ROUTE_LABELS[route] ?? route
+}
+
+export function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const base = Date.parse(`${dateKey}T00:00:00Z`)
+  return new Date(base + deltaDays * DAY_MS).toISOString().slice(0, 10)
+}
+
+export function buildDateRange(startKey: string, endKey: string): string[] {
+  const result: string[] = []
+  let current = startKey
+  while (current <= endKey) {
+    result.push(current)
+    current = shiftDateKey(current, 1)
+  }
+  return result
+}
+
+export function formatAxisDate(dateKey: string): string {
+  const [, m, d] = dateKey.split('-')
+  return `${Number(m)}/${Number(d)}`
+}
+
+export function formatReleaseDateZh(publishedAt: string): string {
+  if (!publishedAt) return '—'
+  const parsed = new Date(publishedAt)
+  if (Number.isNaN(parsed.getTime())) return '—'
+  const dateKey = aiCalendar(parsed).dateKey
+  const [, m, d] = dateKey.split('-')
+  return `${Number(m)}月${Number(d)}日`
+}
+
+/**
+ * Normalizes a reported page path to a known route or '其他'.
+ * Returns null for invalid paths or any /admin route (which must never be counted).
+ */
+export function normalizeTrackedPath(rawPath: unknown): string | null {
+  if (typeof rawPath !== 'string') return null
+  const trimmed = rawPath.trim()
+  if (!trimmed || trimmed.length > 256 || !trimmed.startsWith('/')) return null
+  if (/[\u0000-\u001f\u007f\\]/.test(trimmed)) return null
+
+  const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? ''
+  if (!withoutQuery.startsWith('/')) return null
+
+  const collapsedSlashes = withoutQuery.replace(/\/{2,}/g, '/')
+  const clean = collapsedSlashes.length > 1 && collapsedSlashes.endsWith('/')
+    ? collapsedSlashes.slice(0, -1)
+    : collapsedSlashes
+
+  const segments = clean.split('/').slice(1)
+  if (segments.some(seg => seg === '.' || seg === '..')) return null
+
+  if (clean === '/admin' || clean.startsWith('/admin/')) return null
+  if (STATIC_KNOWN_ROUTES.has(clean)) return clean
+
+  for (const { prefix, collapsed } of DYNAMIC_ROUTE_PREFIXES) {
+    if (clean.startsWith(prefix)) {
+      const rest = clean.slice(prefix.length)
+      if (rest.length > 0 && !rest.includes('/')) {
+        return collapsed
+      }
+    }
+  }
+
+  return OTHER_ROUTE_NAME
+}
+
+export function isBotUserAgent(userAgent: string | null | undefined): boolean {
+  if (!userAgent) return true
+  const trimmed = userAgent.trim()
+  if (!trimmed || trimmed.length < 8) return true
+  return BOT_UA_PATTERN.test(trimmed)
+}
+
+export function isSameOriginRequest(request: Request): boolean {
+  const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase()
+  if (secFetchSite && secFetchSite !== 'same-origin') {
+    return false
+  }
+
+  let reqUrl: URL
+  try {
+    reqUrl = new URL(request.url)
+  } catch {
+    return false
+  }
+
+  const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim().toLowerCase()
+  const hostHeader = request.headers.get('host')?.trim().toLowerCase()
+  const expectedHost = forwardedHost || hostHeader || reqUrl.host.toLowerCase()
+  const forwardedProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase()
+  const expectedProto = forwardedProto ? `${forwardedProto}:` : reqUrl.protocol.toLowerCase()
+  const expectedOrigin = `${expectedProto}//${expectedHost}`
+
+  const origin = request.headers.get('origin')?.trim()
+  if (origin) {
+    try {
+      const parsed = new URL(origin)
+      return parsed.origin.toLowerCase() === expectedOrigin
+    } catch {
+      return false
+    }
+  }
+
+  const referer = request.headers.get('referer')?.trim()
+  if (referer) {
+    try {
+      const parsed = new URL(referer)
+      return parsed.origin.toLowerCase() === expectedOrigin
+    } catch {
+      return false
+    }
+  }
+
+  return false
+}
+
+function resolveVisitorSecret(): string {
+  const secret = process.env.JWT_SECRET?.trim()
+  if (process.env.NODE_ENV === 'production' && !secret) {
+    throw new Error('JWT_SECRET is required in production')
+  }
+  return secret || 'keytao-dev-visitor-secret'
+}
+
+/**
+ * Derives a daily-rotating privacy-preserving visitor hash.
+ * The IP address is never stored or logged; the HMAC key rotates per dateKey.
+ */
+export function deriveVisitorHash(
+  ip: string,
+  userAgent: string,
+  dateKey: string,
+  secret?: string,
+): string {
+  const baseSecret = secret ?? resolveVisitorSecret()
+  const dailyKey = createHmac('sha256', baseSecret)
+    .update(`keytao:daily-visitor:v1:${dateKey}`)
+    .digest()
+  return createHmac('sha256', dailyKey)
+    .update(`${ip}\0${userAgent}`)
+    .digest('hex')
+}
+
+export function verifyStatsIngestSecret(provided: string | null | undefined, expected: string): boolean {
+  if (!provided || !expected) return false
+  const a = createHash('sha256').update(provided).digest()
+  const b = createHash('sha256').update(expected).digest()
+  return timingSafeEqual(a, b)
+}
+
+export interface ParsedInstallerKey {
+  tag: string
+  version: string
+  filename: string
+  platform: AppPlatformId
+}
+
+/**
+ * Validates a CDN object key under releases/app/v<version>/<installer>
+ * and resolves its platform via lib/appReleases.ts classifyAppAssets.
+ */
+export function parseInstallerKey(rawKey: unknown): ParsedInstallerKey | null {
+  if (typeof rawKey !== 'string') return null
+  const key = rawKey.trim()
+  if (!key || key.length > 256) return null
+  const match = INSTALLER_KEY_PATTERN.exec(key)
+  if (!match) return null
+  const [, tag, filename] = match
+  const parsedTag = parseFlutterTag(tag)
+  if (!parsedTag) return null
+
+  const classified = classifyAppAssets(parsedTag.version, [
+    {
+      name: filename,
+      size: 1,
+      sha256: null,
+      url: '',
+      fallbackUrl: '',
+      source: 'cdn',
+    },
+  ])
+
+  for (const platform of ALL_PLATFORMS) {
+    if (classified[platform].length > 0) {
+      return {
+        tag,
+        version: parsedTag.version,
+        filename,
+        platform,
+      }
+    }
+  }
+  return null
+}
+
+let lastRolledDateKey: string | null = null
+let inflightRollover: Promise<void> | null = null
+let inflightGithubSync: Promise<boolean> | null = null
+let lastGithubFailureAt = 0
+
+export function resetUsageStatsRuntimeState() {
+  lastRolledDateKey = null
+  inflightRollover = null
+  inflightGithubSync = null
+  lastGithubFailureAt = 0
+}
+
+/**
+ * Atomically converts all DailyVisitor rows from days strictly before todayDateKey
+ * into DailyMetric(kind='visitors') counts and deletes those rows in one transaction.
+ * Safe when called repeatedly or concurrently in parallel: never double-counts.
+ */
+export async function finalizePastVisitors(todayDateKey: string): Promise<number> {
+  return prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('keytao_daily_visitors_rollover'))`
+    const rows = await tx.$queryRaw<{ total: number }[]>`
+      WITH deleted AS (
+        DELETE FROM "daily_visitors"
+        WHERE "dateKey" < ${todayDateKey}
+        RETURNING "dateKey"
+      ),
+      counts AS (
+        SELECT "dateKey", COUNT(*)::int AS cnt
+        FROM deleted
+        GROUP BY "dateKey"
+      ),
+      upserted AS (
+        INSERT INTO "daily_metrics" ("dateKey", "kind", "name", "count")
+        SELECT "dateKey", 'visitors', 'unique', cnt
+        FROM counts
+        ON CONFLICT ("dateKey", "kind", "name")
+        DO UPDATE SET "count" = "daily_metrics"."count" + EXCLUDED."count"
+        RETURNING "count"
+      )
+      SELECT COALESCE(SUM(cnt), 0)::int AS total FROM counts
+    `
+    return rows[0]?.total ?? 0
+  })
+}
+
+async function ensureVisitorRolloverForDay(todayDateKey: string): Promise<void> {
+  if (lastRolledDateKey === todayDateKey) return
+  if (!inflightRollover) {
+    inflightRollover = finalizePastVisitors(todayDateKey)
+      .then(() => {
+        lastRolledDateKey = todayDateKey
+      })
+      .finally(() => {
+        inflightRollover = null
+      })
+  }
+  await inflightRollover
+}
+
+export async function recordPageView(params: {
+  route: string
+  ip: string
+  userAgent: string
+  now?: Date
+  triggerGithubSync?: boolean
+}): Promise<void> {
+  const now = params.now ?? new Date()
+  const { dateKey } = aiCalendar(now)
+  const hash = deriveVisitorHash(params.ip, params.userAgent, dateKey)
+
+  const isFirstViewOfDay = lastRolledDateKey !== dateKey
+  await ensureVisitorRolloverForDay(dateKey)
+
+  await Promise.all([
+    prisma.dailyMetric.upsert({
+      where: { dateKey_kind_name: { dateKey, kind: 'page', name: params.route } },
+      create: { dateKey, kind: 'page', name: params.route, count: 1 },
+      update: { count: { increment: 1 } },
+    }),
+    prisma.dailyVisitor.createMany({
+      data: [{ dateKey, hash }],
+      skipDuplicates: true,
+    }),
+  ])
+
+  const shouldRefreshGithub =
+    params.triggerGithubSync ?? (isFirstViewOfDay && !process.env.VITEST && process.env.NODE_ENV !== 'test')
+  if (shouldRefreshGithub) {
+    void syncGithubReleaseDownloads({ now }).catch(() => undefined)
+  }
+}
+
+export async function recordCdnDownload(params: {
+  key: string
+  client: DownloadClientKind
+  now?: Date
+}): Promise<ParsedInstallerKey | null> {
+  const parsed = parseInstallerKey(params.key)
+  if (!parsed) return null
+
+  const { dateKey } = aiCalendar(params.now ?? new Date())
+  const name = `${parsed.version}|${parsed.platform}|${params.client}`
+
+  await prisma.dailyMetric.upsert({
+    where: { dateKey_kind_name: { dateKey, kind: 'download', name } },
+    create: { dateKey, kind: 'download', name, count: 1 },
+    update: { count: { increment: 1 } },
+  })
+  return parsed
+}
+
+export interface GithubPlatformCount {
+  version: string
+  platform: AppPlatformId
+  count: number
+}
+
+export function extractGithubDownloadCounts(releasesJson: unknown): GithubPlatformCount[] | null {
+  if (!Array.isArray(releasesJson)) return null
+  const byKey = new Map<string, GithubPlatformCount>()
+
+  for (const item of releasesJson) {
+    if (!item || typeof item !== 'object') continue
+    const rel = item as Record<string, unknown>
+    if (rel.draft === true) continue
+    const tag = typeof rel.tag_name === 'string' ? rel.tag_name : ''
+    const parsed = parseFlutterTag(tag)
+    if (!parsed) continue
+
+    const countByAsset = new Map<string, number>()
+    const rawAssets = Array.isArray(rel.assets)
+      ? rel.assets
+          .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+          .flatMap(a => {
+            const name = typeof a.name === 'string' ? a.name : ''
+            if (!name) return []
+            const dl = typeof a.download_count === 'number' && Number.isFinite(a.download_count) && a.download_count >= 0
+              ? Math.floor(a.download_count)
+              : 0
+            countByAsset.set(name, (countByAsset.get(name) ?? 0) + dl)
+            return [{
+              name,
+              size: typeof a.size === 'number' && a.size > 0 ? a.size : 0,
+              sha256: null,
+              url: '',
+              fallbackUrl: '',
+              source: 'github' as const,
+            }]
+          })
+      : []
+
+    const classified = classifyAppAssets(parsed.version, rawAssets)
+    for (const platform of ALL_PLATFORMS) {
+      const variants = classified[platform]
+      if (variants.length === 0) continue
+      const sum = variants.reduce((acc, v) => acc + (countByAsset.get(v.assetName) ?? 0), 0)
+      const composite = `${parsed.version}|${platform}`
+      const prev = byKey.get(composite)
+      byKey.set(composite, {
+        version: parsed.version,
+        platform,
+        count: (prev?.count ?? 0) + sum,
+      })
+    }
+  }
+
+  return Array.from(byKey.values())
+}
+
+const GITHUB_FAILURE_COOLDOWN_MS = 5 * 60 * 1000
+
+/**
+ * Fetches cumulative download_count per version & platform from GitHub Releases API
+ * and stores it as DailyMetric(kind='github') at most once per Asia/Shanghai day.
+ * On failure, existing stored snapshots are left untouched.
+ */
+export async function syncGithubReleaseDownloads(options?: {
+  now?: Date
+  fetchImpl?: typeof fetch
+  bypassCooldown?: boolean
+}): Promise<boolean> {
+  const now = options?.now ?? new Date()
+  const { dateKey } = aiCalendar(now)
+  const fetchImpl = options?.fetchImpl ?? fetch
+
+  const existingToday = await prisma.dailyMetric.findFirst({
+    where: { kind: 'github', dateKey },
+    select: { dateKey: true },
+  })
+  if (existingToday) return false
+
+  if (!options?.bypassCooldown && Date.now() - lastGithubFailureAt < GITHUB_FAILURE_COOLDOWN_MS) {
+    return false
+  }
+
+  if (inflightGithubSync) return inflightGithubSync
+
+  inflightGithubSync = (async (): Promise<boolean> => {
+    const allReleases: unknown[] = []
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'KeyTao-Next',
+    }
+    const token = process.env.GITHUB_TOKEN?.trim()
+    if (token) {
+      headers.Authorization = `Bearer ${token}`
+    }
+
+    try {
+      for (let page = 1; page <= 5; page++) {
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 6000)
+        try {
+          const res = await fetchImpl(
+            `https://api.github.com/repos/${APP_GITHUB_REPO}/releases?per_page=100&page=${page}`,
+            { headers, cache: 'no-store', signal: controller.signal },
+          )
+          if (!res.ok) {
+            lastGithubFailureAt = Date.now()
+            return false
+          }
+          const pageData = await res.json()
+          if (!Array.isArray(pageData)) {
+            lastGithubFailureAt = Date.now()
+            return false
+          }
+          allReleases.push(...pageData)
+          if (pageData.length < 100) break
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+    } catch {
+      lastGithubFailureAt = Date.now()
+      return false
+    }
+
+    const entries = extractGithubDownloadCounts(allReleases)
+    if (!entries || entries.length === 0) {
+      return false
+    }
+
+    await prisma.$transaction(
+      entries.map(entry => {
+        const name = `${entry.version}|${entry.platform}`
+        return prisma.dailyMetric.upsert({
+          where: { dateKey_kind_name: { dateKey, kind: 'github', name } },
+          create: { dateKey, kind: 'github', name, count: entry.count },
+          update: { count: entry.count },
+        })
+      }),
+    )
+    return true
+  })().finally(() => {
+    inflightGithubSync = null
+  })
+
+  return inflightGithubSync
+}
+
+export interface AdminUsageResponse {
+  days: UsageRangeDays
+  todayDateKey: string
+  rangeStartKey: string
+  kpis: {
+    activeUsers: number
+    totalUsers: number
+    activeUserSharePct: number
+    prevActiveUsers: number | null
+    usageCountingSince: string | null
+    paidUsers: number
+    paidSharePct: number
+    trialUsers: number
+    downloadsTotal: number
+    cdnDownloads: number
+    githubDownloadsDelta: number
+    prevDownloadsTotal: number | null
+    downloadsCountingSince: string | null
+    pageViews: number
+    avgDailyVisitors: number
+    prevPageViews: number | null
+    viewsCountingSince: string | null
+  }
+  findings: UsageFinding[]
+  users: {
+    countingSince: string | null
+    dailyActive: Array<{ dateKey: string; label: string; count: number }>
+    dailyWords: Array<{ dateKey: string; label: string; count: number }>
+    funnel: Array<{ key: string; label: string; count: number; pct: number }>
+    activeDaysBuckets: Array<{ label: string; count: number }>
+  }
+  downloads: {
+    githubSnapshotDateKey: string | null
+    cdnCountingSince: string | null
+    githubByPlatform: Array<{ platform: AppPlatformId; label: string; count: number }>
+    versions: Array<{
+      version: string
+      publishedLabel: string
+      github: number
+      cdn: number
+      cdnWeb: number
+      cdnApp: number
+    }>
+  }
+  views: {
+    countingSince: string | null
+    dailyViews: Array<{ dateKey: string; label: string; views: number; visitors: number }>
+    pages: Array<{ route: string; label: string; views: number }>
+  }
+}
+
+function buildActiveDaysBuckets(
+  days: UsageRangeDays,
+  countsByDays: Map<number, number>,
+): Array<{ label: string; count: number }> {
+  if (days === 7) {
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = i + 1
+      return { label: `${d} 天`, count: countsByDays.get(d) ?? 0 }
+    })
+  }
+  const ranges: ReadonlyArray<{ label: string; min: number; max: number }> = days === 30
+    ? [
+        { label: '1 天', min: 1, max: 1 },
+        { label: '2–3 天', min: 2, max: 3 },
+        { label: '4–7 天', min: 4, max: 7 },
+        { label: '8–14 天', min: 8, max: 14 },
+        { label: '15–21 天', min: 15, max: 21 },
+        { label: '22–30 天', min: 22, max: 30 },
+      ]
+    : [
+        { label: '1 天', min: 1, max: 1 },
+        { label: '2–5 天', min: 2, max: 5 },
+        { label: '6–14 天', min: 6, max: 14 },
+        { label: '15–30 天', min: 15, max: 30 },
+        { label: '31–60 天', min: 31, max: 60 },
+        { label: '61–90 天', min: 61, max: 90 },
+      ]
+  return ranges.map(bucket => {
+    let total = 0
+    for (const [d, c] of countsByDays.entries()) {
+      if (d >= bucket.min && d <= bucket.max) total += c
+    }
+    return { label: bucket.label, count: total }
+  })
+}
+
+function maxDateKey(a: string | null, b: string | null): string | null {
+  if (!a) return b
+  if (!b) return a
+  return a > b ? a : b
+}
+
+function minDateKey(a: string | null, b: string | null): string | null {
+  if (!a) return b
+  if (!b) return a
+  return a < b ? a : b
+}
+
+function computeGithubDelta(
+  latestRows: ReadonlyArray<{ name: string; count: number }>,
+  baselineRows: ReadonlyArray<{ name: string; count: number }>,
+): number {
+  const baseline = new Map<string, number>()
+  for (const row of baselineRows) {
+    baseline.set(row.name, row.count)
+  }
+  let delta = 0
+  for (const row of latestRows) {
+    const prev = baseline.get(row.name) ?? 0
+    if (row.count > prev) delta += row.count - prev
+  }
+  return delta
+}
+
+export async function getAdminUsageStats(options: {
+  days: UsageRangeDays
+  now?: Date
+  fetchImpl?: typeof fetch
+  skipExternalSync?: boolean
+}): Promise<AdminUsageResponse> {
+  const { days } = options
+  const now = options.now ?? new Date()
+  const { dateKey: todayKey } = aiCalendar(now)
+  const startKey = shiftDateKey(todayKey, -(days - 1))
+  const prevStartKey = shiftDateKey(todayKey, -(2 * days - 1))
+  const prevEndKey = shiftDateKey(todayKey, -days)
+  const last7StartKey = shiftDateKey(todayKey, -6)
+  const yesterdayKey = shiftDateKey(todayKey, -1)
+  const priorWordsStartKey = shiftDateKey(todayKey, -7)
+
+  // Rollover any previous-day visitor marks before reading aggregates.
+  await finalizePastVisitors(todayKey)
+
+  const shouldSyncExternal =
+    options.skipExternalSync === false
+    || (options.skipExternalSync === undefined && !process.env.VITEST && process.env.NODE_ENV !== 'test')
+
+  if (shouldSyncExternal || options.fetchImpl) {
+    await syncGithubReleaseDownloads({
+      now,
+      fetchImpl: options.fetchImpl,
+      bypassCooldown: Boolean(options.fetchImpl),
+    }).catch(() => false)
+  }
+
+  const [
+    totalUsers,
+    earliestWordRow,
+    usedOnceResult,
+    paidUsersResult,
+    trialStatsResult,
+    earliestMetricsByKind,
+    activeDaysInRangeRows,
+    activeDays7dRows,
+    dailyUsageRows,
+    prevActiveUsersResult,
+    pageRowsInRange,
+    prevPageViewsAgg,
+    visitorRowsInRange,
+    todayVisitorsCount,
+    downloadRowsInRange,
+    prevDownloadsAgg,
+    latestGithubDateRow,
+    baselineGithubDateRow,
+    prevEndGithubDateRow,
+    prevBaselineGithubDateRow,
+    releaseCatalog,
+  ] = await Promise.all([
+    prisma.user.count(),
+    prisma.aiUsageDaily.aggregate({
+      where: { wordCommits: { gt: 0 } },
+      _min: { dateKey: true },
+    }),
+    prisma.$queryRaw<{ count: number }[]>`
+      SELECT COUNT(DISTINCT "userId")::int AS count
+      FROM "AiUsageDaily"
+      WHERE "wordCommits" > 0
+    `,
+    prisma.$queryRaw<{ count: number }[]>`
+      SELECT COUNT(DISTINCT "userId")::int AS count
+      FROM "PaymentOrder"
+      WHERE "status" = 'PAID'
+        AND "amountFen" > 0
+        AND "purpose" <> 'SPONSOR'
+    `,
+    prisma.$queryRaw<{ totalTrials: number; endedUnpaidTrials: number }[]>`
+      SELECT
+        COUNT(*)::int AS "totalTrials",
+        COUNT(*) FILTER (
+          WHERE NOT (
+            "status" IN ('TRIAL', 'ACTIVE')
+            AND "startsAt" <= ${now}
+            AND ("expiresAt" IS NULL OR "expiresAt" > ${now})
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "PaymentOrder" po
+            WHERE po."userId" = "UserSubscription"."userId"
+              AND po."status" = 'PAID'
+              AND po."amountFen" > 0
+              AND po."purpose" <> 'SPONSOR'
+          )
+        )::int AS "endedUnpaidTrials"
+      FROM "UserSubscription"
+      WHERE "trialClaimedAt" IS NOT NULL
+         OR "tier" = 'trial'
+         OR "source" = 'TRIAL'
+    `,
+    prisma.dailyMetric.groupBy({
+      by: ['kind'],
+      _min: { dateKey: true },
+    }),
+    prisma.$queryRaw<{ activeDays: number; userCount: number }[]>`
+      SELECT active_days::int AS "activeDays", COUNT(*)::int AS "userCount"
+      FROM (
+        SELECT "userId", COUNT(DISTINCT "dateKey") AS active_days
+        FROM "AiUsageDaily"
+        WHERE "dateKey" >= ${startKey}
+          AND "dateKey" <= ${todayKey}
+          AND "wordCommits" > 0
+        GROUP BY "userId"
+      ) sub
+      GROUP BY active_days
+      ORDER BY active_days
+    `,
+    days === 7
+      ? Promise.resolve(null)
+      : prisma.$queryRaw<{ activeDays: number; userCount: number }[]>`
+          SELECT active_days::int AS "activeDays", COUNT(*)::int AS "userCount"
+          FROM (
+            SELECT "userId", COUNT(DISTINCT "dateKey") AS active_days
+            FROM "AiUsageDaily"
+            WHERE "dateKey" >= ${last7StartKey}
+              AND "dateKey" <= ${todayKey}
+              AND "wordCommits" > 0
+            GROUP BY "userId"
+          ) sub
+          GROUP BY active_days
+          ORDER BY active_days
+        `,
+    prisma.$queryRaw<{ dateKey: string; activeUsers: number; wordCommits: number }[]>`
+      SELECT
+        "dateKey",
+        COUNT(DISTINCT "userId")::int AS "activeUsers",
+        COALESCE(SUM("wordCommits"), 0)::int AS "wordCommits"
+      FROM "AiUsageDaily"
+      WHERE "dateKey" >= ${minDateKey(startKey, priorWordsStartKey)!}
+        AND "dateKey" <= ${todayKey}
+        AND "wordCommits" > 0
+      GROUP BY "dateKey"
+      ORDER BY "dateKey" ASC
+    `,
+    prisma.$queryRaw<{ count: number }[]>`
+      SELECT COUNT(DISTINCT "userId")::int AS count
+      FROM "AiUsageDaily"
+      WHERE "dateKey" >= ${prevStartKey}
+        AND "dateKey" <= ${prevEndKey}
+        AND "wordCommits" > 0
+    `,
+    prisma.dailyMetric.findMany({
+      where: { kind: 'page', dateKey: { gte: startKey, lte: todayKey } },
+      select: { dateKey: true, name: true, count: true },
+    }),
+    prisma.dailyMetric.aggregate({
+      where: { kind: 'page', dateKey: { gte: prevStartKey, lte: prevEndKey } },
+      _sum: { count: true },
+    }),
+    prisma.dailyMetric.findMany({
+      where: { kind: 'visitors', dateKey: { gte: startKey, lte: yesterdayKey } },
+      select: { dateKey: true, count: true },
+    }),
+    prisma.dailyVisitor.count({ where: { dateKey: todayKey } }),
+    prisma.dailyMetric.findMany({
+      where: { kind: 'download', dateKey: { gte: startKey, lte: todayKey } },
+      select: { dateKey: true, name: true, count: true },
+    }),
+    prisma.dailyMetric.aggregate({
+      where: { kind: 'download', dateKey: { gte: prevStartKey, lte: prevEndKey } },
+      _sum: { count: true },
+    }),
+    prisma.dailyMetric.findFirst({
+      where: { kind: 'github', dateKey: { lte: todayKey } },
+      orderBy: { dateKey: 'desc' },
+      select: { dateKey: true },
+    }),
+    prisma.dailyMetric.findFirst({
+      where: { kind: 'github', dateKey: { lt: startKey } },
+      orderBy: { dateKey: 'desc' },
+      select: { dateKey: true },
+    }),
+    prisma.dailyMetric.findFirst({
+      where: { kind: 'github', dateKey: { lte: prevEndKey } },
+      orderBy: { dateKey: 'desc' },
+      select: { dateKey: true },
+    }),
+    prisma.dailyMetric.findFirst({
+      where: { kind: 'github', dateKey: { lt: prevStartKey } },
+      orderBy: { dateKey: 'desc' },
+      select: { dateKey: true },
+    }),
+    shouldSyncExternal
+      ? fetchAppReleasesCatalog(options.fetchImpl).catch(() => null)
+      : Promise.resolve(null),
+  ])
+
+  const earliestByKind = new Map<string, string>()
+  for (const row of earliestMetricsByKind) {
+    if (row._min.dateKey) earliestByKind.set(row.kind, row._min.dateKey)
+  }
+
+  // Usage counting began around 2026-12-23 (or earlier if records exist before that).
+  const earliestDbUsage = earliestWordRow._min.dateKey ?? null
+  const usageCountingStart = earliestDbUsage && earliestDbUsage < WORD_COMMITS_START_DATE
+    ? earliestDbUsage
+    : WORD_COMMITS_START_DATE
+  const usageCountingSinceNote = startKey < usageCountingStart ? usageCountingStart : null
+  const hasFullPrevUsage = usageCountingStart <= prevStartKey
+
+  // Active users & distribution
+  const rangeDistMap = new Map<number, number>()
+  let activeUsersInRange = 0
+  for (const row of activeDaysInRangeRows) {
+    rangeDistMap.set(row.activeDays, row.userCount)
+    activeUsersInRange += row.userCount
+  }
+
+  const dist7dRows = days === 7 ? activeDaysInRangeRows : (activeDays7dRows ?? [])
+  let activeUsers7d = 0
+  let heavyUsers7d = 0
+  for (const row of dist7dRows) {
+    activeUsers7d += row.userCount
+    if (row.activeDays >= 4) heavyUsers7d += row.userCount
+  }
+
+  const dailyUsageMap = new Map<string, { activeUsers: number; wordCommits: number }>()
+  for (const row of dailyUsageRows) {
+    dailyUsageMap.set(row.dateKey, {
+      activeUsers: row.activeUsers,
+      wordCommits: row.wordCommits,
+    })
+  }
+
+  const effectiveUsageChartStart = startKey < usageCountingStart ? usageCountingStart : startKey
+  const usageChartDates = effectiveUsageChartStart <= todayKey
+    ? buildDateRange(effectiveUsageChartStart, todayKey)
+    : []
+  const dailyActive = usageChartDates.map(dk => ({
+    dateKey: dk,
+    label: formatAxisDate(dk),
+    count: dailyUsageMap.get(dk)?.activeUsers ?? 0,
+  }))
+  const dailyWords = usageChartDates.map(dk => ({
+    dateKey: dk,
+    label: formatAxisDate(dk),
+    count: dailyUsageMap.get(dk)?.wordCommits ?? 0,
+  }))
+
+  // Paid & trials & funnel
+  const usedOnceUsers = usedOnceResult[0]?.count ?? 0
+  const paidUsers = paidUsersResult[0]?.count ?? 0
+  const totalTrialUsers = trialStatsResult[0]?.totalTrials ?? 0
+  const endedUnpaidTrialUsers = trialStatsResult[0]?.endedUnpaidTrials ?? 0
+  const pctOfTotal = (value: number) => (totalUsers > 0 ? Math.round((value / totalUsers) * 100) : 0)
+
+  const funnel = [
+    { key: 'registered', label: '注册账号', count: totalUsers, pct: totalUsers > 0 ? 100 : 0 },
+    { key: 'used_once', label: '用过一次', count: usedOnceUsers, pct: pctOfTotal(usedOnceUsers) },
+    { key: 'used_range', label: `近 ${days} 天在用`, count: activeUsersInRange, pct: pctOfTotal(activeUsersInRange) },
+    { key: 'trial', label: '试用过 AI', count: totalTrialUsers, pct: pctOfTotal(totalTrialUsers) },
+    { key: 'paid', label: '付费', count: paidUsers, pct: pctOfTotal(paidUsers) },
+  ]
+
+  // GitHub snapshots
+  const latestGithubDate = latestGithubDateRow?.dateKey ?? null
+  const earliestGithubDate = earliestByKind.get('github') ?? null
+  const githubBaselineDate = baselineGithubDateRow?.dateKey
+    ?? (earliestGithubDate && latestGithubDate && earliestGithubDate < latestGithubDate ? earliestGithubDate : null)
+
+  const githubDatesToFetch = new Set<string>()
+  if (latestGithubDate) githubDatesToFetch.add(latestGithubDate)
+  if (githubBaselineDate) githubDatesToFetch.add(githubBaselineDate)
+  if (prevEndGithubDateRow?.dateKey) githubDatesToFetch.add(prevEndGithubDateRow.dateKey)
+  if (prevBaselineGithubDateRow?.dateKey) githubDatesToFetch.add(prevBaselineGithubDateRow.dateKey)
+
+  const githubSnapshotRows = githubDatesToFetch.size > 0
+    ? await prisma.dailyMetric.findMany({
+        where: { kind: 'github', dateKey: { in: Array.from(githubDatesToFetch) } },
+        select: { dateKey: true, name: true, count: true },
+      })
+    : []
+
+  const githubRowsByDate = new Map<string, Array<{ name: string; count: number }>>()
+  for (const row of githubSnapshotRows) {
+    const list = githubRowsByDate.get(row.dateKey) ?? []
+    list.push({ name: row.name, count: row.count })
+    githubRowsByDate.set(row.dateKey, list)
+  }
+
+  const latestGithubRows = latestGithubDate ? (githubRowsByDate.get(latestGithubDate) ?? []) : []
+  const baselineGithubRows = githubBaselineDate ? (githubRowsByDate.get(githubBaselineDate) ?? []) : []
+  const githubDownloadsDelta = latestGithubDate && githubBaselineDate
+    ? computeGithubDelta(latestGithubRows, baselineGithubRows)
+    : 0
+
+  const githubByPlatformMap = new Map<AppPlatformId, number>()
+  const githubByVersionMap = new Map<string, number>()
+  for (const row of latestGithubRows) {
+    const [version, platform] = row.name.split('|')
+    if (version) {
+      githubByVersionMap.set(version, (githubByVersionMap.get(version) ?? 0) + row.count)
+    }
+    if (ALL_PLATFORMS.includes(platform as AppPlatformId)) {
+      const pid = platform as AppPlatformId
+      githubByPlatformMap.set(pid, (githubByPlatformMap.get(pid) ?? 0) + row.count)
+    }
+  }
+
+  const githubByPlatform = ALL_PLATFORMS
+    .map(platform => ({
+      platform,
+      label: PLATFORM_LABELS[platform],
+      count: githubByPlatformMap.get(platform) ?? 0,
+    }))
+    .sort((a, b) => b.count - a.count)
+
+  // CDN downloads in range
+  let cdnDownloads = 0
+  let webCdnDownloads = 0
+  const cdnByVersionMap = new Map<string, { total: number; web: number; app: number }>()
+  for (const row of downloadRowsInRange) {
+    cdnDownloads += row.count
+    const [version, , client] = row.name.split('|')
+    const isWeb = client !== 'app'
+    if (isWeb) webCdnDownloads += row.count
+    if (version) {
+      const entry = cdnByVersionMap.get(version) ?? { total: 0, web: 0, app: 0 }
+      entry.total += row.count
+      if (isWeb) entry.web += row.count
+      else entry.app += row.count
+      cdnByVersionMap.set(version, entry)
+    }
+  }
+
+  const publishedAtByVersion = new Map<string, string>()
+  if (releaseCatalog) {
+    for (const rel of releaseCatalog.releases) {
+      if (rel.publishedAt) publishedAtByVersion.set(rel.version, rel.publishedAt)
+    }
+  }
+
+  const allVersions = new Set<string>([
+    ...githubByVersionMap.keys(),
+    ...cdnByVersionMap.keys(),
+  ])
+  const versions = Array.from(allVersions)
+    .sort((a, b) => {
+      const pa = parseFlutterTag(`v${a}`)
+      const pb = parseFlutterTag(`v${b}`)
+      if (pa && pb) return compareSemver(pb.semver, pa.semver)
+      return b.localeCompare(a)
+    })
+    .slice(0, 12)
+    .map(version => {
+      const cdn = cdnByVersionMap.get(version)
+      return {
+        version,
+        publishedLabel: formatReleaseDateZh(publishedAtByVersion.get(version) ?? ''),
+        github: githubByVersionMap.get(version) ?? 0,
+        cdn: cdn?.total ?? 0,
+        cdnWeb: cdn?.web ?? 0,
+        cdnApp: cdn?.app ?? 0,
+      }
+    })
+
+  // Download counting-since & previous period check
+  const earliestCdnDate = earliestByKind.get('download') ?? null
+  const cdnPartialStart = earliestCdnDate && earliestCdnDate > startKey ? earliestCdnDate : null
+  const githubPartialStart = earliestGithubDate && earliestGithubDate >= startKey ? earliestGithubDate : null
+  const downloadsCountingSince = maxDateKey(cdnPartialStart, githubPartialStart)
+
+  const hasFullPrevCdn = earliestCdnDate !== null && earliestCdnDate <= prevStartKey
+  const hasFullPrevGithub = Boolean(
+    earliestGithubDate !== null
+    && earliestGithubDate < prevStartKey
+    && prevEndGithubDateRow?.dateKey
+    && prevBaselineGithubDateRow?.dateKey,
+  )
+  const prevDownloadsTotal = hasFullPrevCdn && (!earliestGithubDate || hasFullPrevGithub)
+    ? (prevDownloadsAgg._sum.count ?? 0) + (
+        prevEndGithubDateRow?.dateKey && prevBaselineGithubDateRow?.dateKey
+          ? computeGithubDelta(
+              githubRowsByDate.get(prevEndGithubDateRow.dateKey) ?? [],
+              githubRowsByDate.get(prevBaselineGithubDateRow.dateKey) ?? [],
+            )
+          : 0
+      )
+    : null
+
+  // Website views & visitors
+  const earliestPageDate = earliestByKind.get('page') ?? null
+  const earliestVisitorMetricDate = earliestByKind.get('visitors') ?? null
+  const earliestViewDate = minDateKey(
+    minDateKey(earliestPageDate, earliestVisitorMetricDate),
+    todayVisitorsCount > 0 ? todayKey : null,
+  )
+  const viewsCountingSince = earliestViewDate && earliestViewDate > startKey ? earliestViewDate : null
+  const hasFullPrevViews = earliestPageDate !== null && earliestPageDate <= prevStartKey
+
+  const viewsByDay = new Map<string, number>()
+  const viewsByRoute = new Map<string, number>()
+  let totalPageViews = 0
+  for (const row of pageRowsInRange) {
+    totalPageViews += row.count
+    viewsByDay.set(row.dateKey, (viewsByDay.get(row.dateKey) ?? 0) + row.count)
+    viewsByRoute.set(row.name, (viewsByRoute.get(row.name) ?? 0) + row.count)
+  }
+
+  const visitorsByDay = new Map<string, number>()
+  for (const row of visitorRowsInRange) {
+    visitorsByDay.set(row.dateKey, (visitorsByDay.get(row.dateKey) ?? 0) + row.count)
+  }
+  if (todayVisitorsCount > 0) {
+    visitorsByDay.set(todayKey, (visitorsByDay.get(todayKey) ?? 0) + todayVisitorsCount)
+  }
+
+  const effectiveViewChartStart = earliestViewDate && earliestViewDate > startKey
+    ? earliestViewDate
+    : startKey
+  const viewChartDates = earliestViewDate && effectiveViewChartStart <= todayKey
+    ? buildDateRange(effectiveViewChartStart, todayKey)
+    : []
+  const dailyViews = viewChartDates.map(dk => ({
+    dateKey: dk,
+    label: formatAxisDate(dk),
+    views: viewsByDay.get(dk) ?? 0,
+    visitors: visitorsByDay.get(dk) ?? 0,
+  }))
+
+  const totalVisitorsInRange = dailyViews.reduce((sum, d) => sum + d.visitors, 0)
+  const avgDailyVisitors = dailyViews.length > 0
+    ? Math.round(totalVisitorsInRange / dailyViews.length)
+    : 0
+
+  const namedPages = Array.from(viewsByRoute.entries())
+    .filter(([route]) => route !== OTHER_ROUTE_NAME)
+    .sort((a, b) => b[1] - a[1])
+  const otherViews = viewsByRoute.get(OTHER_ROUTE_NAME) ?? 0
+  const maxNamedDisplay = 7
+  const displayedNamed = namedPages.slice(0, maxNamedDisplay)
+  const tailOtherViews = namedPages.slice(maxNamedDisplay).reduce((sum, [, c]) => sum + c, 0)
+  const combinedOtherViews = otherViews + tailOtherViews
+  const pages = [
+    ...displayedNamed.map(([route, views]) => ({
+      route,
+      label: formatRouteLabel(route),
+      views,
+    })),
+    ...(combinedOtherViews > 0
+      ? [{ route: OTHER_ROUTE_NAME, label: OTHER_ROUTE_NAME, views: combinedOtherViews }]
+      : []),
+  ]
+
+  // Build findings inputs
+  const usageDaysRecorded7d = buildDateRange(last7StartKey, todayKey)
+    .filter(dk => dk >= usageCountingStart).length
+  const yesterdayRecorded = yesterdayKey >= usageCountingStart
+    ? { dateKey: yesterdayKey, words: dailyUsageMap.get(yesterdayKey)?.wordCommits ?? 0 }
+    : null
+  const priorDaysBeforeYesterday = buildDateRange(priorWordsStartKey, shiftDateKey(yesterdayKey, -1))
+    .filter(dk => dk >= usageCountingStart)
+    .map(dk => dailyUsageMap.get(dk)?.wordCommits ?? 0)
+  const topNamed = namedPages[0]
+    ? { route: namedPages[0][0], label: formatRouteLabel(namedPages[0][0]), views: namedPages[0][1] }
+    : null
+
+  const prevActiveUsers = hasFullPrevUsage ? (prevActiveUsersResult[0]?.count ?? 0) : null
+  const prevPageViews = hasFullPrevViews ? (prevPageViewsAgg._sum.count ?? 0) : null
+
+  const findings = buildUsageFindings({
+    days,
+    activeUsers7d,
+    heavyUsers7d,
+    usageDaysRecorded7d,
+    yesterday: yesterdayRecorded,
+    priorDaysBeforeYesterday,
+    activeUsersInRange,
+    prevActiveUsers,
+    totalTrialUsers,
+    endedUnpaidTrialUsers,
+    paidUsers,
+    installPageViews: viewsByRoute.get('/install') ?? 0,
+    webCdnDownloads,
+    totalPageViews,
+    topNamedPage: topNamed,
+  })
+
+  return {
+    days,
+    todayDateKey: todayKey,
+    rangeStartKey: startKey,
+    kpis: {
+      activeUsers: activeUsersInRange,
+      totalUsers,
+      activeUserSharePct: pctOfTotal(activeUsersInRange),
+      prevActiveUsers,
+      usageCountingSince: usageCountingSinceNote,
+      paidUsers,
+      paidSharePct: pctOfTotal(paidUsers),
+      trialUsers: totalTrialUsers,
+      downloadsTotal: cdnDownloads + githubDownloadsDelta,
+      cdnDownloads,
+      githubDownloadsDelta,
+      prevDownloadsTotal,
+      downloadsCountingSince,
+      pageViews: totalPageViews,
+      avgDailyVisitors,
+      prevPageViews,
+      viewsCountingSince,
+    },
+    findings,
+    users: {
+      countingSince: usageCountingSinceNote,
+      dailyActive,
+      dailyWords,
+      funnel,
+      activeDaysBuckets: buildActiveDaysBuckets(days, rangeDistMap),
+    },
+    downloads: {
+      githubSnapshotDateKey: latestGithubDate,
+      cdnCountingSince: cdnPartialStart,
+      githubByPlatform,
+      versions,
+    },
+    views: {
+      countingSince: viewsCountingSince,
+      dailyViews,
+      pages,
+    },
+  }
+}
+
+export { formatMonthDayZh }

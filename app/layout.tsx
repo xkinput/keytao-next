@@ -8,6 +8,7 @@ import SiteFooter from '@/app/components/SiteFooter'
 import ChatWidget from '@/app/components/ChatWidget'
 import KeytaoIntroModal from '@/app/components/KeytaoIntroModal'
 import MotionEffects from '@/app/components/MotionEffects'
+import PageViewTracker from '@/app/components/PageViewTracker'
 
 const APP_NAME = 'KeyTao'
 const APP_TITLE = 'KeyTao 星空键道6词库管理系统'
@@ -82,6 +83,7 @@ export default function RootLayout({
           strategy="beforeInteractive"
         />
         <Providers>
+          <PageViewTracker />
           <MotionEffects />
           <div className="flex min-h-screen flex-col">
             <Navbar />

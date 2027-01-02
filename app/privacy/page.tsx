@@ -135,6 +135,13 @@ export default function PrivacyPage() {
         </section>
 
         <section className="surface-panel rounded-2xl p-5 sm:p-6">
+          <h2 className="text-base font-bold text-foreground">网站访问统计</h2>
+          <p className="mt-3 text-sm leading-relaxed text-default-600">
+            统计页面访问次数和每日访客数时不保存也不记录 IP 地址，仅用按天更换密钥的单向摘要区分当天访客，次日汇总成人数后即删除。
+          </p>
+        </section>
+
+        <section className="surface-panel rounded-2xl p-5 sm:p-6">
           <h2 className="text-base font-bold text-foreground">如何删除</h2>
           <dl className="mt-4 divide-y divide-default-200/70">
             {deleteItems.map(item => (

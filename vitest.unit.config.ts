@@ -26,6 +26,7 @@ const DATABASE_BACKED_TESTS = [
   'lib/services/__tests__/marketApi.test.ts',
   'lib/services/__tests__/marketPicturesApi.test.ts',
   'lib/services/__tests__/marketRepairProof.test.ts',
+  'lib/services/__tests__/usageStats.db.test.ts',
   'app/api/user/__tests__/cloudMemory.db.test.ts',
 ]
 

@@ -8,3 +8,6 @@ routes = [{ pattern = "dl.keytao.rea.ink", custom_domain = true }]
 [[r2_buckets]]
 binding = "BUCKET"
 bucket_name = "keytao-public-cdn"
+
+[vars]
+STATS_INGEST_URL = "https://keytao.rea.ink/api/stats/download"

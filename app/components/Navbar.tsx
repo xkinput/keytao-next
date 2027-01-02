@@ -178,6 +178,7 @@ function Navbar() {
       requireAdmin: true,
       items: [
         { label: '数据概览', href: '/admin/dashboard' },
+        { label: '使用统计', href: '/admin/usage' },
         { label: '批次审核', href: '/admin/batches' },
         { label: '市场管理', href: '/admin/market' },
         { label: '用户管理', href: '/admin/users' },
