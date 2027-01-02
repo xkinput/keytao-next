@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
 import { readLimitedJson } from '@/lib/limitedJsonBody'
-import { checkRateLimit } from '@/lib/rateLimit'
-import { extractClientIp } from '@/lib/services/aiPredictGuard'
+import { checkIpSlidingWindowLimit, extractClientIp } from '@/lib/services/aiPredictGuard'
 import {
   isBotUserAgent,
   isSameOriginRequest,
@@ -10,7 +9,8 @@ import {
 } from '@/lib/services/usageStats'
 
 const MAX_VIEW_BODY_BYTES = 512
-const MAX_VIEWS_PER_SECOND_PER_IP = 5
+const MAX_VIEWS_PER_MINUTE_PER_IP = 30
+const VIEW_RATE_WINDOW_MS = 60_000
 
 function noContent(): NextResponse {
   return new NextResponse(null, {
@@ -31,8 +31,12 @@ export async function POST(request: Request) {
     }
 
     const ip = extractClientIp(request)
-    const rateLimitKey = `stats:view:${ip || 'anon'}`
-    if (!checkRateLimit(rateLimitKey, MAX_VIEWS_PER_SECOND_PER_IP).allowed) {
+    if (
+      !checkIpSlidingWindowLimit('stats:view', ip || 'anon', {
+        max: MAX_VIEWS_PER_MINUTE_PER_IP,
+        windowMs: VIEW_RATE_WINDOW_MS,
+      }).allowed
+    ) {
       return noContent()
     }
 

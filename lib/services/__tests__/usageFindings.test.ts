@@ -13,9 +13,10 @@ function baseInput(overrides: Partial<UsageFindingsInput> = {}): UsageFindingsIn
     prevActiveUsers: null,
     totalTrialUsers: 0,
     endedUnpaidTrialUsers: 0,
-    paidUsers: 0,
+    trialPaidUsers: 0,
     installPageViews: 0,
     webCdnDownloads: 0,
+    installConversionComparable: true,
     totalPageViews: 0,
     topNamedPage: null,
     ...overrides,
@@ -129,11 +130,11 @@ describe('buildUsageFindings', () => {
     expect(decline[0].headline).toBe('在用的人比前 30 天少了 40%。')
   })
 
-  it('reports ended trials without payment', () => {
+  it('reports ended trials without payment using trial-paid users so counts add up', () => {
     const nonePaid = buildUsageFindings(baseInput({
       totalTrialUsers: 6,
       endedUnpaidTrialUsers: 6,
-      paidUsers: 0,
+      trialPaidUsers: 0,
     }))
     expect(nonePaid).toHaveLength(1)
     expect(nonePaid[0]).toMatchObject({
@@ -147,15 +148,24 @@ describe('buildUsageFindings', () => {
     const somePaidMostEnded = buildUsageFindings(baseInput({
       totalTrialUsers: 10,
       endedUnpaidTrialUsers: 8,
-      paidUsers: 2,
+      trialPaidUsers: 2,
     }))
     expect(somePaidMostEnded).toHaveLength(1)
     expect(somePaidMostEnded[0].headline).toBe('多数试用到期后没有付款。')
+    expect(somePaidMostEnded[0].detail).toBe('10 人试用过 AI，8 人已到期未付，2 人已付费。')
+
+    const withActiveTrials = buildUsageFindings(baseInput({
+      totalTrialUsers: 10,
+      endedUnpaidTrialUsers: 7,
+      trialPaidUsers: 1,
+    }))
+    expect(withActiveTrials).toHaveLength(1)
+    expect(withActiveTrials[0].detail).toBe('10 人试用过 AI，7 人已到期未付，1 人已付费，2 人还在试用。')
 
     const healthyConversion = buildUsageFindings(baseInput({
       totalTrialUsers: 10,
       endedUnpaidTrialUsers: 4,
-      paidUsers: 6,
+      trialPaidUsers: 6,
     }))
     expect(healthyConversion).toEqual([])
   })
@@ -164,6 +174,7 @@ describe('buildUsageFindings', () => {
     const findings = buildUsageFindings(baseInput({
       installPageViews: 486,
       webCdnDownloads: 150,
+      installConversionComparable: true,
       totalPageViews: 1284,
       topNamedPage: { route: '/install', label: '安装 /install', views: 486 },
     }))
@@ -178,5 +189,22 @@ describe('buildUsageFindings', () => {
       detail: '共访问 486 次，占全部访问的 38%。',
       href: '#v',
     })
+
+    // Sub-1% conversion must say 不足 1% instead of 约 0%
+    const subOnePct = buildUsageFindings(baseInput({
+      installPageViews: 500,
+      webCdnDownloads: 1,
+      installConversionComparable: true,
+    }))
+    expect(subOnePct).toHaveLength(1)
+    expect(subOnePct[0].headline).toBe('看了安装页的人，不足 1% 点了下载。')
+
+    // Mismatched counting windows suppress install_conversion
+    const mismatched = buildUsageFindings(baseInput({
+      installPageViews: 500,
+      webCdnDownloads: 100,
+      installConversionComparable: false,
+    }))
+    expect(mismatched).toEqual([])
   })
 })

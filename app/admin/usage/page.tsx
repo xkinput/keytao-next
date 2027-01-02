@@ -4,6 +4,11 @@ import { useState, useCallback, type FocusEvent, type MouseEvent } from 'react'
 import { Button, Spinner } from '@/lib/heroui-compat'
 import { useAPI } from '@/lib/hooks/useSWR'
 import type { AdminUsageResponse, UsageRangeDays } from '@/lib/services/usageStats'
+import {
+  computeVerticalAxisStep,
+  formatActiveDaysAxisLabel,
+  formatGithubDeltaLabel,
+} from './chartHelpers'
 
 const RANGE_OPTIONS: ReadonlyArray<{ days: UsageRangeDays; label: string }> = [
   { days: 7, label: '近 7 天' },
@@ -50,7 +55,7 @@ interface VerticalBarDatum {
 function VerticalBarChart({
   data,
   showAllValues,
-  axisStep = 1,
+  axisStep,
   emptyText,
   onShowTooltip,
   onHideTooltip,
@@ -73,6 +78,7 @@ function VerticalBarChart({
 
   const maxIndex = data.findIndex(item => item.value === maxVal)
   const dense = data.length > 14
+  const effectiveAxisStep = axisStep ?? computeVerticalAxisStep(data.length)
 
   const handleMouse = (item: VerticalBarDatum) => (e: MouseEvent<HTMLDivElement>) => {
     const x = Math.min(e.clientX + 12, Math.max(12, window.innerWidth - 220))
@@ -128,7 +134,7 @@ function VerticalBarChart({
       </div>
       <div className={`mt-1 flex ${dense ? 'gap-0.5' : 'gap-1.5'}`} aria-hidden="true">
         {data.map((item, idx) => {
-          const showTick = (data.length - 1 - idx) % axisStep === 0
+          const showTick = (data.length - 1 - idx) % effectiveAxisStep === 0
           return (
             <span
               key={item.key}
@@ -248,8 +254,6 @@ export default function AdminUsagePage() {
     setTooltip(null)
   }, [])
 
-  const axisStep = days === 7 ? 1 : days === 30 ? 5 : 15
-
   if (isLoading && !data) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center">
@@ -310,7 +314,7 @@ export default function AdminUsagePage() {
 
   const activeDaysBars: VerticalBarDatum[] = users.activeDaysBuckets.map(item => ({
     key: item.label,
-    axisLabel: item.label,
+    axisLabel: formatActiveDaysAxisLabel(item.label),
     value: item.count,
     tooltip: `${item.label}　${fmt(item.count)} 人`,
   }))
@@ -423,7 +427,7 @@ export default function AdminUsagePage() {
             <small className="ml-1 text-[15px] font-medium text-default-500">次</small>
           </div>
           <div className="text-balance text-[13px] text-default-500">
-            CDN {fmt(kpis.cdnDownloads)} 次，GitHub {fmt(kpis.githubDownloadsDelta)} 次
+            CDN {fmt(kpis.cdnDownloads)} 次，GitHub {formatGithubDeltaLabel(kpis.githubDownloadsDelta)}
             {downloadsDelta ? `，${downloadsDelta}` : ''}
           </div>
           {downloadsSince && (
@@ -491,7 +495,6 @@ export default function AdminUsagePage() {
             <VerticalBarChart
               data={dailyActiveBars}
               showAllValues={days === 7}
-              axisStep={axisStep}
               emptyText="暂无使用记录"
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
@@ -506,7 +509,6 @@ export default function AdminUsagePage() {
             <VerticalBarChart
               data={dailyWordsBars}
               showAllValues={false}
-              axisStep={axisStep}
               emptyText="暂无上屏记录"
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
@@ -631,7 +633,6 @@ export default function AdminUsagePage() {
             <VerticalBarChart
               data={dailyViewBars}
               showAllValues={days === 7}
-              axisStep={axisStep}
               emptyText="暂无访问记录"
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}

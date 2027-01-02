@@ -32,12 +32,14 @@ export interface UsageFindingsInput {
   totalTrialUsers: number
   /** Users whose trial ended and who have no paid non-sponsor order. */
   endedUnpaidTrialUsers: number
-  /** Distinct paid users (PAID, amountFen > 0, purpose != SPONSOR). */
-  paidUsers: number
+  /** Distinct users who had a trial and also have a paid non-sponsor order. */
+  trialPaidUsers: number
   /** Views of /install in the selected range. */
   installPageViews: number
   /** Web CDN downloads (client === 'web') in the selected range. */
   webCdnDownloads: number
+  /** True only when page views and CDN downloads cover the same counting window in range. */
+  installConversionComparable: boolean
   /** Total website page views in the selected range. */
   totalPageViews: number
   /** Top named page (excluding '其他') in the selected range. */
@@ -126,7 +128,7 @@ export function buildUsageFindings(input: UsageFindingsInput): UsageFinding[] {
 
   // 4. Trials that ended without a payment
   if (input.endedUnpaidTrialUsers >= 3 && input.totalTrialUsers >= 3) {
-    if (input.paidUsers === 0) {
+    if (input.trialPaidUsers === 0) {
       const allEnded = input.endedUnpaidTrialUsers >= input.totalTrialUsers
       findings.push({
         id: 'ended_unpaid_trials',
@@ -138,10 +140,16 @@ export function buildUsageFindings(input: UsageFindingsInput): UsageFinding[] {
         href: '#u',
       })
     } else if (input.endedUnpaidTrialUsers / input.totalTrialUsers >= 0.7) {
+      const activeTrialUsers = Math.max(
+        0,
+        input.totalTrialUsers - input.endedUnpaidTrialUsers - input.trialPaidUsers,
+      )
       findings.push({
         id: 'ended_unpaid_trials',
         headline: '多数试用到期后没有付款。',
-        detail: `${fmt(input.totalTrialUsers)} 人试用过 AI，${fmt(input.endedUnpaidTrialUsers)} 人已到期未付，${fmt(input.paidUsers)} 人已付费。`,
+        detail: activeTrialUsers > 0
+          ? `${fmt(input.totalTrialUsers)} 人试用过 AI，${fmt(input.endedUnpaidTrialUsers)} 人已到期未付，${fmt(input.trialPaidUsers)} 人已付费，${fmt(activeTrialUsers)} 人还在试用。`
+          : `${fmt(input.totalTrialUsers)} 人试用过 AI，${fmt(input.endedUnpaidTrialUsers)} 人已到期未付，${fmt(input.trialPaidUsers)} 人已付费。`,
         linkLabel: '看转化',
         href: '#u',
       })
@@ -149,13 +157,19 @@ export function buildUsageFindings(input: UsageFindingsInput): UsageFinding[] {
   }
 
   // 5. Web downloads against views of /install
-  if (input.installPageViews >= 20 && input.webCdnDownloads >= 1) {
+  if (
+    input.installConversionComparable
+    && input.installPageViews >= 20
+    && input.webCdnDownloads >= 1
+  ) {
     const rate = input.webCdnDownloads / input.installPageViews
     if (rate <= 1) {
       const pct = Math.round(rate * 100)
       findings.push({
         id: 'install_conversion',
-        headline: `看了安装页的人，约 ${pct}% 点了下载。`,
+        headline: pct < 1
+          ? '看了安装页的人，不足 1% 点了下载。'
+          : `看了安装页的人，约 ${pct}% 点了下载。`,
         detail: `安装页访问 ${fmt(input.installPageViews)} 次，网页下载 ${fmt(input.webCdnDownloads)} 次。`,
         linkLabel: '看访问',
         href: '#v',

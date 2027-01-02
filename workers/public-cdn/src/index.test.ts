@@ -364,6 +364,48 @@ describe('public CDN Worker app download stats reporting', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('skips 1-byte Range probes on larger files, sets an AbortSignal timeout, and cancels response body', async () => {
+    bucket.head.mockResolvedValue({ size: 2000, httpEtag: '"dmg-v4"' })
+    bucket.get.mockImplementation(async () => ({
+      size: 2000,
+      httpEtag: '"dmg-v4"',
+      body: new Response('x').body,
+    }))
+    const cancelSpy = vi.fn().mockResolvedValue(undefined)
+    const bodyStream = { cancel: cancelSpy } as unknown as ReadableStream<Uint8Array>
+    const fetchMock = vi.fn().mockResolvedValue({ status: 502, body: bodyStream })
+
+    // 1-byte probe (bytes=0-0 on 2000-byte file) must NOT trigger download reporting
+    const probeCtx = makeCtx()
+    const probeRes = await handleCdnRequest(
+      new Request(installerUrl, { headers: { Range: 'bytes=0-0' } }),
+      configuredEnv,
+      probeCtx.ctx,
+      null,
+      fetchMock
+    )
+    expect(probeRes.status).toBe(206)
+    expect(probeRes.headers.get('Content-Range')).toBe('bytes 0-0/2000')
+    await probeCtx.flush()
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // Real first-chunk download reports once with AbortSignal and cancels ingest response body
+    const realCtx = makeCtx()
+    const realRes = await handleCdnRequest(
+      new Request(installerUrl, { headers: { Range: 'bytes=0-1023' } }),
+      configuredEnv,
+      realCtx.ctx,
+      null,
+      fetchMock
+    )
+    expect(realRes.status).toBe(206)
+    await realCtx.flush()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(init.signal).toBeInstanceOf(AbortSignal)
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+  })
+
   it('skips HEAD, checksums, json, KeyTao-CDN-Sync, and missing secret', async () => {
     bucket.head.mockResolvedValue({ size: 100, httpEtag: '"e"' })
     bucket.get.mockImplementation(async () => ({

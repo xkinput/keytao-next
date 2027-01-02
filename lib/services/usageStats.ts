@@ -14,6 +14,8 @@ import { buildUsageFindings, formatMonthDayZh, type UsageFinding } from './usage
 export const WORD_COMMITS_START_DATE = '2026-12-23'
 export const OTHER_ROUTE_NAME = '其他'
 export const APP_GITHUB_REPO = 'xkinput/keytao-app'
+export const MAX_DAILY_VISITORS_PER_DAY = 50_000
+export const ADMIN_USAGE_CACHE_TTL_MS = 5 * 60 * 1000
 export type UsageRangeDays = 7 | 30 | 90
 export type DownloadClientKind = 'app' | 'web'
 
@@ -290,16 +292,31 @@ export function parseInstallerKey(rawKey: unknown): ParsedInstallerKey | null {
   return null
 }
 
+interface CachedAdminUsage {
+  todayDateKey: string
+  computedAtMs: number
+  expiresAtMs: number
+  value: AdminUsageResponse
+}
+
 let lastRolledDateKey: string | null = null
 let inflightRollover: Promise<void> | null = null
 let inflightGithubSync: Promise<boolean> | null = null
 let lastGithubFailureAt = 0
+const dailyVisitorCountByDay = new Map<string, number>()
+const inflightVisitorCountByDay = new Map<string, Promise<number>>()
+const adminUsageCache = new Map<UsageRangeDays, CachedAdminUsage>()
+const inflightAdminUsage = new Map<string, Promise<AdminUsageResponse>>()
 
 export function resetUsageStatsRuntimeState() {
   lastRolledDateKey = null
   inflightRollover = null
   inflightGithubSync = null
   lastGithubFailureAt = 0
+  dailyVisitorCountByDay.clear()
+  inflightVisitorCountByDay.clear()
+  adminUsageCache.clear()
+  inflightAdminUsage.clear()
 }
 
 /**
@@ -308,7 +325,7 @@ export function resetUsageStatsRuntimeState() {
  * Safe when called repeatedly or concurrently in parallel: never double-counts.
  */
 export async function finalizePastVisitors(todayDateKey: string): Promise<number> {
-  return prisma.$transaction(async tx => {
+  const total = await prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('keytao_daily_visitors_rollover'))`
     const rows = await tx.$queryRaw<{ total: number }[]>`
       WITH deleted AS (
@@ -333,20 +350,83 @@ export async function finalizePastVisitors(todayDateKey: string): Promise<number
     `
     return rows[0]?.total ?? 0
   })
+
+  if (!lastRolledDateKey || todayDateKey > lastRolledDateKey) {
+    lastRolledDateKey = todayDateKey
+  }
+  for (const key of dailyVisitorCountByDay.keys()) {
+    if (key < todayDateKey) dailyVisitorCountByDay.delete(key)
+  }
+  return total
 }
 
 async function ensureVisitorRolloverForDay(todayDateKey: string): Promise<void> {
-  if (lastRolledDateKey === todayDateKey) return
-  if (!inflightRollover) {
-    inflightRollover = finalizePastVisitors(todayDateKey)
-      .then(() => {
-        lastRolledDateKey = todayDateKey
-      })
-      .finally(() => {
-        inflightRollover = null
-      })
+  if (lastRolledDateKey !== null && todayDateKey <= lastRolledDateKey) return
+  if (inflightRollover) {
+    await inflightRollover
+    if (lastRolledDateKey !== null && todayDateKey <= lastRolledDateKey) return
   }
+  inflightRollover = finalizePastVisitors(todayDateKey)
+    .then(() => undefined)
+    .finally(() => {
+      inflightRollover = null
+    })
   await inflightRollover
+}
+
+async function getDailyVisitorCount(dateKey: string): Promise<number> {
+  const cached = dailyVisitorCountByDay.get(dateKey)
+  if (cached !== undefined) return cached
+  const inflight = inflightVisitorCountByDay.get(dateKey)
+  if (inflight) return inflight
+
+  const promise = prisma.dailyVisitor
+    .count({ where: { dateKey } })
+    .then(count => {
+      dailyVisitorCountByDay.set(dateKey, count)
+      while (dailyVisitorCountByDay.size > 4) {
+        const oldest = dailyVisitorCountByDay.keys().next().value
+        if (oldest === undefined) break
+        dailyVisitorCountByDay.delete(oldest)
+      }
+      return count
+    })
+    .finally(() => {
+      inflightVisitorCountByDay.delete(dateKey)
+    })
+
+  inflightVisitorCountByDay.set(dateKey, promise)
+  return promise
+}
+
+async function maybeRecordDailyVisitor(
+  dateKey: string,
+  hash: string,
+  maxDailyVisitors: number,
+): Promise<void> {
+  if (lastRolledDateKey !== null && dateKey < lastRolledDateKey) return
+
+  const currentCount = await getDailyVisitorCount(dateKey)
+  if (currentCount >= maxDailyVisitors) return
+
+  // Re-check after awaiting count in case a midnight rollover finished concurrently.
+  if (lastRolledDateKey !== null && dateKey < lastRolledDateKey) return
+
+  const inserted = await prisma.$executeRaw`
+    INSERT INTO "daily_visitors" ("dateKey", "hash")
+    SELECT ${dateKey}, ${hash}
+    WHERE NOT EXISTS (
+      SELECT 1 FROM "daily_metrics"
+      WHERE "dateKey" = ${dateKey}
+        AND "kind" = 'visitors'
+        AND "name" = 'unique'
+    )
+    ON CONFLICT ("dateKey", "hash") DO NOTHING
+  `
+  if (inserted > 0) {
+    const prev = dailyVisitorCountByDay.get(dateKey) ?? currentCount
+    dailyVisitorCountByDay.set(dateKey, prev + Number(inserted))
+  }
 }
 
 export async function recordPageView(params: {
@@ -355,12 +435,14 @@ export async function recordPageView(params: {
   userAgent: string
   now?: Date
   triggerGithubSync?: boolean
+  maxDailyVisitors?: number
 }): Promise<void> {
   const now = params.now ?? new Date()
   const { dateKey } = aiCalendar(now)
   const hash = deriveVisitorHash(params.ip, params.userAgent, dateKey)
+  const maxDailyVisitors = params.maxDailyVisitors ?? MAX_DAILY_VISITORS_PER_DAY
 
-  const isFirstViewOfDay = lastRolledDateKey !== dateKey
+  const isFirstViewOfDay = lastRolledDateKey === null || dateKey > lastRolledDateKey
   await ensureVisitorRolloverForDay(dateKey)
 
   await Promise.all([
@@ -369,10 +451,7 @@ export async function recordPageView(params: {
       create: { dateKey, kind: 'page', name: params.route, count: 1 },
       update: { count: { increment: 1 } },
     }),
-    prisma.dailyVisitor.createMany({
-      data: [{ dateKey, hash }],
-      skipDuplicates: true,
-    }),
+    maybeRecordDailyVisitor(dateKey, hash, maxDailyVisitors),
   ])
 
   const shouldRefreshGithub =
@@ -565,7 +644,7 @@ export interface AdminUsageResponse {
     trialUsers: number
     downloadsTotal: number
     cdnDownloads: number
-    githubDownloadsDelta: number
+    githubDownloadsDelta: number | null
     prevDownloadsTotal: number | null
     downloadsCountingSince: string | null
     pageViews: number
@@ -673,7 +752,51 @@ export async function getAdminUsageStats(options: {
 }): Promise<AdminUsageResponse> {
   const { days } = options
   const now = options.now ?? new Date()
+  const nowMs = now.getTime()
   const { dateKey: todayKey } = aiCalendar(now)
+
+  const cached = adminUsageCache.get(days)
+  if (
+    cached
+    && cached.todayDateKey === todayKey
+    && nowMs >= cached.computedAtMs
+    && nowMs < cached.expiresAtMs
+  ) {
+    return cached.value
+  }
+
+  const inflightKey = `${days}:${todayKey}`
+  const existingInflight = inflightAdminUsage.get(inflightKey)
+  if (existingInflight) {
+    return existingInflight
+  }
+
+  const promise = computeAdminUsageStats({ ...options, now, todayKey })
+    .then(result => {
+      adminUsageCache.set(days, {
+        todayDateKey: todayKey,
+        computedAtMs: nowMs,
+        expiresAtMs: nowMs + ADMIN_USAGE_CACHE_TTL_MS,
+        value: result,
+      })
+      return result
+    })
+    .finally(() => {
+      inflightAdminUsage.delete(inflightKey)
+    })
+
+  inflightAdminUsage.set(inflightKey, promise)
+  return promise
+}
+
+async function computeAdminUsageStats(options: {
+  days: UsageRangeDays
+  now: Date
+  todayKey: string
+  fetchImpl?: typeof fetch
+  skipExternalSync?: boolean
+}): Promise<AdminUsageResponse> {
+  const { days, now, todayKey } = options
   const startKey = shiftDateKey(todayKey, -(days - 1))
   const prevStartKey = shiftDateKey(todayKey, -(2 * days - 1))
   const prevEndKey = shiftDateKey(todayKey, -days)
@@ -696,12 +819,22 @@ export async function getAdminUsageStats(options: {
     }).catch(() => false)
   }
 
+  // Only probe pre-launch dates (bounded frozen range) to determine usageCountingStart.
+  const earliestBeforeStartRow = await prisma.aiUsageDaily.aggregate({
+    where: { dateKey: { lt: WORD_COMMITS_START_DATE }, wordCommits: { gt: 0 } },
+    _min: { dateKey: true },
+  })
+  const usageCountingStart = earliestBeforeStartRow._min.dateKey ?? WORD_COMMITS_START_DATE
+  const usageCountingSinceNote = startKey < usageCountingStart ? usageCountingStart : null
+  const hasFullPrevUsage = usageCountingStart <= prevStartKey
+  const effectiveRangeStart = maxDateKey(startKey, usageCountingStart)!
+  const effectiveLast7Start = maxDateKey(last7StartKey, usageCountingStart)!
+  const effectiveDailyStart = maxDateKey(minDateKey(startKey, priorWordsStartKey)!, usageCountingStart)!
+
   const [
     totalUsers,
-    earliestWordRow,
     usedOnceResult,
-    paidUsersResult,
-    trialStatsResult,
+    paidAndTrialResult,
     earliestMetricsByKind,
     activeDaysInRangeRows,
     activeDays7dRows,
@@ -720,43 +853,50 @@ export async function getAdminUsageStats(options: {
     releaseCatalog,
   ] = await Promise.all([
     prisma.user.count(),
-    prisma.aiUsageDaily.aggregate({
-      where: { wordCommits: { gt: 0 } },
-      _min: { dateKey: true },
-    }),
     prisma.$queryRaw<{ count: number }[]>`
       SELECT COUNT(DISTINCT "userId")::int AS count
       FROM "AiUsageDaily"
-      WHERE "wordCommits" > 0
+      WHERE "dateKey" >= ${usageCountingStart}
+        AND "dateKey" <= ${todayKey}
+        AND "wordCommits" > 0
     `,
-    prisma.$queryRaw<{ count: number }[]>`
-      SELECT COUNT(DISTINCT "userId")::int AS count
-      FROM "PaymentOrder"
-      WHERE "status" = 'PAID'
-        AND "amountFen" > 0
-        AND "purpose" <> 'SPONSOR'
-    `,
-    prisma.$queryRaw<{ totalTrials: number; endedUnpaidTrials: number }[]>`
+    prisma.$queryRaw<{
+      paidUsers: number
+      totalTrials: number
+      trialPaidUsers: number
+      endedUnpaidTrials: number
+    }[]>`
+      WITH paid_users AS (
+        SELECT DISTINCT "userId"
+        FROM "PaymentOrder"
+        WHERE "status" = 'PAID'
+          AND "amountFen" > 0
+          AND "purpose" <> 'SPONSOR'
+      ),
+      trial_stats AS (
+        SELECT
+          COUNT(*)::int AS "totalTrials",
+          COUNT(*) FILTER (WHERE p."userId" IS NOT NULL)::int AS "trialPaidUsers",
+          COUNT(*) FILTER (
+            WHERE p."userId" IS NULL
+              AND NOT (
+                us."status" IN ('TRIAL', 'ACTIVE')
+                AND us."startsAt" <= ${now}
+                AND (us."expiresAt" IS NULL OR us."expiresAt" > ${now})
+              )
+          )::int AS "endedUnpaidTrials"
+        FROM "UserSubscription" us
+        LEFT JOIN paid_users p ON p."userId" = us."userId"
+        WHERE us."trialClaimedAt" IS NOT NULL
+           OR us."tier" = 'trial'
+           OR us."source" = 'TRIAL'
+      )
       SELECT
-        COUNT(*)::int AS "totalTrials",
-        COUNT(*) FILTER (
-          WHERE NOT (
-            "status" IN ('TRIAL', 'ACTIVE')
-            AND "startsAt" <= ${now}
-            AND ("expiresAt" IS NULL OR "expiresAt" > ${now})
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM "PaymentOrder" po
-            WHERE po."userId" = "UserSubscription"."userId"
-              AND po."status" = 'PAID'
-              AND po."amountFen" > 0
-              AND po."purpose" <> 'SPONSOR'
-          )
-        )::int AS "endedUnpaidTrials"
-      FROM "UserSubscription"
-      WHERE "trialClaimedAt" IS NOT NULL
-         OR "tier" = 'trial'
-         OR "source" = 'TRIAL'
+        (SELECT COUNT(*)::int FROM paid_users) AS "paidUsers",
+        ts."totalTrials",
+        ts."trialPaidUsers",
+        ts."endedUnpaidTrials"
+      FROM trial_stats ts
     `,
     prisma.dailyMetric.groupBy({
       by: ['kind'],
@@ -765,9 +905,9 @@ export async function getAdminUsageStats(options: {
     prisma.$queryRaw<{ activeDays: number; userCount: number }[]>`
       SELECT active_days::int AS "activeDays", COUNT(*)::int AS "userCount"
       FROM (
-        SELECT "userId", COUNT(DISTINCT "dateKey") AS active_days
+        SELECT "userId", COUNT(*) AS active_days
         FROM "AiUsageDaily"
-        WHERE "dateKey" >= ${startKey}
+        WHERE "dateKey" >= ${effectiveRangeStart}
           AND "dateKey" <= ${todayKey}
           AND "wordCommits" > 0
         GROUP BY "userId"
@@ -780,9 +920,9 @@ export async function getAdminUsageStats(options: {
       : prisma.$queryRaw<{ activeDays: number; userCount: number }[]>`
           SELECT active_days::int AS "activeDays", COUNT(*)::int AS "userCount"
           FROM (
-            SELECT "userId", COUNT(DISTINCT "dateKey") AS active_days
+            SELECT "userId", COUNT(*) AS active_days
             FROM "AiUsageDaily"
-            WHERE "dateKey" >= ${last7StartKey}
+            WHERE "dateKey" >= ${effectiveLast7Start}
               AND "dateKey" <= ${todayKey}
               AND "wordCommits" > 0
             GROUP BY "userId"
@@ -793,22 +933,24 @@ export async function getAdminUsageStats(options: {
     prisma.$queryRaw<{ dateKey: string; activeUsers: number; wordCommits: number }[]>`
       SELECT
         "dateKey",
-        COUNT(DISTINCT "userId")::int AS "activeUsers",
+        COUNT(*)::int AS "activeUsers",
         COALESCE(SUM("wordCommits"), 0)::int AS "wordCommits"
       FROM "AiUsageDaily"
-      WHERE "dateKey" >= ${minDateKey(startKey, priorWordsStartKey)!}
+      WHERE "dateKey" >= ${effectiveDailyStart}
         AND "dateKey" <= ${todayKey}
         AND "wordCommits" > 0
       GROUP BY "dateKey"
       ORDER BY "dateKey" ASC
     `,
-    prisma.$queryRaw<{ count: number }[]>`
-      SELECT COUNT(DISTINCT "userId")::int AS count
-      FROM "AiUsageDaily"
-      WHERE "dateKey" >= ${prevStartKey}
-        AND "dateKey" <= ${prevEndKey}
-        AND "wordCommits" > 0
-    `,
+    hasFullPrevUsage
+      ? prisma.$queryRaw<{ count: number }[]>`
+          SELECT COUNT(DISTINCT "userId")::int AS count
+          FROM "AiUsageDaily"
+          WHERE "dateKey" >= ${prevStartKey}
+            AND "dateKey" <= ${prevEndKey}
+            AND "wordCommits" > 0
+        `
+      : Promise.resolve([{ count: 0 }]),
     prisma.dailyMetric.findMany({
       where: { kind: 'page', dateKey: { gte: startKey, lte: todayKey } },
       select: { dateKey: true, name: true, count: true },
@@ -860,14 +1002,6 @@ export async function getAdminUsageStats(options: {
     if (row._min.dateKey) earliestByKind.set(row.kind, row._min.dateKey)
   }
 
-  // Usage counting began around 2026-12-23 (or earlier if records exist before that).
-  const earliestDbUsage = earliestWordRow._min.dateKey ?? null
-  const usageCountingStart = earliestDbUsage && earliestDbUsage < WORD_COMMITS_START_DATE
-    ? earliestDbUsage
-    : WORD_COMMITS_START_DATE
-  const usageCountingSinceNote = startKey < usageCountingStart ? usageCountingStart : null
-  const hasFullPrevUsage = usageCountingStart <= prevStartKey
-
   // Active users & distribution
   const rangeDistMap = new Map<number, number>()
   let activeUsersInRange = 0
@@ -909,9 +1043,10 @@ export async function getAdminUsageStats(options: {
 
   // Paid & trials & funnel
   const usedOnceUsers = usedOnceResult[0]?.count ?? 0
-  const paidUsers = paidUsersResult[0]?.count ?? 0
-  const totalTrialUsers = trialStatsResult[0]?.totalTrials ?? 0
-  const endedUnpaidTrialUsers = trialStatsResult[0]?.endedUnpaidTrials ?? 0
+  const paidUsers = paidAndTrialResult[0]?.paidUsers ?? 0
+  const totalTrialUsers = paidAndTrialResult[0]?.totalTrials ?? 0
+  const trialPaidUsers = paidAndTrialResult[0]?.trialPaidUsers ?? 0
+  const endedUnpaidTrialUsers = paidAndTrialResult[0]?.endedUnpaidTrials ?? 0
   const pctOfTotal = (value: number) => (totalUsers > 0 ? Math.round((value / totalUsers) * 100) : 0)
 
   const funnel = [
@@ -952,7 +1087,7 @@ export async function getAdminUsageStats(options: {
   const baselineGithubRows = githubBaselineDate ? (githubRowsByDate.get(githubBaselineDate) ?? []) : []
   const githubDownloadsDelta = latestGithubDate && githubBaselineDate
     ? computeGithubDelta(latestGithubRows, baselineGithubRows)
-    : 0
+    : null
 
   const githubByPlatformMap = new Map<AppPlatformId, number>()
   const githubByVersionMap = new Map<string, number>()
@@ -1027,8 +1162,13 @@ export async function getAdminUsageStats(options: {
   // Download counting-since & previous period check
   const earliestCdnDate = earliestByKind.get('download') ?? null
   const cdnPartialStart = earliestCdnDate && earliestCdnDate > startKey ? earliestCdnDate : null
-  const githubPartialStart = earliestGithubDate && earliestGithubDate >= startKey ? earliestGithubDate : null
-  const downloadsCountingSince = maxDateKey(cdnPartialStart, githubPartialStart)
+  const earliestDownloadDate = minDateKey(
+    earliestCdnDate,
+    githubDownloadsDelta !== null ? earliestGithubDate : null,
+  )
+  const downloadsCountingSince = earliestDownloadDate && earliestDownloadDate > startKey
+    ? earliestDownloadDate
+    : null
 
   const hasFullPrevCdn = earliestCdnDate !== null && earliestCdnDate <= prevStartKey
   const hasFullPrevGithub = Boolean(
@@ -1127,6 +1267,11 @@ export async function getAdminUsageStats(options: {
 
   const prevActiveUsers = hasFullPrevUsage ? (prevActiveUsersResult[0]?.count ?? 0) : null
   const prevPageViews = hasFullPrevViews ? (prevPageViewsAgg._sum.count ?? 0) : null
+  const pagePartialStart = earliestPageDate && earliestPageDate > startKey ? earliestPageDate : null
+  const installConversionComparable =
+    earliestPageDate !== null
+    && earliestCdnDate !== null
+    && pagePartialStart === cdnPartialStart
 
   const findings = buildUsageFindings({
     days,
@@ -1139,9 +1284,10 @@ export async function getAdminUsageStats(options: {
     prevActiveUsers,
     totalTrialUsers,
     endedUnpaidTrialUsers,
-    paidUsers,
+    trialPaidUsers,
     installPageViews: viewsByRoute.get('/install') ?? 0,
     webCdnDownloads,
+    installConversionComparable,
     totalPageViews,
     topNamedPage: topNamed,
   })
@@ -1159,7 +1305,7 @@ export async function getAdminUsageStats(options: {
       paidUsers,
       paidSharePct: pctOfTotal(paidUsers),
       trialUsers: totalTrialUsers,
-      downloadsTotal: cdnDownloads + githubDownloadsDelta,
+      downloadsTotal: cdnDownloads + (githubDownloadsDelta ?? 0),
       cdnDownloads,
       githubDownloadsDelta,
       prevDownloadsTotal,

@@ -19,13 +19,18 @@ vi.mock('@/lib/auth', () => ({
 }))
 
 import {
+  ADMIN_USAGE_CACHE_TTL_MS,
+  MAX_DAILY_VISITORS_PER_DAY,
   deriveVisitorHash,
+  getAdminUsageStats,
   isBotUserAgent,
   normalizeTrackedPath,
   parseInstallerKey,
+  recordPageView,
   resetUsageStatsRuntimeState,
   verifyStatsIngestSecret,
 } from '../usageStats'
+import { resetPredictionGuardState } from '../aiPredictGuard'
 import { POST as postView } from '@/app/api/stats/view/route'
 import { POST as postDownload } from '@/app/api/stats/download/route'
 import { GET as getAdminUsage } from '@/app/api/admin/usage/route'
@@ -42,12 +47,15 @@ function nextTestIp() {
 beforeEach(() => {
   vi.resetAllMocks()
   resetUsageStatsRuntimeState()
+  resetPredictionGuardState()
   db.$transaction.mockImplementation(async (fnOrOps: unknown) => {
     if (typeof fnOrOps === 'function') return (fnOrOps as (tx: typeof db) => unknown)(db)
     return fnOrOps
   })
-  db.$executeRaw.mockResolvedValue(0)
-  db.$queryRaw.mockResolvedValue([{ total: 0, count: 0, totalTrials: 0, endedUnpaidTrials: 0 }])
+  db.$executeRaw.mockResolvedValue(1)
+  db.$queryRaw.mockResolvedValue([
+    { total: 0, count: 0, paidUsers: 0, totalTrials: 0, trialPaidUsers: 0, endedUnpaidTrials: 0 },
+  ])
   db.dailyMetric.upsert.mockResolvedValue({})
   db.dailyMetric.findFirst.mockResolvedValue(null)
   db.dailyMetric.findMany.mockResolvedValue([])
@@ -136,7 +144,10 @@ describe('POST /api/stats/view', () => {
         create: expect.objectContaining({ kind: 'page', name: '/market/[id]', count: 1 }),
       }),
     )
-    expect(db.dailyVisitor.createMany).toHaveBeenCalledTimes(1)
+    const visitorInserts = db.$executeRaw.mock.calls.filter(call =>
+      Array.isArray(call[0]) && call[0].join(' ').includes('INSERT INTO "daily_visitors"'),
+    )
+    expect(visitorInserts).toHaveLength(1)
   })
 
   it('refuses bots, /admin, oversize bodies, and foreign origins while still returning 204', async () => {
@@ -178,17 +189,45 @@ describe('POST /api/stats/view', () => {
 
     expect(db.dailyMetric.upsert).not.toHaveBeenCalled()
     expect(db.dailyVisitor.createMany).not.toHaveBeenCalled()
+    const visitorInserts = db.$executeRaw.mock.calls.filter(call =>
+      Array.isArray(call[0]) && call[0].join(' ').includes('INSERT INTO "daily_visitors"'),
+    )
+    expect(visitorInserts).toHaveLength(0)
   })
 
-  it('drops rapid per-IP floods via lib/rateLimit while still returning 204', async () => {
+  it('caps per-IP views at 30 per minute via bounded sliding window while returning 204', async () => {
     const floodIp = '198.51.100.251'
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 32; i++) {
       const res = await postView(
         viewRequest(JSON.stringify({ path: '/install' }), { 'x-real-ip': floodIp }),
       )
       expect(res.status).toBe(204)
     }
-    expect(db.dailyMetric.upsert).toHaveBeenCalledTimes(5)
+    expect(db.dailyMetric.upsert).toHaveBeenCalledTimes(30)
+  })
+
+  it('enforces the daily visitor cap with one DB count per day while continuing to count page views', async () => {
+    expect(MAX_DAILY_VISITORS_PER_DAY).toBe(50_000)
+    db.dailyVisitor.count.mockResolvedValueOnce(0)
+    const now = new Date('2027-01-02T10:00:00+08:00')
+
+    for (let i = 0; i < 4; i++) {
+      await recordPageView({
+        route: '/install',
+        ip: `198.51.100.${10 + i}`,
+        userAgent: `${BROWSER_UA} ${i}`,
+        now,
+        triggerGithubSync: false,
+        maxDailyVisitors: 2,
+      })
+    }
+
+    expect(db.dailyMetric.upsert).toHaveBeenCalledTimes(4)
+    expect(db.dailyVisitor.count).toHaveBeenCalledTimes(1)
+    const visitorInserts = db.$executeRaw.mock.calls.filter(call =>
+      Array.isArray(call[0]) && call[0].join(' ').includes('INSERT INTO "daily_visitors"'),
+    )
+    expect(visitorInserts).toHaveLength(2)
   })
 })
 
@@ -297,17 +336,62 @@ describe('GET /api/admin/usage permissions and validation', () => {
 
     getSession.mockResolvedValueOnce({ id: 5 })
     db.user.findUnique.mockResolvedValueOnce({ id: 5, roles: [{ value: 'R:ROOT' }] })
-    db.$queryRaw
-      .mockResolvedValueOnce([{ count: 0 }]) // usedOnce
-      .mockResolvedValueOnce([{ count: 0 }]) // paidUsers
-      .mockResolvedValueOnce([{ totalTrials: 0, endedUnpaidTrials: 0 }]) // trialStats
-      .mockResolvedValueOnce([]) // activeDaysInRange
-      .mockResolvedValueOnce([]) // dailyUsage
-      .mockResolvedValueOnce([{ count: 0 }]) // prevActiveUsers
     const ok = await getAdminUsage(new Request('https://keytao.rea.ink/api/admin/usage?days=7'))
     expect(ok.status).toBe(200)
     const json = await ok.json()
     expect(json.days).toBe(7)
     expect(json.kpis).toBeDefined()
+  })
+
+  it('caches finished admin usage stats per days for 5 minutes and shares parallel in-flight work', async () => {
+    expect(ADMIN_USAGE_CACHE_TTL_MS).toBe(5 * 60 * 1000)
+
+    let releaseCount!: () => void
+    const gate = new Promise<void>(resolve => {
+      releaseCount = resolve
+    })
+    db.user.count.mockImplementationOnce(async () => {
+      await gate
+      return 12
+    })
+
+    const t0 = new Date('2027-01-02T12:00:00+08:00')
+    const p1 = getAdminUsageStats({ days: 7, now: t0, skipExternalSync: true })
+    const p2 = getAdminUsageStats({ days: 7, now: t0, skipExternalSync: true })
+    releaseCount()
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1.kpis.totalUsers).toBe(12)
+    expect(r2.kpis.totalUsers).toBe(12)
+    expect(db.user.count).toHaveBeenCalledTimes(1)
+
+    // Within 5 minutes for the same days: served from memory cache
+    const tWithin = new Date(t0.getTime() + 4 * 60 * 1000)
+    const r3 = await getAdminUsageStats({ days: 7, now: tWithin, skipExternalSync: true })
+    expect(r3.kpis.totalUsers).toBe(12)
+    expect(db.user.count).toHaveBeenCalledTimes(1)
+
+    // Different days value has its own cache slot
+    db.user.count.mockResolvedValueOnce(15)
+    const r30 = await getAdminUsageStats({ days: 30, now: tWithin, skipExternalSync: true })
+    expect(r30.kpis.totalUsers).toBe(15)
+    expect(db.user.count).toHaveBeenCalledTimes(2)
+
+    // After 5 minutes: cache expires and recomputes
+    db.user.count.mockResolvedValueOnce(18)
+    const tExpired = new Date(t0.getTime() + ADMIN_USAGE_CACHE_TTL_MS + 1000)
+    const rExpired = await getAdminUsageStats({ days: 7, now: tExpired, skipExternalSync: true })
+    expect(rExpired.kpis.totalUsers).toBe(18)
+    expect(db.user.count).toHaveBeenCalledTimes(3)
+
+    // Verify SQL queries avoid correlated NOT EXISTS, use COUNT(*) on unique keys, and date-filter used_once
+    const sqlQueries = db.$queryRaw.mock.calls
+      .filter(call => Array.isArray(call[0]))
+      .map(call => (call[0] as string[]).join(' '))
+    expect(sqlQueries.some(q => /NOT\s+EXISTS/i.test(q))).toBe(false)
+    expect(sqlQueries.some(q => /LEFT\s+JOIN\s+paid_users/i.test(q))).toBe(true)
+    expect(sqlQueries.some(q => /COUNT\(\s*DISTINCT\s+"dateKey"\s*\)/i.test(q))).toBe(false)
+    const usedOnceQuery = sqlQueries.find(q => /COUNT\(DISTINCT "userId"\)/i.test(q))
+    expect(usedOnceQuery).toBeDefined()
+    expect(usedOnceQuery).toContain('"dateKey" >=')
   })
 })

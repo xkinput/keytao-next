@@ -89,8 +89,13 @@ function maybeReportAppDownload(
   if (!isAppInstallerKey(key)) return
 
   if (response.status === 206) {
-    const contentRange = response.headers.get('Content-Range') ?? ''
-    if (!/^bytes 0-/i.test(contentRange)) return
+    const contentRange = response.headers.get('Content-Range')?.trim() ?? ''
+    const match = /^bytes 0-(\d+)\/(\d+|\*)$/i.exec(contentRange)
+    if (!match) return
+    const end = Number(match[1])
+    const total = match[2] === '*' ? null : Number(match[2])
+    // Skip 1-byte Range probes (e.g. bytes=0-0) on files larger than 1 byte.
+    if (end === 0 && (total === null || total > 1)) return
   } else if (response.status !== 200) {
     return
   }
@@ -108,8 +113,10 @@ function maybeReportAppDownload(
           'X-Stats-Ingest-Secret': secret,
         },
         body: JSON.stringify({ key, client }),
+        signal: AbortSignal.timeout(3000),
       })
     )
+    .then(res => res?.body?.cancel())
     .then(() => undefined)
     .catch(() => undefined)
 

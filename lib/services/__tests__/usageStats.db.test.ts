@@ -276,4 +276,127 @@ describe('usageStats DB integration', () => {
     expect(serialized).not.toContain('secret_usage_user_')
     expect(serialized).not.toContain('usage_test_')
   })
+
+  it('caps daily_visitors rows per day while still counting page views, and never inserts visitor rows for already-finalized days', async () => {
+    const day1 = new Date('2027-01-01T23:59:59+08:00')
+
+    // Hard cap of 2 visitors: 4 distinct visitors produce 4 page views but only 2 visitor rows
+    for (let i = 0; i < 4; i++) {
+      await recordPageView({
+        route: '/install',
+        ip: `198.51.100.${20 + i}`,
+        userAgent: `${UA_A} ${i}`,
+        now: day1,
+        triggerGithubSync: false,
+        maxDailyVisitors: 2,
+      })
+    }
+    expect(await prisma.dailyVisitor.count({ where: { dateKey: '2027-01-01' } })).toBe(2)
+    const pageMetric = await prisma.dailyMetric.findUnique({
+      where: { dateKey_kind_name: { dateKey: '2027-01-01', kind: 'page', name: '/install' } },
+    })
+    expect(pageMetric?.count).toBe(4)
+
+    // Finalize day 1, then simulate another worker (reset runtime state) receiving a late day-1 view
+    await finalizePastVisitors('2027-01-02')
+    resetUsageStatsRuntimeState()
+
+    await recordPageView({
+      route: '/install',
+      ip: '198.51.100.99',
+      userAgent: UA_B,
+      now: day1,
+      triggerGithubSync: false,
+    })
+
+    // Must not re-insert into daily_visitors or bump finalized visitor count on next rollover
+    expect(await prisma.dailyVisitor.count({ where: { dateKey: '2027-01-01' } })).toBe(0)
+    await finalizePastVisitors('2027-01-02')
+    const finalizedVisitors = await prisma.dailyMetric.findUnique({
+      where: { dateKey_kind_name: { dateKey: '2027-01-01', kind: 'visitors', name: 'unique' } },
+    })
+    expect(finalizedVisitors?.count).toBe(2)
+  })
+
+  it('returns null githubDownloadsDelta on first snapshot without hiding earlier CDN days', async () => {
+    const day1 = new Date('2027-01-01T12:00:00+08:00')
+    const day2 = new Date('2027-01-02T12:00:00+08:00')
+
+    await prisma.dailyMetric.createMany({
+      data: [
+        { dateKey: '2027-01-01', kind: 'download', name: '4.0.0|macos|web', count: 10 },
+        { dateKey: '2027-01-02', kind: 'download', name: '4.0.0|macos|web', count: 5 },
+        { dateKey: '2027-01-02', kind: 'github', name: '4.0.0|macos', count: 500 },
+      ],
+    })
+
+    const stats = await getAdminUsageStats({ days: 7, now: day2, skipExternalSync: true })
+    expect(stats.kpis.githubDownloadsDelta).toBeNull()
+    expect(stats.kpis.cdnDownloads).toBe(15)
+    expect(stats.kpis.downloadsTotal).toBe(15)
+    expect(stats.kpis.downloadsCountingSince).toBe('2027-01-01')
+
+    // And day1 still reflects CDN start date
+    expect(day1.getTime()).toBeLessThan(day2.getTime())
+  })
+
+  it('counts only trial-paid users in ended_unpaid_trials and suppresses install_conversion when counting windows differ', async () => {
+    const now = new Date('2027-01-02T15:00:00+08:00')
+    const users = await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        prisma.user.create({
+          data: {
+            name: `trial_finding_user_${i}`,
+            email: `usage_test_tf_${i}@example.com`,
+          },
+        }),
+      ),
+    )
+
+    // 3 expired unpaid trials (users 0..2)
+    await prisma.userSubscription.createMany({
+      data: users.slice(0, 3).map(u => ({
+        userId: u.id,
+        tier: 'trial' as const,
+        status: 'EXPIRED' as const,
+        source: 'TRIAL' as const,
+        trialClaimedAt: new Date('2026-12-25T00:00:00Z'),
+        startsAt: new Date('2026-12-25T00:00:00Z'),
+        expiresAt: new Date('2026-12-28T00:00:00Z'),
+      })),
+    })
+
+    // 2 direct-paid users (users 3..4) who NEVER had a trial
+    await prisma.paymentOrder.createMany({
+      data: users.slice(3, 5).map((u, idx) => ({
+        orderNo: `UT_DIRECT_PAID_${idx}`,
+        userId: u.id,
+        purpose: 'SUBSCRIPTION',
+        channel: 'XORPAY_WECHAT' as const,
+        amountFen: 1200,
+        status: 'PAID' as const,
+        paidAt: now,
+      })),
+    })
+
+    // Page views start 2026-12-30 while CDN downloads start 2027-01-01 (mismatched windows)
+    await prisma.dailyMetric.createMany({
+      data: [
+        { dateKey: '2026-12-30', kind: 'page', name: '/install', count: 100 },
+        { dateKey: '2027-01-01', kind: 'download', name: '4.0.0|macos|web', count: 20 },
+      ],
+    })
+
+    const stats = await getAdminUsageStats({ days: 7, now, skipExternalSync: true })
+    expect(stats.kpis.paidUsers).toBe(2)
+
+    const trialFinding = stats.findings.find(f => f.id === 'ended_unpaid_trials')
+    expect(trialFinding).toMatchObject({
+      headline: '试用没有转成付费。',
+      detail: '3 人试用过 AI，都已到期，没有人付款。',
+    })
+
+    const convFinding = stats.findings.find(f => f.id === 'install_conversion')
+    expect(convFinding).toBeUndefined()
+  })
 })
