@@ -16,7 +16,11 @@ const bucket = {
   head: vi.fn(),
   get: vi.fn(),
 }
-const env: Env = { BUCKET: bucket }
+const stats = {
+  put: vi.fn(),
+  list: vi.fn(),
+}
+const env: Env = { BUCKET: bucket, STATS: stats }
 
 function makeCtx() {
   const tasks: Promise<unknown>[] = []
@@ -134,27 +138,20 @@ describe('public CDN Worker media files', () => {
     expect(outOfRange.headers.get('Content-Range')).toBe('bytes */10000')
   })
 
-  it('never reports media requests to app download stats on 200 or 206 from byte 0', async () => {
-    const configuredEnv: Env = {
-      BUCKET: bucket,
-      STATS_INGEST_URL: 'https://keytao.rea.ink/api/stats/download',
-      STATS_INGEST_SECRET: 'cdn-secret-value',
-    }
+  it('never counts media requests as app downloads on 200 or 206 from byte 0', async () => {
     bucket.head.mockResolvedValue({ size: 5000, httpEtag: '"film-4.0"' })
     bucket.get.mockImplementation(async () => ({
       size: 5000,
       httpEtag: '"film-4.0"',
       body: new Response('video-chunk').body,
     }))
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
     const { ctx, flush } = makeCtx()
 
     const fullRes = await handleCdnRequest(
       new Request(`https://dl.keytao.rea.ink/${mediaKey}`),
-      configuredEnv,
+      env,
       ctx,
-      null,
-      fetchMock
+      null
     )
     expect(fullRes.status).toBe(200)
 
@@ -162,14 +159,13 @@ describe('public CDN Worker media files', () => {
       new Request(`https://dl.keytao.rea.ink/${mediaKey}`, {
         headers: { Range: 'bytes=0-1023' },
       }),
-      configuredEnv,
+      env,
       ctx,
-      null,
-      fetchMock
+      null
     )
     expect(partialRes.status).toBe(206)
 
     await flush()
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(stats.put).not.toHaveBeenCalled()
   })
 })

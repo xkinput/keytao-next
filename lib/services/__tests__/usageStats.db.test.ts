@@ -6,7 +6,6 @@ import {
   InvalidUsageRangeError,
   finalizePastVisitors,
   getAdminUsageStats,
-  recordCdnDownload,
   recordPageView,
   resetUsageStatsRuntimeState,
   syncGithubReleaseDownloads,
@@ -267,10 +266,8 @@ describe('usageStats DB integration', () => {
     })
 
     // Record a CDN download
-    await recordCdnDownload({
-      key: 'releases/app/v4.0.0/keytao-app-4.0.0-linux-x64.deb',
-      client: 'web',
-      now,
+    await prisma.dailyMetric.create({
+      data: { dateKey: '2027-01-02', kind: 'download', name: '4.0.0|linux|web', count: 1 },
     })
 
     const stats7 = await getAdminUsageStats({ days: 7, now, skipExternalSync: true })

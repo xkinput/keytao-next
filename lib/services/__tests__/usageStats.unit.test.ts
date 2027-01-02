@@ -32,12 +32,12 @@ import {
   parseInstallerKey,
   recordPageView,
   resetUsageStatsRuntimeState,
+  extractGithubDownloadCounts,
+  syncCdnDownloads,
   syncGithubReleaseDownloads,
-  verifyStatsIngestSecret,
 } from '../usageStats'
 import { resetPredictionGuardState } from '../aiPredictGuard'
 import { POST as postView } from '@/app/api/stats/view/route'
-import { POST as postDownload } from '@/app/api/stats/download/route'
 import { GET as getAdminUsage } from '@/app/api/admin/usage/route'
 
 const BROWSER_UA =
@@ -236,8 +236,8 @@ describe('POST /api/stats/view', () => {
   })
 })
 
-describe('POST /api/stats/download', () => {
-  it('validates installer key patterns and timing-safe secret equality', () => {
+describe('download counts', () => {
+  it('validates installer key patterns', () => {
     expect(parseInstallerKey('releases/app/v4.0.0/keytao-app-4.0.0-macos-arm64.dmg')).toEqual({
       tag: 'v4.0.0',
       version: '4.0.0',
@@ -254,72 +254,72 @@ describe('POST /api/stats/download', () => {
     expect(parseInstallerKey('releases/app/index.json')).toBeNull()
     expect(parseInstallerKey('releases/app/v4.0.0/keytao-app-3.0.4-macos-arm64.dmg')).toBeNull()
     expect(parseInstallerKey('schemes/packages/keytao.zip')).toBeNull()
-
-    expect(verifyStatsIngestSecret('top-secret', 'top-secret')).toBe(true)
-    expect(verifyStatsIngestSecret('wrong', 'top-secret')).toBe(false)
-    expect(verifyStatsIngestSecret(null, 'top-secret')).toBe(false)
   })
 
-  it('returns 503 when secret is unset, 401 on bad secret, 400 on bad key, and 204 when valid', async () => {
+  it('takes our own copies of every installer out of the GitHub numbers', () => {
+    const names = [
+      'macos-arm64.dmg', 'macos-x86_64.dmg', 'macos.dmg', 'windows-x64-setup.exe',
+      'linux-x64.deb', 'linux-x64.rpm', 'linux-arm64.deb', 'linux-arm64.rpm',
+      'android-arm64-release.apk', 'android-arm-release.apk', 'android-x86_64-release.apk', 'ios-arm64-unsigned.ipa',
+    ]
+    const release = (assets: Array<[string, number]>) => [{
+      tag_name: 'v4.0.0',
+      assets: assets.map(([name, count]) => ({ name: `keytao-app-4.0.0-${name}`, size: 1, download_count: count })),
+    }]
+    const total = (json: unknown) =>
+      extractGithubDownloadCounts(json)!.reduce((sum, row) => sum + row.count, 0)
+
+    // Every file has two automatic downloads; people took five more Android packages.
+    expect(total(release(names.map(name => [name, name.startsWith('android-arm64') ? 7 : 2])))).toBe(5)
+    // Few installers: the least downloaded one proves nothing.
+    expect(total(release([['macos-arm64.dmg', 3], ['linux-x64.deb', 2]]))).toBe(5)
+  })
+
+  it('reads CDN counts as absolute numbers, at most every five minutes, and only with the secret', async () => {
+    const now = new Date('2027-01-02T12:00:00+08:00')
+    const answer = (url: string) => {
+      const day = new URL(url).searchParams.get('day')
+      const downloads = day === '2027-01-02'
+        ? [
+            { key: 'releases/app/v4.0.0/keytao-app-4.0.0-macos-arm64.dmg', client: 'web', count: 3 },
+            { key: 'releases/app/v4.0.0/keytao-app-4.0.0-macos-x86_64.dmg', client: 'web', count: 2 },
+            { key: 'releases/app/v4.0.0/SHA256SUMS', client: 'web', count: 9 },
+            { key: 'releases/app/v4.0.0/keytao-app-4.0.0-linux-x64.deb', client: 'app', count: -1 },
+          ]
+        : []
+      return Response.json({ day, downloads })
+    }
+    const fetchMock = vi.fn(async (url: string | URL | Request) => answer(String(url)))
+    const sync = (at: Date) => syncCdnDownloads({ now: at, fetchImpl: fetchMock as unknown as typeof fetch })
+
     vi.stubEnv('STATS_INGEST_SECRET', '')
-    const unsetRes = await postDownload(
-      new Request('https://keytao.rea.ink/api/stats/download', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-stats-ingest-secret': 'abc' },
-        body: JSON.stringify({
-          key: 'releases/app/v4.0.0/keytao-app-4.0.0-windows-x64-setup.exe',
-          client: 'web',
-        }),
-      }),
-    )
-    expect(unsetRes.status).toBe(503)
+    expect(await sync(now)).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
 
-    vi.stubEnv('STATS_INGEST_SECRET', 'shared-ingest-secret')
+    vi.stubEnv('STATS_INGEST_SECRET', 'shared')
+    expect(await sync(now)).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(7)
+    expect(db.dailyMetric.upsert).toHaveBeenCalledTimes(1)
+    expect(db.dailyMetric.upsert).toHaveBeenCalledWith({
+      where: { dateKey_kind_name: { dateKey: '2027-01-02', kind: 'download', name: '4.0.0|macos|web' } },
+      create: { dateKey: '2027-01-02', kind: 'download', name: '4.0.0|macos|web', count: 5 },
+      update: { count: 5 },
+    })
 
-    const badSecretRes = await postDownload(
-      new Request('https://keytao.rea.ink/api/stats/download', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-stats-ingest-secret': 'nope' },
-        body: JSON.stringify({
-          key: 'releases/app/v4.0.0/keytao-app-4.0.0-windows-x64-setup.exe',
-          client: 'web',
-        }),
-      }),
-    )
-    expect(badSecretRes.status).toBe(401)
+    expect(await sync(new Date(now.getTime() + 60_000))).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(7)
 
-    const badKeyRes = await postDownload(
-      new Request('https://keytao.rea.ink/api/stats/download', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-stats-ingest-secret': 'shared-ingest-secret' },
-        body: JSON.stringify({
-          key: 'releases/app/v4.0.0/keytao-app-4.0.0-windows-x64-setup.exe.sha256',
-          client: 'web',
-        }),
-      }),
-    )
-    expect(badKeyRes.status).toBe(400)
+    // After midnight the last day is read once more, so late downloads are kept.
+    expect(await sync(new Date('2027-01-03T00:10:00+08:00'))).toBe(true)
+    expect(fetchMock.mock.calls.slice(7).map(([url]) => String(url).slice(-10))).toEqual(['2027-01-02', '2027-01-03'])
+  })
 
-    const okRes = await postDownload(
-      new Request('https://keytao.rea.ink/api/stats/download', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-stats-ingest-secret': 'shared-ingest-secret' },
-        body: JSON.stringify({
-          key: 'releases/app/v4.0.0/keytao-app-4.0.0-windows-x64-setup.exe',
-          client: 'app',
-        }),
-      }),
-    )
-    expect(okRes.status).toBe(204)
-    expect(db.dailyMetric.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        create: expect.objectContaining({
-          kind: 'download',
-          name: '4.0.0|windows|app',
-          count: 1,
-        }),
-      }),
-    )
+  it('keeps the stored numbers when the CDN cannot be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.stubEnv('STATS_INGEST_SECRET', 'shared')
+    const fetchImpl = vi.fn(async () => new Response('Not found', { status: 404 })) as unknown as typeof fetch
+    expect(await syncCdnDownloads({ now: new Date('2027-01-02T12:00:00+08:00'), fetchImpl })).toBe(false)
+    expect(db.dailyMetric.upsert).not.toHaveBeenCalled()
   })
 })
 

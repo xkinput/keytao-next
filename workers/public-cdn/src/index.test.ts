@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import worker, {
   handleCdnRequest,
   inferContentType,
@@ -15,7 +15,11 @@ const bucket = {
   head: vi.fn(),
   get: vi.fn(),
 }
-const env: Env = { BUCKET: bucket }
+const stats = {
+  put: vi.fn(),
+  list: vi.fn(),
+}
+const env: Env = { BUCKET: bucket, STATS: stats }
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -248,236 +252,111 @@ describe('public CDN Worker (dl.keytao.rea.ink)', () => {
   })
 })
 
-describe('public CDN Worker app download stats reporting', () => {
+describe('public CDN Worker app download counts', () => {
   const installerUrl = 'https://dl.keytao.rea.ink/releases/app/v4.0.0/keytao-app-4.0.0-macos-arm64.dmg'
-  const installerKey = 'releases/app/v4.0.0/keytao-app-4.0.0-macos-arm64.dmg'
+  const markFor = (client: string) =>
+    new RegExp(`^stats/downloads/2027-01-03/${client}/v4\\.0\\.0/keytao-app-4\\.0\\.0-macos-arm64\\.dmg/[0-9a-f-]{36}$`)
 
-  function makeCtx() {
-    const tasks: Promise<unknown>[] = []
-    return {
-      ctx: {
-        waitUntil(promise: Promise<unknown>) {
-          tasks.push(promise)
-        },
-      },
-      flush: () => Promise.all(tasks),
-    }
-  }
-
-  const configuredEnv: Env = {
-    BUCKET: bucket,
-    STATS_INGEST_URL: 'https://keytao.rea.ink/api/stats/download',
-    STATS_INGEST_SECRET: 'cdn-secret-value',
-  }
-
-  it('reports GET 200 installer downloads as web or app via waitUntil, including cached hits', async () => {
-    const store = new Map<string, Response>()
-    const edgeCache: EdgeCache = {
-      async match(req) {
-        return store.get(req.url)?.clone()
-      },
-      async put(req, res) {
-        store.set(req.url, res.clone())
-      },
-    }
-    bucket.get.mockResolvedValueOnce({
-      size: 6,
-      httpEtag: '"dmg-v4"',
-      body: new Response('binary').body,
-    })
-
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
-    const firstCtx = makeCtx()
-    const firstRes = await handleCdnRequest(
-      new Request(installerUrl, { headers: { 'User-Agent': 'Mozilla/5.0 Safari/605.1.15' } }),
-      configuredEnv,
-      firstCtx.ctx,
-      edgeCache,
-      fetchMock
-    )
-    expect(firstRes.status).toBe(200)
-    await firstCtx.flush()
-
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(fetchMock).toHaveBeenCalledWith(
-      'https://keytao.rea.ink/api/stats/download',
-      expect.objectContaining({
-        method: 'POST',
-        headers: expect.objectContaining({ 'X-Stats-Ingest-Secret': 'cdn-secret-value' }),
-        body: JSON.stringify({ key: installerKey, client: 'web' }),
-      })
-    )
-
-    // Second request comes from Edge Cache with App User-Agent and must also be counted.
-    const secondCtx = makeCtx()
-    const secondRes = await handleCdnRequest(
-      new Request(installerUrl, { headers: { 'User-Agent': 'KeyTao-CDN-Client/1.0' } }),
-      configuredEnv,
-      secondCtx.ctx,
-      edgeCache,
-      fetchMock
-    )
-    expect(secondRes.status).toBe(200)
-    expect(bucket.get).toHaveBeenCalledTimes(1)
-    await secondCtx.flush()
-
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      'https://keytao.rea.ink/api/stats/download',
-      expect.objectContaining({
-        body: JSON.stringify({ key: installerKey, client: 'app' }),
-      })
-    )
-  })
-
-  it('counts 206 starting at byte 0 and ignores 206 starting later', async () => {
+  beforeEach(() => {
+    // 16:30 UTC is already the next day in Shanghai.
+    vi.useFakeTimers({ now: new Date('2027-01-02T16:30:00Z'), toFake: ['Date'] })
     bucket.head.mockResolvedValue({ size: 2000, httpEtag: '"dmg-v4"' })
     bucket.get.mockImplementation(async () => ({
       size: 2000,
-      httpEtag: '"dmg-v4"',
-      body: new Response('chunk').body,
-    }))
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
-
-    const fromZeroCtx = makeCtx()
-    const fromZero = await handleCdnRequest(
-      new Request(installerUrl, { headers: { Range: 'bytes=0-1023' } }),
-      configuredEnv,
-      fromZeroCtx.ctx,
-      null,
-      fetchMock
-    )
-    expect(fromZero.status).toBe(206)
-    await fromZeroCtx.flush()
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-
-    const laterCtx = makeCtx()
-    const later = await handleCdnRequest(
-      new Request(installerUrl, { headers: { Range: 'bytes=1024-1999' } }),
-      configuredEnv,
-      laterCtx.ctx,
-      null,
-      fetchMock
-    )
-    expect(later.status).toBe(206)
-    await laterCtx.flush()
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-  })
-
-  it('skips 1-byte Range probes on larger files, sets an AbortSignal timeout, and cancels response body', async () => {
-    bucket.head.mockResolvedValue({ size: 2000, httpEtag: '"dmg-v4"' })
-    bucket.get.mockImplementation(async () => ({
-      size: 2000,
-      httpEtag: '"dmg-v4"',
-      body: new Response('x').body,
-    }))
-    const cancelSpy = vi.fn().mockResolvedValue(undefined)
-    const bodyStream = { cancel: cancelSpy } as unknown as ReadableStream<Uint8Array>
-    const fetchMock = vi.fn().mockResolvedValue({ status: 502, body: bodyStream })
-
-    // 1-byte probe (bytes=0-0 on 2000-byte file) must NOT trigger download reporting
-    const probeCtx = makeCtx()
-    const probeRes = await handleCdnRequest(
-      new Request(installerUrl, { headers: { Range: 'bytes=0-0' } }),
-      configuredEnv,
-      probeCtx.ctx,
-      null,
-      fetchMock
-    )
-    expect(probeRes.status).toBe(206)
-    expect(probeRes.headers.get('Content-Range')).toBe('bytes 0-0/2000')
-    await probeCtx.flush()
-    expect(fetchMock).not.toHaveBeenCalled()
-
-    // Real first-chunk download reports once with AbortSignal and cancels ingest response body
-    const realCtx = makeCtx()
-    const realRes = await handleCdnRequest(
-      new Request(installerUrl, { headers: { Range: 'bytes=0-1023' } }),
-      configuredEnv,
-      realCtx.ctx,
-      null,
-      fetchMock
-    )
-    expect(realRes.status).toBe(206)
-    await realCtx.flush()
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
-    expect(init.signal).toBeInstanceOf(AbortSignal)
-    expect(cancelSpy).toHaveBeenCalledTimes(1)
-  })
-
-  it('skips HEAD, checksums, json, KeyTao-CDN-Sync, and missing secret', async () => {
-    bucket.head.mockResolvedValue({ size: 100, httpEtag: '"e"' })
-    bucket.get.mockImplementation(async () => ({
-      size: 100,
-      httpEtag: '"e"',
-      body: new Response('payload').body,
-    }))
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
-    const { ctx, flush } = makeCtx()
-
-    await handleCdnRequest(new Request(installerUrl, { method: 'HEAD' }), configuredEnv, ctx, null, fetchMock)
-    await handleCdnRequest(
-      new Request('https://dl.keytao.rea.ink/releases/app/v4.0.0/keytao-app-4.0.0-macos-arm64.dmg.sha256'),
-      configuredEnv,
-      ctx,
-      null,
-      fetchMock
-    )
-    await handleCdnRequest(
-      new Request('https://dl.keytao.rea.ink/releases/app/v4.0.0/SHA256SUMS'),
-      configuredEnv,
-      ctx,
-      null,
-      fetchMock
-    )
-    await handleCdnRequest(
-      new Request('https://dl.keytao.rea.ink/releases/app/index.json'),
-      configuredEnv,
-      ctx,
-      null,
-      fetchMock
-    )
-    await handleCdnRequest(
-      new Request(installerUrl, { headers: { 'User-Agent': 'KeyTao-CDN-Sync/1.0' } }),
-      configuredEnv,
-      ctx,
-      null,
-      fetchMock
-    )
-    // Missing secret skips reporting without breaking the download.
-    const unconfiguredRes = await handleCdnRequest(
-      new Request(installerUrl),
-      { BUCKET: bucket },
-      ctx,
-      null,
-      fetchMock
-    )
-    expect(unconfiguredRes.status).toBe(200)
-
-    await flush()
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  it('swallows site ingest errors and never breaks or delays the download', async () => {
-    bucket.get.mockResolvedValueOnce({
-      size: 9,
       httpEtag: '"dmg-v4"',
       body: new Response('installer').body,
-    })
-    const failingFetch = vi.fn().mockRejectedValue(new Error('site down'))
-    const { ctx, flush } = makeCtx()
+    }))
+    stats.put.mockResolvedValue({})
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
 
-    const res = await handleCdnRequest(
-      new Request(installerUrl),
-      configuredEnv,
-      ctx,
-      null,
-      failingFetch
+  async function download(url: string, init?: RequestInit, edgeCache: EdgeCache | null = null) {
+    const tasks: Promise<unknown>[] = []
+    const response = await handleCdnRequest(
+      new Request(url, init),
+      env,
+      { waitUntil: promise => tasks.push(promise) },
+      edgeCache
     )
-    expect(res.status).toBe(200)
-    expect(await res.text()).toBe('installer')
-    await expect(flush()).resolves.toBeDefined()
-    expect(failingFetch).toHaveBeenCalledTimes(1)
+    await Promise.all(tasks)
+    return response
+  }
+
+  it('marks full downloads from web and app on the Shanghai day, cached ones included', async () => {
+    const store = new Map<string, Response>()
+    const edgeCache: EdgeCache = {
+      match: async req => store.get(req.url)?.clone(),
+      put: async (req, res) => void store.set(req.url, res.clone()),
+    }
+    await download(installerUrl, { headers: { 'User-Agent': 'Mozilla/5.0 Safari/605.1.15' } }, edgeCache)
+    await download(installerUrl, { headers: { 'User-Agent': 'KeyTao-CDN-Client/1.0' } }, edgeCache)
+
+    expect(bucket.get).toHaveBeenCalledTimes(1)
+    expect(stats.put.mock.calls.map(([key]) => key)).toEqual([
+      expect.stringMatching(markFor('web')),
+      expect.stringMatching(markFor('app')),
+    ])
+  })
+
+  it('counts a ranged download once, at its first part, and ignores probes', async () => {
+    for (const range of ['bytes=0-0', 'bytes=1024-1999']) {
+      expect((await download(installerUrl, { headers: { Range: range } })).status).toBe(206)
+    }
+    expect(stats.put).not.toHaveBeenCalled()
+    await download(installerUrl, { headers: { Range: 'bytes=0-1023' } })
+    expect(stats.put).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips HEAD, checksums, json and our own sync', async () => {
+    await download(installerUrl, { method: 'HEAD' })
+    await download(`${installerUrl}.sha256`)
+    await download('https://dl.keytao.rea.ink/releases/app/v4.0.0/SHA256SUMS')
+    await download('https://dl.keytao.rea.ink/releases/app/index.json')
+    await download(installerUrl, { headers: { 'User-Agent': 'KeyTao-CDN-Sync/1.0' } })
+    expect(stats.put).not.toHaveBeenCalled()
+  })
+
+  it('never breaks a download when the mark cannot be written', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    stats.put.mockRejectedValue(new Error('storage down'))
+    const response = await download(installerUrl)
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('installer')
+  })
+
+  it('gives the counts of one day to the site only', async () => {
+    const countsUrl = 'https://dl.keytao.rea.ink/stats/downloads?day=2027-01-03'
+    const configured: Env = { ...env, STATS_INGEST_SECRET: 'cdn-secret-value' }
+    const read = (url: string, secret?: string, on: Env = configured) =>
+      handleCdnRequest(
+        new Request(url, { headers: secret ? { 'X-Stats-Ingest-Secret': secret } : {} }), on, undefined, null)
+
+    expect((await read(countsUrl)).status).toBe(404)
+    expect((await read(countsUrl, 'wrong')).status).toBe(404)
+    expect((await read(countsUrl, 'cdn-secret-value', env)).status).toBe(404)
+    expect((await read('https://dl.keytao.rea.ink/stats/downloads?day=2027', 'cdn-secret-value')).status).toBe(400)
+    expect(stats.list).not.toHaveBeenCalled()
+    expect(normalizeObjectKey('/stats/downloads/2027-01-03/web/v4.0.0/a.dmg/1')).toBeNull()
+
+    const prefix = 'stats/downloads/2027-01-03/'
+    stats.list
+      .mockResolvedValueOnce({
+        objects: [{ key: `${prefix}app/v4.0.0/a.dmg/1` }, { key: `${prefix}web/v4.0.0/a.dmg/2` }],
+        truncated: true,
+        cursor: 'next',
+      })
+      .mockResolvedValueOnce({ objects: [{ key: `${prefix}web/v4.0.0/a.dmg/3` }], truncated: false })
+    const response = await read(countsUrl, 'cdn-secret-value')
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    expect(await response.json()).toEqual({
+      day: '2027-01-03',
+      downloads: [
+        { client: 'app', key: 'releases/app/v4.0.0/a.dmg', count: 1 },
+        { client: 'web', key: 'releases/app/v4.0.0/a.dmg', count: 2 },
+      ],
+    })
+    expect(stats.list).toHaveBeenLastCalledWith({ prefix, cursor: 'next' })
   })
 })

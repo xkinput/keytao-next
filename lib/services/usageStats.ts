@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { createHmac } from 'node:crypto'
 import { prisma } from '@/lib/prisma'
 import {
   classifyAppAssets,
@@ -18,6 +18,10 @@ export const MAX_DAILY_VISITORS_PER_DAY = 50_000
 export const ADMIN_USAGE_CACHE_TTL_MS = 55 * 1000
 export const ADMIN_USAGE_CACHE_MAX_ENTRIES = 8
 export const GITHUB_REFRESH_INTERVAL_MS = 60 * 60 * 1000
+export const CDN_DOWNLOADS_REFRESH_INTERVAL_MS = 5 * 60 * 1000
+const CDN_DOWNLOAD_COUNTS_URL = 'https://dl.keytao.rea.ink/stats/downloads'
+// Days read again after a restart; later refreshes start at the last day that was read.
+const CDN_DOWNLOADS_CATCH_UP_DAYS = 7
 export const MONTH_KEY_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/
 export type UsageRangeDays = 7 | 30 | 90
 export type DownloadClientKind = 'app' | 'web'
@@ -355,13 +359,6 @@ export function deriveVisitorHash(
     .digest('hex')
 }
 
-export function verifyStatsIngestSecret(provided: string | null | undefined, expected: string): boolean {
-  if (!provided || !expected) return false
-  const a = createHash('sha256').update(provided).digest()
-  const b = createHash('sha256').update(expected).digest()
-  return timingSafeEqual(a, b)
-}
-
 export interface ParsedInstallerKey {
   tag: string
   version: string
@@ -421,6 +418,9 @@ let inflightGithubSync: Promise<boolean> | null = null
 let lastGithubSuccessAtMs: number | null = null
 let lastGithubSuccessDateKey: string | null = null
 let lastGithubFailureAtMs: number | null = null
+let inflightCdnSync: Promise<boolean> | null = null
+let lastCdnAttemptAtMs: number | null = null
+let lastCdnSuccessDateKey: string | null = null
 const dailyVisitorCountByDay = new Map<string, number>()
 const inflightVisitorCountByDay = new Map<string, Promise<number>>()
 const adminUsageCache = new Map<string, CachedAdminUsage>()
@@ -434,6 +434,9 @@ export function resetUsageStatsRuntimeState() {
   lastGithubSuccessAtMs = null
   lastGithubSuccessDateKey = null
   lastGithubFailureAtMs = null
+  inflightCdnSync = null
+  lastCdnAttemptAtMs = null
+  lastCdnSuccessDateKey = null
   dailyVisitorCountByDay.clear()
   inflightVisitorCountByDay.clear()
   adminUsageCache.clear()
@@ -580,28 +583,92 @@ export async function recordPageView(params: {
 
   const allowGithubSync =
     params.triggerGithubSync ?? (!process.env.VITEST && process.env.NODE_ENV !== 'test')
-  if (allowGithubSync && isGithubSyncDue(now)) {
-    void syncGithubReleaseDownloads({ now }).catch(() => undefined)
+  if (allowGithubSync) {
+    void syncCdnDownloads({ now })
+    if (isGithubSyncDue(now)) void syncGithubReleaseDownloads({ now }).catch(() => undefined)
   }
 }
 
-export async function recordCdnDownload(params: {
-  key: string
-  client: DownloadClientKind
+/** Sums one day's answer of the CDN Worker per version|platform|client. Null when the answer is unusable. */
+function parseCdnDownloadCounts(raw: unknown): Map<string, number> | null {
+  const downloads = (raw as { downloads?: unknown } | null)?.downloads
+  if (!Array.isArray(downloads)) return null
+  const byName = new Map<string, number>()
+  for (const entry of downloads as Array<Record<string, unknown> | null>) {
+    const parsed = parseInstallerKey(entry?.key)
+    const client = entry?.client
+    const count = entry?.count
+    if (!parsed || (client !== 'app' && client !== 'web')) continue
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count <= 0) continue
+    const name = `${parsed.version}|${parsed.platform}|${client}`
+    byName.set(name, (byName.get(name) ?? 0) + count)
+  }
+  return byName
+}
+
+/**
+ * Reads the CDN download counts of every day since the last read and stores them as absolute numbers,
+ * so reading a day again never counts a download twice. Runs at most once per five minutes.
+ */
+export async function syncCdnDownloads(options?: {
   now?: Date
-}): Promise<ParsedInstallerKey | null> {
-  const parsed = parseInstallerKey(params.key)
-  if (!parsed) return null
+  fetchImpl?: typeof fetch
+}): Promise<boolean> {
+  if (inflightCdnSync) return inflightCdnSync
+  const secret = process.env.STATS_INGEST_SECRET?.trim()
+  if (!secret) return false
 
-  const { dateKey } = aiCalendar(params.now ?? new Date())
-  const name = `${parsed.version}|${parsed.platform}|${params.client}`
+  const now = options?.now ?? new Date()
+  const nowMs = now.getTime()
+  if (
+    lastCdnAttemptAtMs !== null
+    && nowMs >= lastCdnAttemptAtMs
+    && nowMs - lastCdnAttemptAtMs < CDN_DOWNLOADS_REFRESH_INTERVAL_MS
+  ) {
+    return false
+  }
+  lastCdnAttemptAtMs = nowMs
 
-  await prisma.dailyMetric.upsert({
-    where: { dateKey_kind_name: { dateKey, kind: 'download', name } },
-    create: { dateKey, kind: 'download', name, count: 1 },
-    update: { count: { increment: 1 } },
-  })
-  return parsed
+  const epoch = runtimeStateEpoch
+  const fetchImpl = options?.fetchImpl ?? fetch
+  const { dateKey: todayKey } = aiCalendar(now)
+  const firstKey = lastCdnSuccessDateKey ?? shiftDateKey(todayKey, -(CDN_DOWNLOADS_CATCH_UP_DAYS - 1))
+
+  const syncPromise = Promise.all(
+    buildDateRange(firstKey, todayKey).map(async dateKey => {
+      const res = await fetchImpl(`${CDN_DOWNLOAD_COUNTS_URL}?day=${dateKey}`, {
+        headers: { 'X-Stats-Ingest-Secret': secret },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(6000),
+      })
+      const counts = res.ok ? parseCdnDownloadCounts(await res.json()) : null
+      if (!counts) throw new Error(`CDN download counts unavailable: ${res.status}`)
+      return Array.from(counts, ([name, count]) => ({ dateKey, name, count }))
+    }),
+  )
+    .then(async days => {
+      await prisma.$transaction(
+        days.flat().map(({ dateKey, name, count }) =>
+          prisma.dailyMetric.upsert({
+            where: { dateKey_kind_name: { dateKey, kind: 'download', name } },
+            create: { dateKey, kind: 'download', name, count },
+            update: { count },
+          }),
+        ),
+      )
+      if (epoch === runtimeStateEpoch) lastCdnSuccessDateKey = todayKey
+      return true
+    })
+    .catch(error => {
+      console.error('[usage-stats] CDN downloads not read:', error instanceof Error ? error.message : String(error))
+      return false
+    })
+    .finally(() => {
+      if (inflightCdnSync === syncPromise) inflightCdnSync = null
+    })
+
+  inflightCdnSync = syncPromise
+  return syncPromise
 }
 
 export interface GithubPlatformCount {
@@ -609,6 +676,8 @@ export interface GithubPlatformCount {
   platform: AppPlatformId
   count: number
 }
+
+const MIN_INSTALLERS_FOR_OWN_DOWNLOADS = 8
 
 export function extractGithubDownloadCounts(releasesJson: unknown): GithubPlatformCount[] | null {
   if (!Array.isArray(releasesJson)) return null
@@ -645,10 +714,18 @@ export function extractGithubDownloadCounts(releasesJson: unknown): GithubPlatfo
       : []
 
     const classified = classifyAppAssets(parsed.version, rawAssets)
+    // Our CDN copy and release checks fetch every installer of a release, so the least
+    // downloaded one shows how often. A release with few installers gives no such estimate.
+    const installerCounts = ALL_PLATFORMS.flatMap(platform =>
+      classified[platform].map(v => countByAsset.get(v.assetName) ?? 0),
+    )
+    const ownDownloads = installerCounts.length >= MIN_INSTALLERS_FOR_OWN_DOWNLOADS
+      ? Math.min(...installerCounts)
+      : 0
     for (const platform of ALL_PLATFORMS) {
       const variants = classified[platform]
       if (variants.length === 0) continue
-      const sum = variants.reduce((acc, v) => acc + (countByAsset.get(v.assetName) ?? 0), 0)
+      const sum = variants.reduce((acc, v) => acc + (countByAsset.get(v.assetName) ?? 0) - ownDownloads, 0)
       const composite = `${parsed.version}|${platform}`
       const prev = byKey.get(composite)
       byKey.set(composite, {
@@ -1054,6 +1131,7 @@ async function computeAdminUsageStats(options: {
     || (options.skipExternalSync === undefined && !process.env.VITEST && process.env.NODE_ENV !== 'test')
 
   if (shouldSyncExternal || options.fetchImpl) {
+    await syncCdnDownloads({ now, fetchImpl: options.fetchImpl })
     const bypassCooldown = Boolean(options.fetchImpl)
     if (isGithubSyncDue(now, bypassCooldown) || inflightGithubSync) {
       const existingTodayGithub = await prisma.dailyMetric.findFirst({

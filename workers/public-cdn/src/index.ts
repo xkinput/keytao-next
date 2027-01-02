@@ -30,7 +30,15 @@ export interface Env {
     head(key: string): Promise<R2ObjectMeta | null>
     get(key: string, options?: R2GetOptions): Promise<R2ObjectBody | null>
   }
-  STATS_INGEST_URL?: string
+  /** The same bucket, used only for the download marks under stats/. */
+  STATS?: {
+    put(key: string, value: string): Promise<unknown>
+    list(options: { prefix: string; cursor?: string }): Promise<{
+      objects: { key: string }[]
+      truncated: boolean
+      cursor?: string
+    }>
+  }
   STATS_INGEST_SECRET?: string
 }
 
@@ -63,7 +71,11 @@ const MARKET_KEY_PATTERN =
 const MEDIA_KEY_PATTERN =
   /^media\/[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\/[a-z0-9.-]+\.mp4$/
 
-const DEFAULT_STATS_INGEST_URL = 'https://keytao.rea.ink/api/stats/download'
+// One empty object per counted download: stats/downloads/<Shanghai day>/<client>/<tag>/<file>/<uuid>.
+// The edge often cannot connect to the site in mainland China, so the site reads the counts from here.
+const DOWNLOAD_STATS_PREFIX = 'stats/downloads/'
+const APP_INSTALLER_PREFIX = 'releases/app/'
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 const APP_INSTALLER_KEY_PATTERN =
   /^releases\/app\/v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\/[^/]+\.(?:dmg|exe|deb|rpm|apk|ipa)$/i
 
@@ -78,18 +90,15 @@ export function classifyDownloadClient(userAgent: string | null): 'app' | 'web' 
   return 'web'
 }
 
-function maybeReportAppDownload(
+function maybeCountAppDownload(
   request: Request,
   key: string,
   response: Response,
   env: Env,
-  ctx?: ExecutionCtx,
-  fetchImpl: typeof fetch = fetch
+  ctx?: ExecutionCtx
 ): void {
-  const secret = env.STATS_INGEST_SECRET?.trim()
-  if (!secret) return
-  if (request.method !== 'GET') return
-  if (!isAppInstallerKey(key)) return
+  const stats = env.STATS
+  if (!stats || request.method !== 'GET' || !isAppInstallerKey(key)) return
 
   if (response.status === 206) {
     const contentRange = response.headers.get('Content-Range')?.trim() ?? ''
@@ -106,26 +115,48 @@ function maybeReportAppDownload(
   const client = classifyDownloadClient(request.headers.get('User-Agent'))
   if (!client) return
 
-  const ingestUrl = env.STATS_INGEST_URL?.trim() || DEFAULT_STATS_INGEST_URL
+  const day = new Date(Date.now() + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10)
+  const mark = `${DOWNLOAD_STATS_PREFIX}${day}/${client}/${key.slice(APP_INSTALLER_PREFIX.length)}/${crypto.randomUUID()}`
   const task = Promise.resolve()
-    .then(() =>
-      fetchImpl(ingestUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Stats-Ingest-Secret': secret,
-        },
-        body: JSON.stringify({ key, client }),
-        signal: AbortSignal.timeout(3000),
-      })
-    )
-    .then(res => res?.body?.cancel())
-    .then(() => undefined)
-    .catch(() => undefined)
+    .then(() => stats.put(mark, ''))
+    .catch(() => console.warn('download count lost'))
+  ctx?.waitUntil(task)
+}
 
-  if (ctx) {
-    ctx.waitUntil(task)
+async function sha256Hex(value: string): Promise<string> {
+  return hexFromBuffer(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))) ?? ''
+}
+
+/** GET /stats/downloads?day=YYYY-MM-DD, for the site only: counts per installer and client on that day. */
+async function handleDownloadCounts(request: Request, env: Env, url: URL): Promise<Response> {
+  const headers = { 'Cache-Control': 'no-store' }
+  const secret = env.STATS_INGEST_SECRET?.trim()
+  const provided = request.headers.get('X-Stats-Ingest-Secret')
+  if (!env.STATS || !secret || !provided || (await sha256Hex(provided)) !== (await sha256Hex(secret))) {
+    return new Response('Not found', { status: 404, headers })
   }
+  const day = url.searchParams.get('day') ?? ''
+  if (request.method !== 'GET' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    return new Response('Bad request', { status: 400, headers })
+  }
+
+  const prefix = `${DOWNLOAD_STATS_PREFIX}${day}/`
+  const counts = new Map<string, number>()
+  let cursor: string | undefined
+  do {
+    const page = await env.STATS.list({ prefix, cursor })
+    for (const { key } of page.objects) {
+      const group = key.slice(prefix.length, key.lastIndexOf('/'))
+      counts.set(group, (counts.get(group) ?? 0) + 1)
+    }
+    cursor = page.truncated ? page.cursor : undefined
+  } while (cursor)
+
+  const downloads = Array.from(counts, ([group, count]) => {
+    const slash = group.indexOf('/')
+    return { client: group.slice(0, slash), key: APP_INSTALLER_PREFIX + group.slice(slash + 1), count }
+  })
+  return Response.json({ day, downloads }, { headers })
 }
 
 const CORS_HEADERS: Record<string, string> = {
@@ -314,8 +345,7 @@ export async function handleCdnRequest(
   request: Request,
   env: Env,
   ctx?: ExecutionCtx,
-  edgeCache: EdgeCache | null = resolveDefaultEdgeCache(),
-  fetchImpl: typeof fetch = fetch
+  edgeCache: EdgeCache | null = resolveDefaultEdgeCache()
 ): Promise<Response> {
   if (request.method === 'OPTIONS') {
     return withCors(new Response(null, { status: 204 }))
@@ -340,6 +370,8 @@ export async function handleCdnRequest(
       })
     )
   }
+
+  if (url.pathname === '/stats/downloads') return handleDownloadCounts(request, env, url)
 
   const key = normalizeObjectKey(url.pathname)
   if (!key) {
@@ -379,7 +411,7 @@ export async function handleCdnRequest(
       const response = withCors(
         new Response(cached.body, { status: cached.status, headers: cached.headers })
       )
-      maybeReportAppDownload(request, key, response, env, ctx, fetchImpl)
+      maybeCountAppDownload(request, key, response, env, ctx)
       return response
     }
   }
@@ -447,7 +479,7 @@ export async function handleCdnRequest(
       return withCors(new Response('Not found', { status: 404 }))
     }
     const partialResponse = withCors(new Response(object.body, { status: 206, headers }))
-    maybeReportAppDownload(request, key, partialResponse, env, ctx, fetchImpl)
+    maybeCountAppDownload(request, key, partialResponse, env, ctx)
     return partialResponse
   }
 
@@ -469,7 +501,7 @@ export async function handleCdnRequest(
   }
 
   const response = withCors(new Response(object.body, { status: 200, headers }))
-  maybeReportAppDownload(request, key, response, env, ctx, fetchImpl)
+  maybeCountAppDownload(request, key, response, env, ctx)
   if (cacheKey && edgeCache) {
     const toCache = response.clone()
     const putPromise = edgeCache.put(cacheKey, toCache).catch(() => {})
