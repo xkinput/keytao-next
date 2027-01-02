@@ -19,15 +19,20 @@ vi.mock('@/lib/auth', () => ({
 }))
 
 import {
+  ADMIN_USAGE_CACHE_MAX_ENTRIES,
   ADMIN_USAGE_CACHE_TTL_MS,
+  GITHUB_REFRESH_INTERVAL_MS,
   MAX_DAILY_VISITORS_PER_DAY,
+  buildUsagePeriod,
   deriveVisitorHash,
+  getAdminUsageCacheSizeForTests,
   getAdminUsageStats,
   isBotUserAgent,
   normalizeTrackedPath,
   parseInstallerKey,
   recordPageView,
   resetUsageStatsRuntimeState,
+  syncGithubReleaseDownloads,
   verifyStatsIngestSecret,
 } from '../usageStats'
 import { resetPredictionGuardState } from '../aiPredictGuard'
@@ -343,8 +348,89 @@ describe('GET /api/admin/usage permissions and validation', () => {
     expect(json.kpis).toBeDefined()
   })
 
-  it('caches finished admin usage stats per days for 5 minutes and shares parallel in-flight work', async () => {
-    expect(ADMIN_USAGE_CACHE_TTL_MS).toBe(5 * 60 * 1000)
+  it('validates month query parameters (both days+month, malformed, future, before first)', async () => {
+    const authAdmin = () => {
+      getSession.mockResolvedValueOnce({ id: 5 })
+      db.user.findUnique.mockResolvedValueOnce({ id: 5, roles: [{ value: 'R:ROOT' }] })
+    }
+
+    authAdmin()
+    const both = await getAdminUsage(new Request('https://keytao.rea.ink/api/admin/usage?days=7&month=2027-01'))
+    expect(both.status).toBe(400)
+
+    for (const bad of ['', '2027-1', '2027-00', '2027-13', '2027-01-02', 'bad']) {
+      authAdmin()
+      const res = await getAdminUsage(new Request(`https://keytao.rea.ink/api/admin/usage?month=${bad}`))
+      expect(res.status).toBe(400)
+    }
+
+    authAdmin()
+    const future = await getAdminUsage(new Request('https://keytao.rea.ink/api/admin/usage?month=2099-01'))
+    expect(future.status).toBe(400)
+
+    authAdmin()
+    const tooEarly = await getAdminUsage(new Request('https://keytao.rea.ink/api/admin/usage?month=2025-01'))
+    expect(tooEarly.status).toBe(400)
+
+    authAdmin()
+    const ok = await getAdminUsage(new Request('https://keytao.rea.ink/api/admin/usage?month=2026-12'))
+    expect(ok.status).toBe(200)
+    const json = await ok.json()
+    expect(json.days).toBeNull()
+    expect(json.month).toBe('2026-12')
+    expect(typeof json.generatedAt).toBe('string')
+    expect(json.availableMonths.first).toBe('2026-12')
+    expect(Array.isArray(json.monthly)).toBe(true)
+  })
+
+  it('computes period bounds for finished months, running months (2nd & 31st), February, and year rollover', () => {
+    // Finished month (year rollover: Jan 2027 vs Dec 2026)
+    expect(buildUsagePeriod({ month: '2027-01' }, '2027-02-10')).toMatchObject({
+      kind: 'month',
+      month: '2027-01',
+      isRunning: false,
+      startKey: '2027-01-01',
+      endKey: '2027-01-31',
+      prevStartKey: '2026-12-01',
+      prevEndKey: '2026-12-31',
+      comparisonTarget: '上月',
+      label: '1 月',
+    })
+
+    // Running month on the 2nd across year boundary
+    expect(buildUsagePeriod({ month: '2027-01' }, '2027-01-02')).toMatchObject({
+      isRunning: true,
+      startKey: '2027-01-01',
+      endKey: '2027-01-02',
+      prevStartKey: '2026-12-01',
+      prevEndKey: '2026-12-02',
+      comparisonTarget: '上月同期',
+    })
+
+    // Running month on the 31st when previous month is February (non-leap and leap)
+    expect(buildUsagePeriod({ month: '2027-03' }, '2027-03-31')).toMatchObject({
+      isRunning: true,
+      startKey: '2027-03-01',
+      endKey: '2027-03-31',
+      prevStartKey: '2027-02-01',
+      prevEndKey: '2027-02-28',
+      comparisonTarget: '上月同期',
+    })
+    expect(buildUsagePeriod({ month: '2028-03' }, '2028-03-31')).toMatchObject({
+      prevStartKey: '2028-02-01',
+      prevEndKey: '2028-02-29',
+    })
+
+    // Running month on the 31st when previous month has 30 days
+    expect(buildUsagePeriod({ month: '2027-05' }, '2027-05-31')).toMatchObject({
+      prevStartKey: '2027-04-01',
+      prevEndKey: '2027-04-30',
+    })
+  })
+
+  it('caches admin usage stats per days/month for 55 seconds, shares in-flight work, and bounds cache size', async () => {
+    expect(ADMIN_USAGE_CACHE_TTL_MS).toBe(55 * 1000)
+    expect(ADMIN_USAGE_CACHE_MAX_ENTRIES).toBe(8)
 
     let releaseCount!: () => void
     const gate = new Promise<void>(resolve => {
@@ -362,10 +448,11 @@ describe('GET /api/admin/usage permissions and validation', () => {
     const [r1, r2] = await Promise.all([p1, p2])
     expect(r1.kpis.totalUsers).toBe(12)
     expect(r2.kpis.totalUsers).toBe(12)
+    expect(r1.generatedAt).toBe(t0.toISOString())
     expect(db.user.count).toHaveBeenCalledTimes(1)
 
-    // Within 5 minutes for the same days: served from memory cache
-    const tWithin = new Date(t0.getTime() + 4 * 60 * 1000)
+    // Within 55 seconds for the same days: served from memory cache
+    const tWithin = new Date(t0.getTime() + 40 * 1000)
     const r3 = await getAdminUsageStats({ days: 7, now: tWithin, skipExternalSync: true })
     expect(r3.kpis.totalUsers).toBe(12)
     expect(db.user.count).toHaveBeenCalledTimes(1)
@@ -376,12 +463,25 @@ describe('GET /api/admin/usage permissions and validation', () => {
     expect(r30.kpis.totalUsers).toBe(15)
     expect(db.user.count).toHaveBeenCalledTimes(2)
 
-    // After 5 minutes: cache expires and recomputes
+    // Month keys have their own cache slots and respect max size <= 8
+    db.aiUsageDaily.aggregate.mockResolvedValue({ _min: { dateKey: '2026-01-01' } })
+    const months = [
+      '2026-04', '2026-05', '2026-06', '2026-07',
+      '2026-08', '2026-09', '2026-10', '2026-11', '2026-12',
+    ]
+    for (const m of months) {
+      await getAdminUsageStats({ month: m, now: tWithin, skipExternalSync: true })
+    }
+    expect(getAdminUsageCacheSizeForTests()).toBeLessThanOrEqual(ADMIN_USAGE_CACHE_MAX_ENTRIES)
+
+    // After 55 seconds from tWithin: all earlier entries expire and drop, leaving only the recomputed entry
+    const callsBeforeExpiry = db.user.count.mock.calls.length
     db.user.count.mockResolvedValueOnce(18)
-    const tExpired = new Date(t0.getTime() + ADMIN_USAGE_CACHE_TTL_MS + 1000)
+    const tExpired = new Date(tWithin.getTime() + ADMIN_USAGE_CACHE_TTL_MS + 1000)
     const rExpired = await getAdminUsageStats({ days: 7, now: tExpired, skipExternalSync: true })
     expect(rExpired.kpis.totalUsers).toBe(18)
-    expect(db.user.count).toHaveBeenCalledTimes(3)
+    expect(db.user.count).toHaveBeenCalledTimes(callsBeforeExpiry + 1)
+    expect(getAdminUsageCacheSizeForTests()).toBe(1)
 
     // Verify SQL queries avoid correlated NOT EXISTS, use COUNT(*) on unique keys, and date-filter used_once
     const sqlQueries = db.$queryRaw.mock.calls
@@ -393,5 +493,35 @@ describe('GET /api/admin/usage permissions and validation', () => {
     const usedOnceQuery = sqlQueries.find(q => /COUNT\(DISTINCT "userId"\)/i.test(q))
     expect(usedOnceQuery).toBeDefined()
     expect(usedOnceQuery).toContain('"dateKey" >=')
+  })
+
+  it('skips GitHub DB reads on recordPageView when the in-memory hourly timer is fresh', async () => {
+    expect(GITHUB_REFRESH_INTERVAL_MS).toBe(60 * 60 * 1000)
+    const t0 = new Date('2027-01-02T10:00:00+08:00')
+    const okFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify([
+          {
+            tag_name: 'v4.0.0',
+            draft: false,
+            assets: [{ name: 'keytao-app-4.0.0-macos-arm64.dmg', size: 10, download_count: 10 }],
+          },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+
+    expect(await syncGithubReleaseDownloads({ now: t0, fetchImpl: okFetch, bypassCooldown: true })).toBe(true)
+    db.dailyMetric.findFirst.mockClear()
+
+    // Page view 10 minutes later checks memory only — zero dailyMetric.findFirst reads
+    await recordPageView({
+      route: '/install',
+      ip: '198.51.100.77',
+      userAgent: BROWSER_UA,
+      now: new Date(t0.getTime() + 10 * 60 * 1000),
+      triggerGithubSync: true,
+    })
+    expect(db.dailyMetric.findFirst).not.toHaveBeenCalled()
   })
 })

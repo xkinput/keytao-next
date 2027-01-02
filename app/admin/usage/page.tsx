@@ -1,13 +1,23 @@
 'use client'
 
-import { useState, useCallback, type FocusEvent, type MouseEvent } from 'react'
+import { useState, useCallback, useEffect, type FocusEvent, type MouseEvent } from 'react'
 import { Button, Spinner } from '@/lib/heroui-compat'
 import { useAPI } from '@/lib/hooks/useSWR'
-import type { AdminUsageResponse, UsageRangeDays } from '@/lib/services/usageStats'
+import type { AdminUsageResponse, MonthlyUsageDatum, UsageRangeDays } from '@/lib/services/usageStats'
 import {
+  buildUsageSearchQuery,
+  computeMonthlyAxisStep,
   computeVerticalAxisStep,
+  currentShanghaiMonthKey,
   formatActiveDaysAxisLabel,
   formatGithubDeltaLabel,
+  formatPrevComparison,
+  formatShortMonthZh,
+  formatUpdatedAtZh,
+  formatYearMonthZh,
+  parseUsageSelectionFromSearch,
+  shiftMonthKeyClient,
+  type UsageSelection,
 } from './chartHelpers'
 
 const RANGE_OPTIONS: ReadonlyArray<{ days: UsageRangeDays; label: string }> = [
@@ -15,6 +25,8 @@ const RANGE_OPTIONS: ReadonlyArray<{ days: UsageRangeDays; label: string }> = [
   { days: 30, label: '近 30 天' },
   { days: 90, label: '近 90 天' },
 ]
+
+const AUTO_REFRESH_INTERVAL_MS = 60_000
 
 interface TooltipState {
   text: string
@@ -37,12 +49,8 @@ function formatCountingSince(dateKey: string | null): string | null {
   return `从 ${formatMonthDay(dateKey)}起统计`
 }
 
-function formatPrevComparison(current: number, prev: number | null): string | null {
-  if (prev === null) return null
-  if (prev === 0) return current > 0 ? '上期为 0' : '与上期持平'
-  const pct = Math.round(((current - prev) / prev) * 100)
-  if (pct === 0) return '与上期持平'
-  return pct > 0 ? `较上期 +${pct}%` : `较上期 ${pct}%`
+function clampTooltipX(rawX: number): number {
+  return Math.min(Math.max(12, rawX), Math.max(12, window.innerWidth - 280))
 }
 
 interface VerticalBarDatum {
@@ -81,14 +89,14 @@ function VerticalBarChart({
   const effectiveAxisStep = axisStep ?? computeVerticalAxisStep(data.length)
 
   const handleMouse = (item: VerticalBarDatum) => (e: MouseEvent<HTMLDivElement>) => {
-    const x = Math.min(e.clientX + 12, Math.max(12, window.innerWidth - 220))
+    const x = clampTooltipX(e.clientX + 12)
     const y = Math.max(8, e.clientY - 38)
     onShowTooltip(item.tooltip, x, y)
   }
 
   const handleFocus = (item: VerticalBarDatum) => (e: FocusEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
-    const x = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 220))
+    const x = clampTooltipX(rect.left)
     const y = Math.max(8, rect.top - 36)
     onShowTooltip(item.tooltip, x, y)
   }
@@ -102,8 +110,10 @@ function VerticalBarChart({
         {data.map((item, idx) => {
           const isPeak = idx === maxIndex
           const isLast = idx === data.length - 1
-          const showLabel = showAllValues || isPeak || isLast
+          const peakTooCloseToLast = dense && maxIndex >= data.length - 3 && maxIndex < data.length - 1
+          const showLabel = showAllValues || isPeak || (isLast && !peakTooCloseToLast)
           const barHeight = item.value > 0 ? Math.max(2, Math.round((item.value / maxVal) * 124)) : 0
+          const labelAlign = dense && isLast ? 'self-end' : dense && idx === 0 ? 'self-start' : ''
 
           return (
             <div
@@ -121,7 +131,7 @@ function VerticalBarChart({
               }}
               className="group flex h-full min-w-0 flex-1 cursor-default flex-col items-center justify-end rounded-sm focus-visible:outline-2 focus-visible:outline-primary"
             >
-              <span className="mb-0.5 min-h-[18px] whitespace-nowrap text-[12px] leading-[18px] text-foreground">
+              <span className={`mb-0.5 min-h-[18px] whitespace-nowrap text-[12px] leading-[18px] text-foreground ${labelAlign}`}>
                 {showLabel ? fmt(item.value) : ''}
               </span>
               <span
@@ -135,15 +145,144 @@ function VerticalBarChart({
       <div className={`mt-1 flex ${dense ? 'gap-0.5' : 'gap-1.5'}`} aria-hidden="true">
         {data.map((item, idx) => {
           const showTick = (data.length - 1 - idx) % effectiveAxisStep === 0
+          const justifyClass = dense && idx === data.length - 1
+            ? 'justify-end'
+            : dense && idx === 0
+              ? 'justify-start'
+              : 'justify-center'
           return (
             <span
               key={item.key}
-              className="min-w-0 flex-1 overflow-visible whitespace-nowrap text-center text-[12px] text-default-500"
+              className={`flex min-w-0 flex-1 overflow-visible whitespace-nowrap text-[12px] text-default-500 ${justifyClass}`}
             >
               {showTick ? item.axisLabel : ''}
             </span>
           )
         })}
+      </div>
+    </div>
+  )
+}
+
+interface MonthlyBarItem {
+  month: string
+  axisLabel: string
+  fullLabel: string
+  value: number | null
+}
+
+function MonthlyMiniBarChart({
+  title,
+  unit,
+  items,
+  selectedMonth,
+  onSelectMonth,
+  onShowTooltip,
+  onHideTooltip,
+}: {
+  title: string
+  unit: string
+  items: MonthlyBarItem[]
+  selectedMonth: string
+  onSelectMonth: (month: string) => void
+  onShowTooltip: (text: string, x: number, y: number) => void
+  onHideTooltip: () => void
+}) {
+  const maxVal = items.reduce((m, item) => (item.value !== null && item.value > m ? item.value : m), 0)
+  if (items.length === 0 || maxVal === 0) {
+    return (
+      <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
+        <h3 className="text-[14px] font-semibold text-foreground">{title}</h3>
+        <div className="mt-3 flex h-[118px] items-center justify-center rounded-lg border border-dashed border-default-200 text-[13px] text-default-500">
+          暂无记录
+        </div>
+      </div>
+    )
+  }
+
+  const axisStep = computeMonthlyAxisStep(items.length)
+  const dense = items.length > 8
+
+  const handleMouse = (tooltip: string) => (e: MouseEvent<HTMLButtonElement>) => {
+    const x = clampTooltipX(e.clientX + 12)
+    const y = Math.max(8, e.clientY - 38)
+    onShowTooltip(tooltip, x, y)
+  }
+
+  const handleFocus = (tooltip: string) => (e: FocusEvent<HTMLButtonElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect()
+    const x = clampTooltipX(rect.left)
+    const y = Math.max(8, rect.top - 36)
+    onShowTooltip(tooltip, x, y)
+  }
+
+  return (
+    <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
+      <h3 className="text-[14px] font-semibold text-foreground">{title}</h3>
+      <div className="mt-3">
+        <div
+          role="group"
+          aria-label={`${title}，按月`}
+          className={`flex h-[96px] items-end border-b border-default-200 ${dense ? 'gap-0.5' : 'gap-1.5'}`}
+        >
+          {items.map(item => {
+            if (item.value === null) {
+              return (
+                <div
+                  key={item.month}
+                  aria-hidden="true"
+                  className="flex h-full min-w-0 flex-1 flex-col items-center justify-end"
+                />
+              )
+            }
+
+            const isSelected = item.month === selectedMonth
+            const tooltip = `${item.fullLabel}　${fmt(item.value)} ${unit}`
+            const barHeight = item.value > 0 ? Math.max(3, Math.round((item.value / maxVal) * 86)) : 0
+
+            return (
+              <button
+                key={item.month}
+                type="button"
+                aria-pressed={isSelected}
+                aria-label={tooltip}
+                onClick={() => onSelectMonth(item.month)}
+                onMouseEnter={handleMouse(tooltip)}
+                onMouseMove={handleMouse(tooltip)}
+                onMouseLeave={onHideTooltip}
+                onFocus={handleFocus(tooltip)}
+                onBlur={onHideTooltip}
+                onKeyDown={e => {
+                  if (e.key === 'Escape') onHideTooltip()
+                }}
+                className="group flex h-full min-w-0 flex-1 cursor-pointer flex-col items-center justify-end rounded-sm focus-visible:outline-2 focus-visible:outline-primary"
+              >
+                <span
+                  className={[
+                    'block w-full max-w-[24px] rounded-t-[4px] transition-colors duration-150',
+                    isSelected
+                      ? 'bg-primary'
+                      : 'bg-primary/35 group-hover:bg-primary/60 group-focus-visible:bg-primary/60',
+                  ].join(' ')}
+                  style={{ height: `${barHeight}px` }}
+                />
+              </button>
+            )
+          })}
+        </div>
+        <div className={`mt-1 flex ${dense ? 'gap-0.5' : 'gap-1.5'}`} aria-hidden="true">
+          {items.map((item, idx) => {
+            const showTick = (items.length - 1 - idx) % axisStep === 0
+            return (
+              <span
+                key={item.month}
+                className="min-w-0 flex-1 overflow-visible whitespace-nowrap text-center text-[12px] text-default-500"
+              >
+                {showTick ? item.axisLabel : ''}
+              </span>
+            )
+          })}
+        </div>
       </div>
     </div>
   )
@@ -182,14 +321,14 @@ function HorizontalBarChart({
   }
 
   const handleMouse = (item: HorizontalBarDatum) => (e: MouseEvent<HTMLDivElement>) => {
-    const x = Math.min(e.clientX + 12, Math.max(12, window.innerWidth - 220))
+    const x = clampTooltipX(e.clientX + 12)
     const y = Math.max(8, e.clientY - 38)
     onShowTooltip(item.tooltip, x, y)
   }
 
   const handleFocus = (item: HorizontalBarDatum) => (e: FocusEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
-    const x = Math.min(Math.max(8, rect.left + 12), Math.max(8, window.innerWidth - 220))
+    const x = clampTooltipX(rect.left + 12)
     const y = Math.max(8, rect.top - 36)
     onShowTooltip(item.tooltip, x, y)
   }
@@ -238,12 +377,68 @@ function HorizontalBarChart({
   )
 }
 
+function ChevronLeftIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function ChevronRightIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function mapMonthlyMetric(
+  monthly: MonthlyUsageDatum[],
+  pick: (row: MonthlyUsageDatum) => number | null,
+): MonthlyBarItem[] {
+  return monthly.map(row => ({
+    month: row.month,
+    axisLabel: row.label,
+    fullLabel: row.fullLabel,
+    value: pick(row),
+  }))
+}
+
 export default function AdminUsagePage() {
-  const [days, setDays] = useState<UsageRangeDays>(7)
+  const [selection, setSelection] = useState<UsageSelection | null>(null)
   const [tooltip, setTooltip] = useState<TooltipState | null>(null)
+
+  useEffect(() => {
+    const syncFromLocation = () => {
+      setSelection(parseUsageSelectionFromSearch(window.location.search))
+    }
+    syncFromLocation()
+    window.addEventListener('popstate', syncFromLocation)
+    return () => window.removeEventListener('popstate', syncFromLocation)
+  }, [])
+
+  const applySelection = useCallback((next: UsageSelection) => {
+    setSelection(next)
+    if (typeof window !== 'undefined') {
+      const nextUrl = `${window.location.pathname}${buildUsageSearchQuery(next)}${window.location.hash}`
+      window.history.replaceState(null, '', nextUrl)
+    }
+  }, [])
+
+  const apiUrl = selection === null
+    ? null
+    : selection.mode === 'month'
+      ? `/api/admin/usage?month=${encodeURIComponent(selection.month)}`
+      : `/api/admin/usage?days=${selection.days}`
+
   const { data, error, isLoading, mutate } = useAPI<AdminUsageResponse>(
-    `/api/admin/usage?days=${days}`,
-    { keepPreviousData: true },
+    apiUrl,
+    {
+      keepPreviousData: true,
+      refreshInterval: AUTO_REFRESH_INTERVAL_MS,
+      revalidateOnFocus: true,
+    },
   )
 
   const showTooltip = useCallback((text: string, x: number, y: number) => {
@@ -254,7 +449,18 @@ export default function AdminUsagePage() {
     setTooltip(null)
   }, [])
 
-  if (isLoading && !data) {
+  const handleSelectMonthMode = useCallback(() => {
+    const currentMonth = data?.availableMonths?.last
+      ?? data?.todayDateKey.slice(0, 7)
+      ?? currentShanghaiMonthKey()
+    applySelection({ mode: 'month', month: currentMonth })
+  }, [applySelection, data])
+
+  const handleSelectMonth = useCallback((month: string) => {
+    applySelection({ mode: 'month', month })
+  }, [applySelection])
+
+  if (!selection || (isLoading && !data)) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center">
         <Spinner size="lg" label="加载使用统计…" />
@@ -288,15 +494,28 @@ export default function AdminUsagePage() {
     return null
   }
 
-  const { kpis, findings, users, downloads, views } = data
+  const { kpis, findings, monthly, users, downloads, views, availableMonths, comparisonTarget } = data
+  const updatedAtLabel = formatUpdatedAtZh(data.generatedAt)
   const usageSince = formatCountingSince(kpis.usageCountingSince)
   const downloadsSince = formatCountingSince(kpis.downloadsCountingSince)
   const viewsSince = formatCountingSince(kpis.viewsCountingSince)
   const cdnSince = formatCountingSince(downloads.cdnCountingSince)
 
-  const activeDelta = formatPrevComparison(kpis.activeUsers, kpis.prevActiveUsers)
-  const downloadsDelta = formatPrevComparison(kpis.downloadsTotal, kpis.prevDownloadsTotal)
-  const viewsDelta = formatPrevComparison(kpis.pageViews, kpis.prevPageViews)
+  const activeDelta = formatPrevComparison(kpis.activeUsers, kpis.prevActiveUsers, comparisonTarget)
+  const downloadsDelta = formatPrevComparison(kpis.downloadsTotal, kpis.prevDownloadsTotal, comparisonTarget)
+  const viewsDelta = formatPrevComparison(kpis.pageViews, kpis.prevPageViews, comparisonTarget)
+
+  const isMonthMode = selection.mode === 'month'
+  const selectedMonth = selection.mode === 'month' ? selection.month : availableMonths.last
+  const canGoPrevMonth = isMonthMode && selectedMonth > availableMonths.first
+  const canGoNextMonth = isMonthMode && selectedMonth < availableMonths.last
+
+  const findingsHeading = data.month
+    ? `${formatShortMonthZh(data.month)}的变化`
+    : `这 ${data.days ?? 7} 天的变化`
+  const activeDaysHeading = data.month
+    ? `${formatShortMonthZh(data.month)}里用了几天`
+    : `${data.days ?? 7} 天里用了几天`
 
   const dailyActiveBars: VerticalBarDatum[] = users.dailyActive.map(item => ({
     key: item.dateKey,
@@ -327,6 +546,13 @@ export default function AdminUsagePage() {
     tooltip: `${item.label}　${fmt(item.count)} 人（${item.pct}%）`,
   }))
 
+  const dailyCdnBars: VerticalBarDatum[] = downloads.dailyCdnDownloads.map(item => ({
+    key: item.dateKey,
+    axisLabel: item.label,
+    value: item.total,
+    tooltip: `${item.label}　${fmt(item.total)} 次（网页 ${fmt(item.web)} 次，应用内 ${fmt(item.app)} 次）`,
+  }))
+
   const platformRows: HorizontalBarDatum[] = downloads.githubByPlatform.map(item => ({
     key: item.platform,
     label: item.label,
@@ -352,31 +578,85 @@ export default function AdminUsagePage() {
     <main className="mx-auto max-w-7xl px-4 py-6 text-[14px] leading-[1.6] tabular-nums sm:px-6 sm:py-8 lg:px-8">
       {/* Header + range selector */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[28px] font-bold leading-[1.25] text-foreground">使用统计</h1>
-        <div
-          role="group"
-          aria-label="时间范围"
-          className="inline-flex rounded-[10px] bg-content2 p-[3px]"
-        >
-          {RANGE_OPTIONS.map(option => {
-            const active = days === option.days
-            return (
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h1 className="text-[28px] font-bold leading-[1.25] text-foreground">使用统计</h1>
+          {updatedAtLabel && (
+            <span className="text-[12px] text-default-500">{updatedAtLabel}</span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="时间范围"
+            className="inline-flex rounded-[10px] bg-content2 p-[3px]"
+          >
+            {RANGE_OPTIONS.map(option => {
+              const active = selection.mode === 'days' && selection.days === option.days
+              return (
+                <button
+                  key={option.days}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => applySelection({ mode: 'days', days: option.days })}
+                  className={[
+                    'min-h-[32px] cursor-pointer whitespace-nowrap rounded-[8px] px-3 text-[13px] transition-colors sm:px-3.5',
+                    active
+                      ? 'bg-content1 font-semibold text-foreground shadow-xs'
+                      : 'text-default-500 hover:text-foreground',
+                  ].join(' ')}
+                >
+                  {option.label}
+                </button>
+              )
+            })}
+            <button
+              type="button"
+              aria-pressed={isMonthMode}
+              onClick={handleSelectMonthMode}
+              className={[
+                'min-h-[32px] cursor-pointer whitespace-nowrap rounded-[8px] px-3 text-[13px] transition-colors sm:px-3.5',
+                isMonthMode
+                  ? 'bg-content1 font-semibold text-foreground shadow-xs'
+                  : 'text-default-500 hover:text-foreground',
+              ].join(' ')}
+            >
+              按月
+            </button>
+          </div>
+
+          {isMonthMode && (
+            <div
+              role="group"
+              aria-label="选择月份"
+              className="inline-flex items-center rounded-[10px] bg-content2 p-[3px]"
+            >
               <button
-                key={option.days}
                 type="button"
-                aria-pressed={active}
-                onClick={() => setDays(option.days)}
-                className={[
-                  'min-h-[32px] cursor-pointer rounded-[8px] px-3.5 text-[13px] transition-colors',
-                  active
-                    ? 'bg-content1 font-semibold text-foreground shadow-xs'
-                    : 'text-default-500 hover:text-foreground',
-                ].join(' ')}
+                aria-label="上个月"
+                disabled={!canGoPrevMonth}
+                onClick={() => {
+                  if (canGoPrevMonth) handleSelectMonth(shiftMonthKeyClient(selectedMonth, -1))
+                }}
+                className="inline-flex min-h-[32px] min-w-[32px] cursor-pointer items-center justify-center rounded-[8px] text-foreground transition-colors hover:bg-content1 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
               >
-                {option.label}
+                <ChevronLeftIcon />
               </button>
-            )
-          })}
+              <span className="min-w-[88px] whitespace-nowrap px-1.5 text-center text-[13px] font-medium text-foreground">
+                {formatYearMonthZh(selectedMonth)}
+              </span>
+              <button
+                type="button"
+                aria-label="下个月"
+                disabled={!canGoNextMonth}
+                onClick={() => {
+                  if (canGoNextMonth) handleSelectMonth(shiftMonthKeyClient(selectedMonth, 1))
+                }}
+                className="inline-flex min-h-[32px] min-w-[32px] cursor-pointer items-center justify-center rounded-[8px] text-foreground transition-colors hover:bg-content1 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
+              >
+                <ChevronRightIcon />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -451,11 +731,58 @@ export default function AdminUsagePage() {
         </div>
       </section>
 
+      {/* Monthly overview section (only in 按月 mode) */}
+      {isMonthMode && monthly && monthly.length > 0 && (
+        <section aria-labelledby="monthly-heading">
+          <h2 id="monthly-heading" className="mb-3 mt-8 text-[19px] font-semibold leading-[1.3] text-foreground">
+            每月
+          </h2>
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+            <MonthlyMiniBarChart
+              title="在用的用户"
+              unit="人"
+              items={mapMonthlyMetric(monthly, row => row.activeUsers)}
+              selectedMonth={selectedMonth}
+              onSelectMonth={handleSelectMonth}
+              onShowTooltip={showTooltip}
+              onHideTooltip={hideTooltip}
+            />
+            <MonthlyMiniBarChart
+              title="上屏的词数"
+              unit="词"
+              items={mapMonthlyMetric(monthly, row => row.wordCommits)}
+              selectedMonth={selectedMonth}
+              onSelectMonth={handleSelectMonth}
+              onShowTooltip={showTooltip}
+              onHideTooltip={hideTooltip}
+            />
+            <MonthlyMiniBarChart
+              title="App 下载"
+              unit="次"
+              items={mapMonthlyMetric(monthly, row => row.downloads)}
+              selectedMonth={selectedMonth}
+              onSelectMonth={handleSelectMonth}
+              onShowTooltip={showTooltip}
+              onHideTooltip={hideTooltip}
+            />
+            <MonthlyMiniBarChart
+              title="网站访问"
+              unit="次"
+              items={mapMonthlyMetric(monthly, row => row.pageViews)}
+              selectedMonth={selectedMonth}
+              onSelectMonth={handleSelectMonth}
+              onShowTooltip={showTooltip}
+              onHideTooltip={hideTooltip}
+            />
+          </div>
+        </section>
+      )}
+
       {/* Findings */}
       {findings.length > 0 && (
         <section aria-labelledby="findings-heading">
           <h2 id="findings-heading" className="mb-3 mt-8 text-[19px] font-semibold leading-[1.3] text-foreground">
-            这 {days} 天的变化
+            {findingsHeading}
           </h2>
           <div className="rounded-xl border border-default-200 bg-content1 p-4">
             <ul className="m-0 list-none divide-y divide-default-200 p-0">
@@ -494,7 +821,7 @@ export default function AdminUsagePage() {
             </div>
             <VerticalBarChart
               data={dailyActiveBars}
-              showAllValues={days === 7}
+              showAllValues={data.days === 7 || dailyActiveBars.length <= 7}
               emptyText="暂无使用记录"
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
@@ -532,7 +859,7 @@ export default function AdminUsagePage() {
 
           <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="text-[14px] font-semibold text-foreground">{days} 天里用了几天</h3>
+              <h3 className="text-[14px] font-semibold text-foreground">{activeDaysHeading}</h3>
               {usageSince && <span className="text-[12px] text-default-500">{usageSince}</span>}
             </div>
             <VerticalBarChart
@@ -553,6 +880,20 @@ export default function AdminUsagePage() {
           App 下载
         </h2>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4 md:col-span-2">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-[14px] font-semibold text-foreground">每天下载次数，CDN</h3>
+              {cdnSince && <span className="text-[12px] text-default-500">{cdnSince}</span>}
+            </div>
+            <VerticalBarChart
+              data={dailyCdnBars}
+              showAllValues={data.days === 7 || dailyCdnBars.length <= 7}
+              emptyText="暂无 CDN 下载记录"
+              onShowTooltip={showTooltip}
+              onHideTooltip={hideTooltip}
+            />
+          </div>
+
           <div className="min-w-0 rounded-xl border border-default-200 bg-content1 p-4">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="text-[14px] font-semibold text-foreground">各系统，GitHub 累计</h3>
@@ -632,7 +973,7 @@ export default function AdminUsagePage() {
             </div>
             <VerticalBarChart
               data={dailyViewBars}
-              showAllValues={days === 7}
+              showAllValues={data.days === 7 || dailyViewBars.length <= 7}
               emptyText="暂无访问记录"
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
@@ -657,7 +998,7 @@ export default function AdminUsagePage() {
       {tooltip && (
         <div
           role="tooltip"
-          className="pointer-events-none fixed z-50 whitespace-nowrap rounded-lg bg-[#101828] px-2.5 py-1.5 text-[12px] leading-[18px] text-white shadow-md"
+          className="pointer-events-none fixed z-50 max-w-[calc(100vw-24px)] truncate whitespace-nowrap rounded-lg bg-[#101828] px-2.5 py-1.5 text-[12px] leading-[18px] text-white shadow-md"
           style={{ left: `${tooltip.x}px`, top: `${tooltip.y}px` }}
         >
           {tooltip.text}

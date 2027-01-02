@@ -12,8 +12,19 @@ export interface UsageFinding {
   href: '#u' | '#d' | '#v'
 }
 
+export interface UsageFindingsPeriod {
+  kind: 'days' | 'month'
+  /** Current period phrase, e.g. '这 7 天' or '1 月'. */
+  label: string
+  /** Previous period phrase, e.g. '前 7 天', '上月', or '上月同期'. */
+  prevLabel: string
+  /** True for rolling day ranges and the running month; false for finished past months. */
+  isRunning: boolean
+}
+
 export interface UsageFindingsInput {
-  days: 7 | 30 | 90
+  days?: 7 | 30 | 90
+  period?: UsageFindingsPeriod
   /** Active users in the last 7 days (wordCommits > 0). */
   activeUsers7d: number
   /** Users who used the IME on >= 4 of the last 7 days. */
@@ -65,9 +76,15 @@ export function formatMonthDayZh(dateKey: string): string {
  */
 export function buildUsageFindings(input: UsageFindingsInput): UsageFinding[] {
   const findings: UsageFinding[] = []
+  const period: UsageFindingsPeriod = input.period ?? {
+    kind: 'days',
+    label: `这 ${input.days ?? 7} 天`,
+    prevLabel: `前 ${input.days ?? 7} 天`,
+    isRunning: true,
+  }
 
-  // 1. Share of people who used the IME on >= 4 of the last 7 days
-  if (input.usageDaysRecorded7d >= 7 && input.activeUsers7d >= 5) {
+  // 1. Share of people who used the IME on >= 4 of the last 7 days (rolling ranges and running month only)
+  if (period.isRunning && input.usageDaysRecorded7d >= 7 && input.activeUsers7d >= 5) {
     const share = input.heavyUsers7d / input.activeUsers7d
     if (share >= 0.5) {
       findings.push({
@@ -88,8 +105,8 @@ export function buildUsageFindings(input: UsageFindingsInput): UsageFinding[] {
     }
   }
 
-  // 2. Yesterday word commits against the average of up to 6 days before (>= 50% change)
-  if (input.yesterday && input.priorDaysBeforeYesterday.length >= 3) {
+  // 2. Yesterday word commits against the average of up to 6 days before (>= 50% change; rolling ranges and running month only)
+  if (period.isRunning && input.yesterday && input.priorDaysBeforeYesterday.length >= 3) {
     const prior = input.priorDaysBeforeYesterday.slice(-6)
     const priorAvg = prior.reduce((sum, v) => sum + v, 0) / prior.length
     if (priorAvg >= 500) {
@@ -118,8 +135,8 @@ export function buildUsageFindings(input: UsageFindingsInput): UsageFinding[] {
       const direction = diff > 0 ? '多了' : '少了'
       findings.push({
         id: 'active_users_delta',
-        headline: `在用的人比前 ${input.days} 天${direction} ${pct}%。`,
-        detail: `这 ${input.days} 天有 ${fmt(input.activeUsersInRange)} 人在用，前 ${input.days} 天是 ${fmt(input.prevActiveUsers)} 人。`,
+        headline: `在用的人比${period.prevLabel}${direction} ${pct}%。`,
+        detail: `${period.label}有 ${fmt(input.activeUsersInRange)} 人在用，${period.prevLabel}是 ${fmt(input.prevActiveUsers)} 人。`,
         linkLabel: '看用户',
         href: '#u',
       })

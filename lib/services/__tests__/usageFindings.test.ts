@@ -207,4 +207,54 @@ describe('buildUsageFindings', () => {
     }))
     expect(mismatched).toEqual([])
   })
+
+  it('omits 7d retention and yesterday swings for finished months and speaks of 上月 / 上月同期', () => {
+    const finishedMonth = buildUsageFindings(baseInput({
+      days: undefined,
+      period: {
+        kind: 'month',
+        label: '12 月',
+        prevLabel: '上月',
+        isRunning: false,
+      },
+      activeUsers7d: 12,
+      heavyUsers7d: 10,
+      usageDaysRecorded7d: 7,
+      yesterday: { dateKey: '2027-01-01', words: 1000 },
+      priorDaysBeforeYesterday: [5000, 5000, 5000, 5000],
+      activeUsersInRange: 18,
+      prevActiveUsers: 12,
+    }))
+    expect(finishedMonth.map(f => f.id)).toEqual(['active_users_delta'])
+    expect(finishedMonth[0]).toMatchObject({
+      headline: '在用的人比上月多了 50%。',
+      detail: '12 月有 18 人在用，上月是 12 人。',
+    })
+
+    const runningMonth = buildUsageFindings(baseInput({
+      days: undefined,
+      period: {
+        kind: 'month',
+        label: '1 月',
+        prevLabel: '上月同期',
+        isRunning: true,
+      },
+      activeUsers7d: 12,
+      heavyUsers7d: 9,
+      usageDaysRecorded7d: 7,
+      yesterday: { dateKey: '2027-01-01', words: 9000 },
+      priorDaysBeforeYesterday: [5000, 5000, 5000, 5000],
+      activeUsersInRange: 15,
+      prevActiveUsers: 10,
+    }))
+    expect(runningMonth.map(f => f.id)).toEqual([
+      'retention_7d',
+      'yesterday_words',
+      'active_users_delta',
+    ])
+    expect(runningMonth[2]).toMatchObject({
+      headline: '在用的人比上月同期多了 50%。',
+      detail: '1 月有 15 人在用，上月同期是 10 人。',
+    })
+  })
 })

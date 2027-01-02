@@ -15,9 +15,20 @@ export const WORD_COMMITS_START_DATE = '2026-12-23'
 export const OTHER_ROUTE_NAME = '其他'
 export const APP_GITHUB_REPO = 'xkinput/keytao-app'
 export const MAX_DAILY_VISITORS_PER_DAY = 50_000
-export const ADMIN_USAGE_CACHE_TTL_MS = 5 * 60 * 1000
+export const ADMIN_USAGE_CACHE_TTL_MS = 55 * 1000
+export const ADMIN_USAGE_CACHE_MAX_ENTRIES = 8
+export const GITHUB_REFRESH_INTERVAL_MS = 60 * 60 * 1000
+export const MONTH_KEY_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/
 export type UsageRangeDays = 7 | 30 | 90
 export type DownloadClientKind = 'app' | 'web'
+export type ComparisonTarget = '上期' | '上月' | '上月同期'
+
+export class InvalidUsageRangeError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'InvalidUsageRangeError'
+  }
+}
 
 const STATIC_KNOWN_ROUTES = new Set([
   '/',
@@ -116,6 +127,110 @@ export function buildDateRange(startKey: string, endKey: string): string[] {
 export function formatAxisDate(dateKey: string): string {
   const [, m, d] = dateKey.split('-')
   return `${Number(m)}/${Number(d)}`
+}
+
+export function isValidMonthKey(raw: string): boolean {
+  return MONTH_KEY_PATTERN.test(raw)
+}
+
+export function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate()
+}
+
+export function monthLastDateKey(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number)
+  return `${monthKey}-${String(daysInMonth(y, m)).padStart(2, '0')}`
+}
+
+export function shiftMonthKey(monthKey: string, deltaMonths: number): string {
+  const [y, m] = monthKey.split('-').map(Number)
+  const d = new Date(Date.UTC(y, m - 1 + deltaMonths, 1))
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`
+}
+
+export function buildMonthRange(startMonth: string, endMonth: string): string[] {
+  const result: string[] = []
+  let current = startMonth
+  while (current <= endMonth) {
+    result.push(current)
+    current = shiftMonthKey(current, 1)
+  }
+  return result
+}
+
+export interface UsagePeriod {
+  kind: 'days' | 'month'
+  days: UsageRangeDays | null
+  month: string | null
+  isRunning: boolean
+  startKey: string
+  endKey: string
+  prevStartKey: string
+  prevEndKey: string
+  label: string
+  prevLabel: string
+  comparisonTarget: ComparisonTarget
+}
+
+export function buildUsagePeriod(
+  selection: { days: UsageRangeDays } | { month: string },
+  todayKey: string,
+): UsagePeriod {
+  if ('days' in selection) {
+    const { days } = selection
+    return {
+      kind: 'days',
+      days,
+      month: null,
+      isRunning: true,
+      startKey: shiftDateKey(todayKey, -(days - 1)),
+      endKey: todayKey,
+      prevStartKey: shiftDateKey(todayKey, -(2 * days - 1)),
+      prevEndKey: shiftDateKey(todayKey, -days),
+      label: `这 ${days} 天`,
+      prevLabel: `前 ${days} 天`,
+      comparisonTarget: '上期',
+    }
+  }
+
+  const { month } = selection
+  const currentMonthKey = todayKey.slice(0, 7)
+  const isRunning = month === currentMonthKey
+  const startKey = `${month}-01`
+  const endKey = isRunning ? todayKey : monthLastDateKey(month)
+  const prevMonth = shiftMonthKey(month, -1)
+  const prevStartKey = `${prevMonth}-01`
+  let prevEndKey: string
+  let prevLabel: string
+  let comparisonTarget: ComparisonTarget
+
+  if (isRunning) {
+    const todayDay = Number(todayKey.slice(8, 10))
+    const [py, pm] = prevMonth.split('-').map(Number)
+    const cappedDay = Math.min(todayDay, daysInMonth(py, pm))
+    prevEndKey = `${prevMonth}-${String(cappedDay).padStart(2, '0')}`
+    prevLabel = '上月同期'
+    comparisonTarget = '上月同期'
+  } else {
+    prevEndKey = monthLastDateKey(prevMonth)
+    prevLabel = '上月'
+    comparisonTarget = '上月'
+  }
+
+  const monthNum = Number(month.slice(5, 7))
+  return {
+    kind: 'month',
+    days: null,
+    month,
+    isRunning,
+    startKey,
+    endKey,
+    prevStartKey,
+    prevEndKey,
+    label: `${monthNum} 月`,
+    prevLabel,
+    comparisonTarget,
+  }
 }
 
 export function formatReleaseDateZh(publishedAt: string): string {
@@ -299,24 +414,34 @@ interface CachedAdminUsage {
   value: AdminUsageResponse
 }
 
+let runtimeStateEpoch = 0
 let lastRolledDateKey: string | null = null
 let inflightRollover: Promise<void> | null = null
 let inflightGithubSync: Promise<boolean> | null = null
-let lastGithubFailureAt = 0
+let lastGithubSuccessAtMs: number | null = null
+let lastGithubSuccessDateKey: string | null = null
+let lastGithubFailureAtMs: number | null = null
 const dailyVisitorCountByDay = new Map<string, number>()
 const inflightVisitorCountByDay = new Map<string, Promise<number>>()
-const adminUsageCache = new Map<UsageRangeDays, CachedAdminUsage>()
+const adminUsageCache = new Map<string, CachedAdminUsage>()
 const inflightAdminUsage = new Map<string, Promise<AdminUsageResponse>>()
 
 export function resetUsageStatsRuntimeState() {
+  runtimeStateEpoch += 1
   lastRolledDateKey = null
   inflightRollover = null
   inflightGithubSync = null
-  lastGithubFailureAt = 0
+  lastGithubSuccessAtMs = null
+  lastGithubSuccessDateKey = null
+  lastGithubFailureAtMs = null
   dailyVisitorCountByDay.clear()
   inflightVisitorCountByDay.clear()
   adminUsageCache.clear()
   inflightAdminUsage.clear()
+}
+
+export function getAdminUsageCacheSizeForTests(): number {
+  return adminUsageCache.size
 }
 
 /**
@@ -442,7 +567,6 @@ export async function recordPageView(params: {
   const hash = deriveVisitorHash(params.ip, params.userAgent, dateKey)
   const maxDailyVisitors = params.maxDailyVisitors ?? MAX_DAILY_VISITORS_PER_DAY
 
-  const isFirstViewOfDay = lastRolledDateKey === null || dateKey > lastRolledDateKey
   await ensureVisitorRolloverForDay(dateKey)
 
   await Promise.all([
@@ -454,9 +578,9 @@ export async function recordPageView(params: {
     maybeRecordDailyVisitor(dateKey, hash, maxDailyVisitors),
   ])
 
-  const shouldRefreshGithub =
-    params.triggerGithubSync ?? (isFirstViewOfDay && !process.env.VITEST && process.env.NODE_ENV !== 'test')
-  if (shouldRefreshGithub) {
+  const allowGithubSync =
+    params.triggerGithubSync ?? (!process.env.VITEST && process.env.NODE_ENV !== 'test')
+  if (allowGithubSync && isGithubSyncDue(now)) {
     void syncGithubReleaseDownloads({ now }).catch(() => undefined)
   }
 }
@@ -541,8 +665,38 @@ export function extractGithubDownloadCounts(releasesJson: unknown): GithubPlatfo
 const GITHUB_FAILURE_COOLDOWN_MS = 5 * 60 * 1000
 
 /**
+ * Pure in-memory check for whether a GitHub download snapshot fetch is due.
+ * Never performs a database read so recordPageView can call it on every view.
+ */
+function isGithubSyncDue(now: Date, bypassCooldown = false): boolean {
+  if (inflightGithubSync) return false
+  const nowMs = now.getTime()
+  const { dateKey } = aiCalendar(now)
+
+  if (
+    lastGithubSuccessAtMs !== null
+    && lastGithubSuccessDateKey === dateKey
+    && nowMs >= lastGithubSuccessAtMs
+    && nowMs - lastGithubSuccessAtMs < GITHUB_REFRESH_INTERVAL_MS
+  ) {
+    return false
+  }
+
+  if (
+    !bypassCooldown
+    && lastGithubFailureAtMs !== null
+    && nowMs >= lastGithubFailureAtMs
+    && nowMs - lastGithubFailureAtMs < GITHUB_FAILURE_COOLDOWN_MS
+  ) {
+    return false
+  }
+
+  return true
+}
+
+/**
  * Fetches cumulative download_count per version & platform from GitHub Releases API
- * and stores it as DailyMetric(kind='github') at most once per Asia/Shanghai day.
+ * and upserts today's Asia/Shanghai snapshot at most once per hour in this process.
  * On failure, existing stored snapshots are left untouched.
  */
 export async function syncGithubReleaseDownloads(options?: {
@@ -550,23 +704,19 @@ export async function syncGithubReleaseDownloads(options?: {
   fetchImpl?: typeof fetch
   bypassCooldown?: boolean
 }): Promise<boolean> {
+  if (inflightGithubSync) return inflightGithubSync
+
   const now = options?.now ?? new Date()
+  const nowMs = now.getTime()
   const { dateKey } = aiCalendar(now)
   const fetchImpl = options?.fetchImpl ?? fetch
 
-  const existingToday = await prisma.dailyMetric.findFirst({
-    where: { kind: 'github', dateKey },
-    select: { dateKey: true },
-  })
-  if (existingToday) return false
-
-  if (!options?.bypassCooldown && Date.now() - lastGithubFailureAt < GITHUB_FAILURE_COOLDOWN_MS) {
+  if (!isGithubSyncDue(now, Boolean(options?.bypassCooldown))) {
     return false
   }
 
-  if (inflightGithubSync) return inflightGithubSync
-
-  inflightGithubSync = (async (): Promise<boolean> => {
+  const epoch = runtimeStateEpoch
+  const syncPromise = (async (): Promise<boolean> => {
     const allReleases: unknown[] = []
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
@@ -587,12 +737,12 @@ export async function syncGithubReleaseDownloads(options?: {
             { headers, cache: 'no-store', signal: controller.signal },
           )
           if (!res.ok) {
-            lastGithubFailureAt = Date.now()
+            if (epoch === runtimeStateEpoch) lastGithubFailureAtMs = nowMs
             return false
           }
           const pageData = await res.json()
           if (!Array.isArray(pageData)) {
-            lastGithubFailureAt = Date.now()
+            if (epoch === runtimeStateEpoch) lastGithubFailureAtMs = nowMs
             return false
           }
           allReleases.push(...pageData)
@@ -602,7 +752,7 @@ export async function syncGithubReleaseDownloads(options?: {
         }
       }
     } catch {
-      lastGithubFailureAt = Date.now()
+      if (epoch === runtimeStateEpoch) lastGithubFailureAtMs = nowMs
       return false
     }
 
@@ -621,18 +771,45 @@ export async function syncGithubReleaseDownloads(options?: {
         })
       }),
     )
+    if (epoch === runtimeStateEpoch) {
+      lastGithubSuccessAtMs = nowMs
+      lastGithubSuccessDateKey = dateKey
+    }
     return true
-  })().finally(() => {
-    inflightGithubSync = null
+  })()
+
+  inflightGithubSync = syncPromise
+  syncPromise.finally(() => {
+    if (inflightGithubSync === syncPromise) {
+      inflightGithubSync = null
+    }
   })
 
-  return inflightGithubSync
+  return syncPromise
+}
+
+export interface MonthlyUsageDatum {
+  month: string
+  label: string
+  fullLabel: string
+  activeUsers: number | null
+  wordCommits: number | null
+  downloads: number | null
+  pageViews: number | null
 }
 
 export interface AdminUsageResponse {
-  days: UsageRangeDays
+  days: UsageRangeDays | null
+  month: string | null
+  generatedAt: string
   todayDateKey: string
   rangeStartKey: string
+  rangeEndKey: string
+  comparisonTarget: ComparisonTarget
+  availableMonths: {
+    first: string
+    last: string
+  }
   kpis: {
     activeUsers: number
     totalUsers: number
@@ -653,6 +830,7 @@ export interface AdminUsageResponse {
     viewsCountingSince: string | null
   }
   findings: UsageFinding[]
+  monthly: MonthlyUsageDatum[] | null
   users: {
     countingSince: string | null
     dailyActive: Array<{ dateKey: string; label: string; count: number }>
@@ -663,6 +841,13 @@ export interface AdminUsageResponse {
   downloads: {
     githubSnapshotDateKey: string | null
     cdnCountingSince: string | null
+    dailyCdnDownloads: Array<{
+      dateKey: string
+      label: string
+      total: number
+      web: number
+      app: number
+    }>
     githubByPlatform: Array<{ platform: AppPlatformId; label: string; count: number }>
     versions: Array<{
       version: string
@@ -681,7 +866,7 @@ export interface AdminUsageResponse {
 }
 
 function buildActiveDaysBuckets(
-  days: UsageRangeDays,
+  days: UsageRangeDays | null,
   countsByDays: Map<number, number>,
 ): Array<{ label: string; count: number }> {
   if (days === 7) {
@@ -690,22 +875,24 @@ function buildActiveDaysBuckets(
       return { label: `${d} 天`, count: countsByDays.get(d) ?? 0 }
     })
   }
-  const ranges: ReadonlyArray<{ label: string; min: number; max: number }> = days === 30
+  const ranges: ReadonlyArray<{ label: string; min: number; max: number }> = days === 90
     ? [
-        { label: '1 天', min: 1, max: 1 },
-        { label: '2–3 天', min: 2, max: 3 },
-        { label: '4–7 天', min: 4, max: 7 },
-        { label: '8–14 天', min: 8, max: 14 },
-        { label: '15–21 天', min: 15, max: 21 },
-        { label: '22–30 天', min: 22, max: 30 },
-      ]
-    : [
         { label: '1 天', min: 1, max: 1 },
         { label: '2–5 天', min: 2, max: 5 },
         { label: '6–14 天', min: 6, max: 14 },
         { label: '15–30 天', min: 15, max: 30 },
         { label: '31–60 天', min: 31, max: 60 },
         { label: '61–90 天', min: 61, max: 90 },
+      ]
+    : [
+        { label: '1 天', min: 1, max: 1 },
+        { label: '2–3 天', min: 2, max: 3 },
+        { label: '4–7 天', min: 4, max: 7 },
+        { label: '8–14 天', min: 8, max: 14 },
+        { label: '15–21 天', min: 15, max: 21 },
+        days === 30
+          ? { label: '22–30 天', min: 22, max: 30 }
+          : { label: '22–31 天', min: 22, max: 31 },
       ]
   return ranges.map(bucket => {
     let total = 0
@@ -744,18 +931,59 @@ function computeGithubDelta(
   return delta
 }
 
+function pruneAdminUsageCache(todayDateKey: string, nowMs: number) {
+  for (const [key, entry] of adminUsageCache.entries()) {
+    if (entry.todayDateKey !== todayDateKey || nowMs < entry.computedAtMs || nowMs >= entry.expiresAtMs) {
+      adminUsageCache.delete(key)
+    }
+  }
+}
+
+function setAdminUsageCacheEntry(cacheKey: string, entry: CachedAdminUsage, nowMs: number) {
+  pruneAdminUsageCache(entry.todayDateKey, nowMs)
+  adminUsageCache.delete(cacheKey)
+  adminUsageCache.set(cacheKey, entry)
+  while (adminUsageCache.size > ADMIN_USAGE_CACHE_MAX_ENTRIES) {
+    const oldestKey = adminUsageCache.keys().next().value
+    if (oldestKey === undefined) break
+    adminUsageCache.delete(oldestKey)
+  }
+}
+
 export async function getAdminUsageStats(options: {
-  days: UsageRangeDays
+  days?: UsageRangeDays
+  month?: string
   now?: Date
   fetchImpl?: typeof fetch
   skipExternalSync?: boolean
 }): Promise<AdminUsageResponse> {
-  const { days } = options
+  if (options.days !== undefined && options.month !== undefined) {
+    throw new InvalidUsageRangeError('不能同时指定天数和月份')
+  }
+
   const now = options.now ?? new Date()
   const nowMs = now.getTime()
-  const { dateKey: todayKey } = aiCalendar(now)
+  const { dateKey: todayKey, monthKey: currentMonthKey } = aiCalendar(now)
 
-  const cached = adminUsageCache.get(days)
+  let period: UsagePeriod
+  let cacheKey: string
+  if (options.month !== undefined) {
+    if (!isValidMonthKey(options.month)) {
+      throw new InvalidUsageRangeError('无效的月份格式，请使用 YYYY-MM')
+    }
+    if (options.month > currentMonthKey) {
+      throw new InvalidUsageRangeError('不能查询未来月份')
+    }
+    period = buildUsagePeriod({ month: options.month }, todayKey)
+    cacheKey = `month:${options.month}`
+  } else {
+    const days = options.days ?? 7
+    period = buildUsagePeriod({ days }, todayKey)
+    cacheKey = `days:${days}`
+  }
+
+  pruneAdminUsageCache(todayKey, nowMs)
+  const cached = adminUsageCache.get(cacheKey)
   if (
     cached
     && cached.todayDateKey === todayKey
@@ -765,24 +993,39 @@ export async function getAdminUsageStats(options: {
     return cached.value
   }
 
-  const inflightKey = `${days}:${todayKey}`
+  const inflightKey = `${cacheKey}:${todayKey}`
   const existingInflight = inflightAdminUsage.get(inflightKey)
   if (existingInflight) {
     return existingInflight
   }
 
-  const promise = computeAdminUsageStats({ ...options, now, todayKey })
+  const epoch = runtimeStateEpoch
+  const promise = computeAdminUsageStats({
+    period,
+    now,
+    todayKey,
+    fetchImpl: options.fetchImpl,
+    skipExternalSync: options.skipExternalSync,
+  })
     .then(result => {
-      adminUsageCache.set(days, {
-        todayDateKey: todayKey,
-        computedAtMs: nowMs,
-        expiresAtMs: nowMs + ADMIN_USAGE_CACHE_TTL_MS,
-        value: result,
-      })
+      if (epoch === runtimeStateEpoch) {
+        setAdminUsageCacheEntry(
+          cacheKey,
+          {
+            todayDateKey: todayKey,
+            computedAtMs: nowMs,
+            expiresAtMs: nowMs + ADMIN_USAGE_CACHE_TTL_MS,
+            value: result,
+          },
+          nowMs,
+        )
+      }
       return result
     })
     .finally(() => {
-      inflightAdminUsage.delete(inflightKey)
+      if (inflightAdminUsage.get(inflightKey) === promise) {
+        inflightAdminUsage.delete(inflightKey)
+      }
     })
 
   inflightAdminUsage.set(inflightKey, promise)
@@ -790,16 +1033,15 @@ export async function getAdminUsageStats(options: {
 }
 
 async function computeAdminUsageStats(options: {
-  days: UsageRangeDays
+  period: UsagePeriod
   now: Date
   todayKey: string
   fetchImpl?: typeof fetch
   skipExternalSync?: boolean
 }): Promise<AdminUsageResponse> {
-  const { days, now, todayKey } = options
-  const startKey = shiftDateKey(todayKey, -(days - 1))
-  const prevStartKey = shiftDateKey(todayKey, -(2 * days - 1))
-  const prevEndKey = shiftDateKey(todayKey, -days)
+  const { period, now, todayKey } = options
+  const { startKey, endKey, prevStartKey, prevEndKey } = period
+  const currentMonthKey = todayKey.slice(0, 7)
   const last7StartKey = shiftDateKey(todayKey, -6)
   const yesterdayKey = shiftDateKey(todayKey, -1)
   const priorWordsStartKey = shiftDateKey(todayKey, -7)
@@ -812,30 +1054,83 @@ async function computeAdminUsageStats(options: {
     || (options.skipExternalSync === undefined && !process.env.VITEST && process.env.NODE_ENV !== 'test')
 
   if (shouldSyncExternal || options.fetchImpl) {
-    await syncGithubReleaseDownloads({
-      now,
-      fetchImpl: options.fetchImpl,
-      bypassCooldown: Boolean(options.fetchImpl),
-    }).catch(() => false)
+    const bypassCooldown = Boolean(options.fetchImpl)
+    if (isGithubSyncDue(now, bypassCooldown) || inflightGithubSync) {
+      const existingTodayGithub = await prisma.dailyMetric.findFirst({
+        where: { kind: 'github', dateKey: todayKey },
+        select: { dateKey: true },
+      })
+      if (existingTodayGithub) {
+        // Answer immediately from today's stored snapshot; refresh in background for the next minute.
+        if (isGithubSyncDue(now, bypassCooldown)) {
+          void syncGithubReleaseDownloads({
+            now,
+            fetchImpl: options.fetchImpl,
+            bypassCooldown,
+          }).catch(() => false)
+        }
+      } else {
+        await syncGithubReleaseDownloads({
+          now,
+          fetchImpl: options.fetchImpl,
+          bypassCooldown,
+        }).catch(() => false)
+      }
+    }
   }
 
-  // Only probe pre-launch dates (bounded frozen range) to determine usageCountingStart.
-  const earliestBeforeStartRow = await prisma.aiUsageDaily.aggregate({
-    where: { dateKey: { lt: WORD_COMMITS_START_DATE }, wordCommits: { gt: 0 } },
-    _min: { dateKey: true },
-  })
+  // Probe earliest recorded dates up front so month bounds can be validated before heavy queries.
+  const [earliestBeforeStartRow, earliestMetricsByKind] = await Promise.all([
+    prisma.aiUsageDaily.aggregate({
+      where: { dateKey: { lt: WORD_COMMITS_START_DATE }, wordCommits: { gt: 0 } },
+      _min: { dateKey: true },
+    }),
+    prisma.dailyMetric.groupBy({
+      by: ['kind'],
+      _min: { dateKey: true },
+    }),
+  ])
+
+  const earliestByKind = new Map<string, string>()
+  for (const row of earliestMetricsByKind) {
+    if (row._min.dateKey) earliestByKind.set(row.kind, row._min.dateKey)
+  }
+
   const usageCountingStart = earliestBeforeStartRow._min.dateKey ?? WORD_COMMITS_START_DATE
+  const earliestAnyDay = [
+    usageCountingStart,
+    earliestByKind.get('page') ?? null,
+    earliestByKind.get('visitors') ?? null,
+    earliestByKind.get('download') ?? null,
+    earliestByKind.get('github') ?? null,
+    todayKey,
+  ].reduce<string>((minKey, candidate) => (candidate && candidate < minKey ? candidate : minKey), todayKey)
+  const firstMonth = earliestAnyDay.slice(0, 7)
+
+  if (period.month && period.month < firstMonth) {
+    throw new InvalidUsageRangeError('所选月份早于最早统计月份')
+  }
+
   const usageCountingSinceNote = startKey < usageCountingStart ? usageCountingStart : null
   const hasFullPrevUsage = usageCountingStart <= prevStartKey
   const effectiveRangeStart = maxDateKey(startKey, usageCountingStart)!
   const effectiveLast7Start = maxDateKey(last7StartKey, usageCountingStart)!
-  const effectiveDailyStart = maxDateKey(minDateKey(startKey, priorWordsStartKey)!, usageCountingStart)!
+  const effectiveDailyStart = period.isRunning
+    ? maxDateKey(minDateKey(startKey, priorWordsStartKey)!, usageCountingStart)!
+    : effectiveRangeStart
+
+  const twelveMonthsAgo = shiftMonthKey(currentMonthKey, -11)
+  const monthlyStartMonth = firstMonth > twelveMonthsAgo ? firstMonth : twelveMonthsAgo
+  const monthlyWindowMonths = period.kind === 'month'
+    ? buildMonthRange(monthlyStartMonth, currentMonthKey)
+    : []
+  const monthlyWindowStartDateKey = `${monthlyStartMonth}-01`
+  const monthlyUsageStartDateKey = maxDateKey(monthlyWindowStartDateKey, usageCountingStart)!
 
   const [
     totalUsers,
     usedOnceResult,
     paidAndTrialResult,
-    earliestMetricsByKind,
     activeDaysInRangeRows,
     activeDays7dRows,
     dailyUsageRows,
@@ -851,6 +1146,8 @@ async function computeAdminUsageStats(options: {
     prevEndGithubDateRow,
     prevBaselineGithubDateRow,
     releaseCatalog,
+    monthlyUsageRows,
+    monthlyMetricRows,
   ] = await Promise.all([
     prisma.user.count(),
     prisma.$queryRaw<{ count: number }[]>`
@@ -898,24 +1195,22 @@ async function computeAdminUsageStats(options: {
         ts."endedUnpaidTrials"
       FROM trial_stats ts
     `,
-    prisma.dailyMetric.groupBy({
-      by: ['kind'],
-      _min: { dateKey: true },
-    }),
-    prisma.$queryRaw<{ activeDays: number; userCount: number }[]>`
-      SELECT active_days::int AS "activeDays", COUNT(*)::int AS "userCount"
-      FROM (
-        SELECT "userId", COUNT(*) AS active_days
-        FROM "AiUsageDaily"
-        WHERE "dateKey" >= ${effectiveRangeStart}
-          AND "dateKey" <= ${todayKey}
-          AND "wordCommits" > 0
-        GROUP BY "userId"
-      ) sub
-      GROUP BY active_days
-      ORDER BY active_days
-    `,
-    days === 7
+    effectiveRangeStart <= endKey
+      ? prisma.$queryRaw<{ activeDays: number; userCount: number }[]>`
+          SELECT active_days::int AS "activeDays", COUNT(*)::int AS "userCount"
+          FROM (
+            SELECT "userId", COUNT(*) AS active_days
+            FROM "AiUsageDaily"
+            WHERE "dateKey" >= ${effectiveRangeStart}
+              AND "dateKey" <= ${endKey}
+              AND "wordCommits" > 0
+            GROUP BY "userId"
+          ) sub
+          GROUP BY active_days
+          ORDER BY active_days
+        `
+      : Promise.resolve([]),
+    !period.isRunning || period.days === 7
       ? Promise.resolve(null)
       : prisma.$queryRaw<{ activeDays: number; userCount: number }[]>`
           SELECT active_days::int AS "activeDays", COUNT(*)::int AS "userCount"
@@ -930,18 +1225,20 @@ async function computeAdminUsageStats(options: {
           GROUP BY active_days
           ORDER BY active_days
         `,
-    prisma.$queryRaw<{ dateKey: string; activeUsers: number; wordCommits: number }[]>`
-      SELECT
-        "dateKey",
-        COUNT(*)::int AS "activeUsers",
-        COALESCE(SUM("wordCommits"), 0)::int AS "wordCommits"
-      FROM "AiUsageDaily"
-      WHERE "dateKey" >= ${effectiveDailyStart}
-        AND "dateKey" <= ${todayKey}
-        AND "wordCommits" > 0
-      GROUP BY "dateKey"
-      ORDER BY "dateKey" ASC
-    `,
+    effectiveDailyStart <= endKey
+      ? prisma.$queryRaw<{ dateKey: string; activeUsers: number; wordCommits: number }[]>`
+          SELECT
+            "dateKey",
+            COUNT(*)::int AS "activeUsers",
+            COALESCE(SUM("wordCommits"), 0)::int AS "wordCommits"
+          FROM "AiUsageDaily"
+          WHERE "dateKey" >= ${effectiveDailyStart}
+            AND "dateKey" <= ${endKey}
+            AND "wordCommits" > 0
+          GROUP BY "dateKey"
+          ORDER BY "dateKey" ASC
+        `
+      : Promise.resolve([]),
     hasFullPrevUsage
       ? prisma.$queryRaw<{ count: number }[]>`
           SELECT COUNT(DISTINCT "userId")::int AS count
@@ -952,7 +1249,7 @@ async function computeAdminUsageStats(options: {
         `
       : Promise.resolve([{ count: 0 }]),
     prisma.dailyMetric.findMany({
-      where: { kind: 'page', dateKey: { gte: startKey, lte: todayKey } },
+      where: { kind: 'page', dateKey: { gte: startKey, lte: endKey } },
       select: { dateKey: true, name: true, count: true },
     }),
     prisma.dailyMetric.aggregate({
@@ -960,12 +1257,17 @@ async function computeAdminUsageStats(options: {
       _sum: { count: true },
     }),
     prisma.dailyMetric.findMany({
-      where: { kind: 'visitors', dateKey: { gte: startKey, lte: yesterdayKey } },
+      where: {
+        kind: 'visitors',
+        dateKey: { gte: startKey, lte: endKey === todayKey ? yesterdayKey : endKey },
+      },
       select: { dateKey: true, count: true },
     }),
-    prisma.dailyVisitor.count({ where: { dateKey: todayKey } }),
+    endKey === todayKey
+      ? prisma.dailyVisitor.count({ where: { dateKey: todayKey } })
+      : Promise.resolve(0),
     prisma.dailyMetric.findMany({
-      where: { kind: 'download', dateKey: { gte: startKey, lte: todayKey } },
+      where: { kind: 'download', dateKey: { gte: startKey, lte: endKey } },
       select: { dateKey: true, name: true, count: true },
     }),
     prisma.dailyMetric.aggregate({
@@ -973,7 +1275,7 @@ async function computeAdminUsageStats(options: {
       _sum: { count: true },
     }),
     prisma.dailyMetric.findFirst({
-      where: { kind: 'github', dateKey: { lte: todayKey } },
+      where: { kind: 'github', dateKey: { lte: endKey } },
       orderBy: { dateKey: 'desc' },
       select: { dateKey: true },
     }),
@@ -995,12 +1297,65 @@ async function computeAdminUsageStats(options: {
     shouldSyncExternal
       ? fetchAppReleasesCatalog(options.fetchImpl).catch(() => null)
       : Promise.resolve(null),
+    period.kind === 'month' && monthlyUsageStartDateKey <= todayKey
+      ? prisma.$queryRaw<{ month: string; activeUsers: number; wordCommits: number }[]>`
+          SELECT
+            LEFT("dateKey", 7) AS "month",
+            COUNT(DISTINCT "userId")::int AS "activeUsers",
+            COALESCE(SUM("wordCommits"), 0)::int AS "wordCommits"
+          FROM "AiUsageDaily"
+          WHERE "dateKey" >= ${monthlyUsageStartDateKey}
+            AND "dateKey" <= ${todayKey}
+            AND "wordCommits" > 0
+          GROUP BY LEFT("dateKey", 7)
+          ORDER BY "month" ASC
+        `
+      : Promise.resolve(null),
+    period.kind === 'month'
+      ? prisma.$queryRaw<{ bucket: string; kind: string; name: string; count: number }[]>`
+          WITH page_dl AS (
+            SELECT
+              LEFT("dateKey", 7) AS "bucket",
+              "kind",
+              '' AS "name",
+              COALESCE(SUM("count"), 0)::int AS "count"
+            FROM "daily_metrics"
+            WHERE "kind" IN ('page', 'download')
+              AND "dateKey" >= ${monthlyWindowStartDateKey}
+              AND "dateKey" <= ${todayKey}
+            GROUP BY LEFT("dateKey", 7), "kind"
+          ),
+          gh_dates AS (
+            SELECT MAX("dateKey") AS "dateKey"
+            FROM "daily_metrics"
+            WHERE "kind" = 'github'
+              AND "dateKey" >= ${monthlyWindowStartDateKey}
+              AND "dateKey" <= ${todayKey}
+            GROUP BY LEFT("dateKey", 7)
+            UNION
+            SELECT MAX("dateKey") AS "dateKey"
+            FROM "daily_metrics"
+            WHERE "kind" = 'github'
+              AND "dateKey" < ${monthlyWindowStartDateKey}
+            UNION
+            SELECT MIN("dateKey") AS "dateKey"
+            FROM "daily_metrics"
+            WHERE "kind" = 'github'
+              AND "dateKey" <= ${todayKey}
+          ),
+          gh_snaps AS (
+            SELECT dm."dateKey" AS "bucket", 'github' AS "kind", dm."name", dm."count"
+            FROM "daily_metrics" dm
+            INNER JOIN gh_dates gd ON gd."dateKey" = dm."dateKey"
+            WHERE dm."kind" = 'github'
+              AND gd."dateKey" IS NOT NULL
+          )
+          SELECT "bucket", "kind", "name", "count" FROM page_dl
+          UNION ALL
+          SELECT "bucket", "kind", "name", "count" FROM gh_snaps
+        `
+      : Promise.resolve(null),
   ])
-
-  const earliestByKind = new Map<string, string>()
-  for (const row of earliestMetricsByKind) {
-    if (row._min.dateKey) earliestByKind.set(row.kind, row._min.dateKey)
-  }
 
   // Active users & distribution
   const rangeDistMap = new Map<number, number>()
@@ -1010,7 +1365,7 @@ async function computeAdminUsageStats(options: {
     activeUsersInRange += row.userCount
   }
 
-  const dist7dRows = days === 7 ? activeDaysInRangeRows : (activeDays7dRows ?? [])
+  const dist7dRows = period.days === 7 ? activeDaysInRangeRows : (activeDays7dRows ?? [])
   let activeUsers7d = 0
   let heavyUsers7d = 0
   for (const row of dist7dRows) {
@@ -1027,8 +1382,8 @@ async function computeAdminUsageStats(options: {
   }
 
   const effectiveUsageChartStart = startKey < usageCountingStart ? usageCountingStart : startKey
-  const usageChartDates = effectiveUsageChartStart <= todayKey
-    ? buildDateRange(effectiveUsageChartStart, todayKey)
+  const usageChartDates = effectiveUsageChartStart <= endKey
+    ? buildDateRange(effectiveUsageChartStart, endKey)
     : []
   const dailyActive = usageChartDates.map(dk => ({
     dateKey: dk,
@@ -1049,10 +1404,13 @@ async function computeAdminUsageStats(options: {
   const endedUnpaidTrialUsers = paidAndTrialResult[0]?.endedUnpaidTrials ?? 0
   const pctOfTotal = (value: number) => (totalUsers > 0 ? Math.round((value / totalUsers) * 100) : 0)
 
+  const usedRangeLabel = period.kind === 'days'
+    ? `近 ${period.days} 天在用`
+    : `${period.label}在用`
   const funnel = [
     { key: 'registered', label: '注册账号', count: totalUsers, pct: totalUsers > 0 ? 100 : 0 },
     { key: 'used_once', label: '用过一次', count: usedOnceUsers, pct: pctOfTotal(usedOnceUsers) },
-    { key: 'used_range', label: `近 ${days} 天在用`, count: activeUsersInRange, pct: pctOfTotal(activeUsersInRange) },
+    { key: 'used_range', label: usedRangeLabel, count: activeUsersInRange, pct: pctOfTotal(activeUsersInRange) },
     { key: 'trial', label: '试用过 AI', count: totalTrialUsers, pct: pctOfTotal(totalTrialUsers) },
     { key: 'paid', label: '付费', count: paidUsers, pct: pctOfTotal(paidUsers) },
   ]
@@ -1110,15 +1468,23 @@ async function computeAdminUsageStats(options: {
     }))
     .sort((a, b) => b.count - a.count)
 
-  // CDN downloads in range
+  // CDN downloads in range (totals, per-version, and per-day)
   let cdnDownloads = 0
   let webCdnDownloads = 0
   const cdnByVersionMap = new Map<string, { total: number; web: number; app: number }>()
+  const cdnByDayMap = new Map<string, { total: number; web: number; app: number }>()
   for (const row of downloadRowsInRange) {
     cdnDownloads += row.count
     const [version, , client] = row.name.split('|')
     const isWeb = client !== 'app'
     if (isWeb) webCdnDownloads += row.count
+
+    const dayEntry = cdnByDayMap.get(row.dateKey) ?? { total: 0, web: 0, app: 0 }
+    dayEntry.total += row.count
+    if (isWeb) dayEntry.web += row.count
+    else dayEntry.app += row.count
+    cdnByDayMap.set(row.dateKey, dayEntry)
+
     if (version) {
       const entry = cdnByVersionMap.get(version) ?? { total: 0, web: 0, app: 0 }
       entry.total += row.count
@@ -1159,9 +1525,26 @@ async function computeAdminUsageStats(options: {
       }
     })
 
-  // Download counting-since & previous period check
+  // Download counting-since, daily CDN series & previous period check
   const earliestCdnDate = earliestByKind.get('download') ?? null
   const cdnPartialStart = earliestCdnDate && earliestCdnDate > startKey ? earliestCdnDate : null
+  const effectiveCdnChartStart = earliestCdnDate && earliestCdnDate > startKey
+    ? earliestCdnDate
+    : startKey
+  const cdnChartDates = earliestCdnDate && effectiveCdnChartStart <= endKey
+    ? buildDateRange(effectiveCdnChartStart, endKey)
+    : []
+  const dailyCdnDownloads = cdnChartDates.map(dk => {
+    const entry = cdnByDayMap.get(dk)
+    return {
+      dateKey: dk,
+      label: formatAxisDate(dk),
+      total: entry?.total ?? 0,
+      web: entry?.web ?? 0,
+      app: entry?.app ?? 0,
+    }
+  })
+
   const earliestDownloadDate = minDateKey(
     earliestCdnDate,
     githubDownloadsDelta !== null ? earliestGithubDate : null,
@@ -1211,15 +1594,15 @@ async function computeAdminUsageStats(options: {
   for (const row of visitorRowsInRange) {
     visitorsByDay.set(row.dateKey, (visitorsByDay.get(row.dateKey) ?? 0) + row.count)
   }
-  if (todayVisitorsCount > 0) {
+  if (endKey === todayKey && todayVisitorsCount > 0) {
     visitorsByDay.set(todayKey, (visitorsByDay.get(todayKey) ?? 0) + todayVisitorsCount)
   }
 
   const effectiveViewChartStart = earliestViewDate && earliestViewDate > startKey
     ? earliestViewDate
     : startKey
-  const viewChartDates = earliestViewDate && effectiveViewChartStart <= todayKey
-    ? buildDateRange(effectiveViewChartStart, todayKey)
+  const viewChartDates = earliestViewDate && effectiveViewChartStart <= endKey
+    ? buildDateRange(effectiveViewChartStart, endKey)
     : []
   const dailyViews = viewChartDates.map(dk => ({
     dateKey: dk,
@@ -1252,15 +1635,95 @@ async function computeAdminUsageStats(options: {
       : []),
   ]
 
+  // Build monthly overview series (only for 按月 mode)
+  let monthly: MonthlyUsageDatum[] | null = null
+  if (period.kind === 'month') {
+    const monthlyUsageMap = new Map<string, { activeUsers: number; wordCommits: number }>()
+    for (const row of monthlyUsageRows ?? []) {
+      if (row.month) {
+        monthlyUsageMap.set(row.month, {
+          activeUsers: row.activeUsers,
+          wordCommits: row.wordCommits,
+        })
+      }
+    }
+
+    const monthlyPageMap = new Map<string, number>()
+    const monthlyCdnMap = new Map<string, number>()
+    const monthlyGithubRowsByDate = new Map<string, Array<{ name: string; count: number }>>()
+    for (const row of monthlyMetricRows ?? []) {
+      if (!row.bucket || !row.kind) continue
+      if (row.kind === 'page') {
+        monthlyPageMap.set(row.bucket, row.count)
+      } else if (row.kind === 'download') {
+        monthlyCdnMap.set(row.bucket, row.count)
+      } else if (row.kind === 'github') {
+        const list = monthlyGithubRowsByDate.get(row.bucket) ?? []
+        list.push({ name: row.name, count: row.count })
+        monthlyGithubRowsByDate.set(row.bucket, list)
+      }
+    }
+    const sortedMonthlyGithubDates = Array.from(monthlyGithubRowsByDate.keys()).sort()
+    const earliestGithubForMonthly = sortedMonthlyGithubDates[0] ?? earliestGithubDate
+
+    monthly = monthlyWindowMonths.map(m => {
+      const mStart = `${m}-01`
+      const mEnd = m === currentMonthKey ? todayKey : monthLastDateKey(m)
+      const [yearNum, monthNum] = m.split('-').map(Number)
+
+      const usageStarted = usageCountingStart <= mEnd
+      const usageRow = monthlyUsageMap.get(m)
+      const activeUsers = usageStarted ? (usageRow?.activeUsers ?? 0) : null
+      const wordCommits = usageStarted ? (usageRow?.wordCommits ?? 0) : null
+
+      let latestGhDate: string | null = null
+      let prevGhDate: string | null = null
+      for (const dk of sortedMonthlyGithubDates) {
+        if (dk <= mEnd) latestGhDate = dk
+        if (dk < mStart) prevGhDate = dk
+      }
+      const baselineGhDate = prevGhDate
+        ?? (earliestGithubForMonthly && latestGhDate && earliestGithubForMonthly < latestGhDate
+          ? earliestGithubForMonthly
+          : null)
+      const ghDelta = latestGhDate && baselineGhDate
+        ? computeGithubDelta(
+            monthlyGithubRowsByDate.get(latestGhDate) ?? [],
+            monthlyGithubRowsByDate.get(baselineGhDate) ?? [],
+          )
+        : null
+      const cdnStarted = earliestCdnDate !== null && earliestCdnDate <= mEnd
+      const downloads = cdnStarted || ghDelta !== null
+        ? (monthlyCdnMap.get(m) ?? 0) + (ghDelta ?? 0)
+        : null
+
+      const pageStarted = earliestPageDate !== null && earliestPageDate <= mEnd
+      const pageViews = pageStarted ? (monthlyPageMap.get(m) ?? 0) : null
+
+      return {
+        month: m,
+        label: `${monthNum}月`,
+        fullLabel: `${yearNum} 年 ${monthNum} 月`,
+        activeUsers,
+        wordCommits,
+        downloads,
+        pageViews,
+      }
+    })
+  }
+
   // Build findings inputs
-  const usageDaysRecorded7d = buildDateRange(last7StartKey, todayKey)
-    .filter(dk => dk >= usageCountingStart).length
-  const yesterdayRecorded = yesterdayKey >= usageCountingStart
+  const usageDaysRecorded7d = period.isRunning
+    ? buildDateRange(last7StartKey, todayKey).filter(dk => dk >= usageCountingStart).length
+    : 0
+  const yesterdayRecorded = period.isRunning && yesterdayKey >= usageCountingStart
     ? { dateKey: yesterdayKey, words: dailyUsageMap.get(yesterdayKey)?.wordCommits ?? 0 }
     : null
-  const priorDaysBeforeYesterday = buildDateRange(priorWordsStartKey, shiftDateKey(yesterdayKey, -1))
-    .filter(dk => dk >= usageCountingStart)
-    .map(dk => dailyUsageMap.get(dk)?.wordCommits ?? 0)
+  const priorDaysBeforeYesterday = period.isRunning
+    ? buildDateRange(priorWordsStartKey, shiftDateKey(yesterdayKey, -1))
+        .filter(dk => dk >= usageCountingStart)
+        .map(dk => dailyUsageMap.get(dk)?.wordCommits ?? 0)
+    : []
   const topNamed = namedPages[0]
     ? { route: namedPages[0][0], label: formatRouteLabel(namedPages[0][0]), views: namedPages[0][1] }
     : null
@@ -1274,7 +1737,13 @@ async function computeAdminUsageStats(options: {
     && pagePartialStart === cdnPartialStart
 
   const findings = buildUsageFindings({
-    days,
+    days: period.days ?? undefined,
+    period: {
+      kind: period.kind,
+      label: period.label,
+      prevLabel: period.prevLabel,
+      isRunning: period.isRunning,
+    },
     activeUsers7d,
     heavyUsers7d,
     usageDaysRecorded7d,
@@ -1293,9 +1762,17 @@ async function computeAdminUsageStats(options: {
   })
 
   return {
-    days,
+    days: period.days,
+    month: period.month,
+    generatedAt: now.toISOString(),
     todayDateKey: todayKey,
     rangeStartKey: startKey,
+    rangeEndKey: endKey,
+    comparisonTarget: period.comparisonTarget,
+    availableMonths: {
+      first: firstMonth,
+      last: currentMonthKey,
+    },
     kpis: {
       activeUsers: activeUsersInRange,
       totalUsers,
@@ -1316,16 +1793,18 @@ async function computeAdminUsageStats(options: {
       viewsCountingSince,
     },
     findings,
+    monthly,
     users: {
       countingSince: usageCountingSinceNote,
       dailyActive,
       dailyWords,
       funnel,
-      activeDaysBuckets: buildActiveDaysBuckets(days, rangeDistMap),
+      activeDaysBuckets: buildActiveDaysBuckets(period.days, rangeDistMap),
     },
     downloads: {
       githubSnapshotDateKey: latestGithubDate,
       cdnCountingSince: cdnPartialStart,
+      dailyCdnDownloads,
       githubByPlatform,
       versions,
     },
