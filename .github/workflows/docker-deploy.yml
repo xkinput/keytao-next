@@ -61,6 +61,8 @@ jobs:
           username: ${{ secrets.ECS_USER }}
           key: ${{ secrets.ECS_SSH_KEY }}
           port: 22
+          # Image downloads can be slow; the default of 10 minutes stops them halfway.
+          command_timeout: 60m
           envs: GHCR_USER,GHCR_TOKEN
           script: |
             set -euo pipefail
